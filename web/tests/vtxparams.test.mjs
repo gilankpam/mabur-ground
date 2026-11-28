@@ -256,6 +256,7 @@ test('commitText rejects strings the drone cannot hold', () => {
 const ROWS = [
   { id: 'RADIO_WALL_MARGN', section: 'radio' },
   { id: 'RADIO_LDPC', section: 'radio' },
+  { id: 'RADIO_PWR_MODE', section: 'radio' },
   { id: 'VENC_MODE', section: 'venc' },
   { id: 'VENC_SLICES', section: 'venc' },
   { id: 'ENC_BITRATE_MAX', section: 'encoder' },

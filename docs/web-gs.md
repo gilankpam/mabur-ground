@@ -697,14 +697,16 @@ for it.
 ### VTX tab
 
 The drone's parameter table (`common/include/mabur/config_params.h`
-`kTable`, 14 rows), edited live over the MAVLink tunnel's `ParamClient`
+`kTable`, 15 rows), edited live over the MAVLink tunnel's `ParamClient`
 (see "MAVLink seam" below). `VtxPanel.svelte` groups the rows under the
 table's section kickers in the order Camera, Encoder, Recorder, Power,
 Flight controller, Radio (`SECTION_KICKER` in `vtxparams.js`), rows in
 table order, laid out like the Config form (the windowed sidebar's ruled
-groups, the immersive panel's cards). One row is left off the tab
-(`HIDDEN`): RADIO_WALL_MARGN, which stays in the drone's table and
-settable over MAVLink. While REC_ENABLE reads Off, the recorder's
+groups, the immersive panel's cards). Two rows are left off the tab
+(`HIDDEN`), both still in the drone's table and settable over MAVLink:
+RADIO_WALL_MARGN, not an operator setting for this page, and
+RADIO_PWR_MODE, because the web GS runs no automatic wall measurement, so
+a switch to `offset` here would fly walls nobody measured. While REC_ENABLE reads Off, the recorder's
 own rows (REC_BITRATE, REC_FPS, REC_SIZE: `REC_SETTINGS`) are hidden too;
 picking On shows them at once, from the moment the set goes out. The rows are on screen from the moment
 the core starts (its first `onParams` push), greyed until the session

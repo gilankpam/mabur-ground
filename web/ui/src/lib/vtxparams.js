@@ -235,7 +235,9 @@ const SECTION_ORDER = Object.keys(SECTION_KICKER);
 
 // Rows the tab leaves off: still in the drone's table (and editable over
 // MAVLink from elsewhere), but not an operator setting for this page.
-export const HIDDEN = new Set(['RADIO_WALL_MARGN']);
+// RADIO_PWR_MODE: the web GS runs no automatic wall measurement, so a
+// switch to offset here would fly walls nobody measured.
+export const HIDDEN = new Set(['RADIO_WALL_MARGN', 'RADIO_PWR_MODE']);
 
 // Each row's label: what the setting is, not its MAVLink id or config key.
 export const LABELS = {
