@@ -25,6 +25,7 @@ add_library(mabur_gs_core STATIC
   src/scan_log.cpp
   src/cal_analysis.cpp
   src/cal_plan.cpp
+  src/auto_walls.cpp
   src/cal_session.cpp
   src/cal_log.cpp
   src/cal_wiring.cpp
