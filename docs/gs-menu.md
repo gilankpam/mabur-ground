@@ -58,7 +58,16 @@ Four boxes (`menu_layer.h`), each a filled panel in `tok::kMenuPanel`:
   the menu is open it moves below the panel and picker so it never covers
   either. It exists only when the menu itself is on (buttons wired, or
   `MABUR_MENU_DEBUG`); a unit with no menu never draws it, and shows the
-  camera/panel mismatch only through the OSD's fps cell.
+  camera/panel mismatch only through the OSD's fps cell. It has two
+  sources, the display mismatch (below) winning when both apply: the
+  automatic TX-power run (`link.walls`, `WallsNotice`) says
+  `Measuring TX power — channel <ch>, <bw> MHz (<k> of <n>) — video pauses`
+  while a run measures, kept up between its entries; when the run ends,
+  `⚠ TX power not measured on <ch> (<bw> MHz), … — default power there` for
+  10 s if it left entries unmeasured, else `TX power measured` for 3 s if it
+  measured any, else nothing. A result already standing when the player
+  starts shows nothing; a run that began and ended between two sideport
+  reads still shows its failures.
 
 Every design length — text size, padding, inset, the panel's 45 % — is
 multiplied by `screen_h / 1080` and by the operator's menu size
@@ -113,6 +122,7 @@ real values.
 | `link.bitrate` "Max bitrate" | drone | `ENC_BITRATE_MAX` | 1–100 Mb/s step 1; the wire key is kbps. |
 | `link.airtime` "Airtime share" (advanced) | drone | `ENC_AIRTIME` | 5–100 % step 5; the wire key is a 0–1 fraction. |
 | `link.ldpc` "LDPC coding" (advanced) | drone | `RADIO_LDPC` | On/off. Keeps its applied row's `status` text amber in the help line (`warn_after_ok`) rather than a plain "✓ saved" once the set lands `accepted` with a non-empty status — the drone's warning STATUSTEXT, if it sends one. |
+| `link.txpower` "TX power" | drone | `RADIO_PWR_MODE` | Default (`none`, the radio chip's own power table) / Measured (`offset`, the power the drone measured per channel). Picking Measured confirms "The drone measures its TX power now: video pauses a few seconds per channel. Do this on the ground."; Default asks nothing. Warns `⚠` and the help line names the entries (`64 (40 MHz), 144 (40 MHz)`) while the last automatic run (`link.walls`, [`docs/observability.md`](observability.md)) could not measure them. The progress of a run shows in the banner. A drone whose table lacks the row is refused by the table-mismatch text like every drone row. |
 | **Recording** | | | |
 | `rec.target` "REC records to" | player | `dvr.target` | GS / VTX SD card / Both. Saved text is "✓ at next recording" (2200 ms) while a recording runs, else "✓ saved" (1300 ms) — same rule on every recording row below. Warns "SD recorder off" while routed at least partly to the VTX SD card (`vtx`/`both`) and `REC_ENABLE == "0"`. |
 | `rec.mode` "GS recording" | player | `dvr.mode` | Burned (with OSD) / Raw (as received); hidden when `dvr.target` does not record to the GS. |

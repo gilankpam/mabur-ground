@@ -114,6 +114,7 @@ add_mtest(test_fb_cache test_fb_cache.cpp LIBS mabur_player_core)
 add_mtest(test_rec_button test_rec_button.cpp LIBS mabur_player_core)
 add_mtest(test_key_timer test_key_timer.cpp LIBS mabur_player_core)
 add_mtest(test_menu_model test_menu_model.cpp LIBS mabur_player_core)
+add_mtest(test_walls_notice test_walls_notice.cpp LIBS mabur_player_core)
 add_mtest(test_menu_apply test_menu_apply.cpp LIBS mabur_player_core pthread)
 target_compile_definitions(test_menu_apply PRIVATE
   MABUR_PLAY_BUNDLE_DIR="${PROJECT_SOURCE_DIR}/gs/player/bundle")

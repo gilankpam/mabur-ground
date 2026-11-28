@@ -835,6 +835,32 @@ TEST(scan_member_with_bad_ch_is_skipped) {
   CHECK(s.scan_members[0].src == "op");
 }
 
+// link.walls (the automatic TX-power run): every key parses; a document
+// without the block leaves `walls` empty.
+TEST(parses_link_walls) {
+  GsSnapshot s;
+  REQUIRE(parse(R"({"link": {"walls": {"running": true, "run": 2, "k": 6, "n": 8,
+      "ch": 64, "bw": 40, "measuring": true, "needed": 8, "held": 7, "measured": 0,
+      "failed": [{"ch": 112, "bw": 40, "why": "disturbed"}]}}})",
+                &s));
+  REQUIRE(s.walls.has_value());
+  CHECK(s.walls->running);
+  CHECK(s.walls->measuring);
+  CHECK(s.walls->run == 2);
+  CHECK(s.walls->k == 6);
+  CHECK(s.walls->n == 8);
+  CHECK(s.walls->ch == 64);
+  CHECK(s.walls->bw == 40);
+  CHECK(s.walls->needed == 8);
+  CHECK(s.walls->held == 7);
+  CHECK(s.walls->measured == 0);
+  REQUIRE(s.walls->failed.size() == 1);
+  CHECK(s.walls->failed[0].ch == 112);
+  CHECK(s.walls->failed[0].why == "disturbed");
+  REQUIRE(parse(R"({"link": {"channel": 149}})", &s));
+  CHECK(!s.walls.has_value());
+}
+
 TEST(vtx_terminal_names) {
   CHECK(vtx_terminal("accepted"));
   CHECK(vtx_terminal("failed"));

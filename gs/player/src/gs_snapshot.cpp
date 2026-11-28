@@ -288,6 +288,35 @@ bool parse_gs_snapshot(const char* data, size_t n, GsSnapshot* out) {
       }
       out->vtx = std::move(vs);
     }
+    if (const auto wit = link->find("walls"); wit != link->end() && wit->is_object()) {
+      const json& w = *wit;
+      const auto u32 = [&w](const char* key) {
+        const std::optional<int> v = integer(w, key);
+        return static_cast<uint32_t>(v && *v > 0 ? *v : 0);
+      };
+      WallsState ws;
+      ws.running = boolean(w, "running");
+      ws.measuring = boolean(w, "measuring");
+      ws.run = u32("run");
+      ws.k = u32("k");
+      ws.n = u32("n");
+      ws.ch = integer(w, "ch").value_or(0);
+      ws.bw = integer(w, "bw").value_or(0);
+      ws.needed = u32("needed");
+      ws.held = u32("held");
+      ws.measured = u32("measured");
+      if (const auto fit = w.find("failed"); fit != w.end() && fit->is_array()) {
+        for (const json& f : *fit) {
+          if (!f.is_object()) continue;
+          WallsFailed wf;
+          wf.ch = integer(f, "ch").value_or(0);
+          wf.bw = integer(f, "bw").value_or(0);
+          wf.why = str(f, "why").value_or(std::string());
+          ws.failed.push_back(std::move(wf));
+        }
+      }
+      out->walls = std::move(ws);
+    }
   }
 
   if (j.contains("cards") && j["cards"].is_array()) {

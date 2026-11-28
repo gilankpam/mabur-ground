@@ -67,6 +67,23 @@ struct VtxState {
   std::vector<VtxRow> rows;
 };
 
+// One (channel, width) an automatic TX-power run could not measure.
+struct WallsFailed {
+  int ch = 0, bw = 0;
+  std::string why;
+};
+
+// link.walls: the automatic TX-power run -- the entry being asked while it
+// runs, then the last ended run's tally. `run` counts ended runs, plus one
+// while a run is running.
+struct WallsState {
+  bool running = false, measuring = false;
+  uint32_t run = 0, k = 0, n = 0;
+  int ch = 0, bw = 0;
+  uint32_t needed = 0, held = 0, measured = 0;
+  std::vector<WallsFailed> failed;
+};
+
 // One row of scan.members (ChannelCore::snapshot, the goggles Link > Channel
 // row's data): config order, one entry per channel-set member. `pair_lo`/
 // `pair_hi` are null at width 20 or when `ch` has no standard HT40 pair.
@@ -210,6 +227,9 @@ struct GsSnapshot {
   // maburgs, or a malformed datagram) -- NOT a default-constructed
   // VtxState, so the menu can tell "never exported" from "exported empty".
   std::optional<VtxState> vtx;
+  // link.walls: empty when the block is absent (no run yet, or an older
+  // maburgs) or not an object.
+  std::optional<WallsState> walls;
 };
 
 // Decodes a sideport datagram. Returns false on unparseable input or a

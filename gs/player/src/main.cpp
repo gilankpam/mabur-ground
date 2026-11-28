@@ -51,6 +51,7 @@
 #include "menu_model.h"
 #include "menu_session.h"     // bank events -> model -> applier, and the GS view refresh
 #include "menu_tree.h"
+#include "walls_notice.h"
 #include "menu_view_feed.h"   // paces view() and keeps a change owed until composed
 #include "osd_wanted.h"       // osd_plane_wanted: the menu claims the OSD plane too
 #include "rec_button.h"
@@ -2073,6 +2074,8 @@ int main(int argc, char** argv) {
   // The display-mismatch banner: the camera's rate has no display mode and
   // the display shows it at the nearest one. Empty when there is none.
   [[maybe_unused]] std::string g_display_banner;
+  // The automatic TX-power run's banner line, under the mismatch's.
+  maburplay::WallsNotice walls_notice;
   // Phase margins taken from the release thread each iteration.
   std::vector<maburplay::ReleaseLoop::MarginSample> margins;
   margins.reserve(maburplay::ReleaseLoop::kMarginCap);
@@ -3272,7 +3275,11 @@ int main(int argc, char** argv) {
       // keeps it until it changes again.
       if (composer.menu_present()) {
         const uint64_t now_ms = mono_ms();
-        menu_model.set_banner(g_display_banner);
+        // tick() runs whichever line wins, so its timers keep counting.
+        const maburplay::GsSnapshot* ws = gs_src && !gs_src->stale(now_ms) ? &gs_src->snapshot() : nullptr;
+        const std::string walls_line =
+            walls_notice.tick(ws && ws->walls ? &*ws->walls : nullptr, now_ms);
+        menu_model.set_banner(g_display_banner.empty() ? walls_line : g_display_banner);
         composer.menu_tick(now_ms);
         in.menu = menu_feed.next(now_ms, menu.generation() + upgrade_flow->generation(), menu_view);
         in.menu_dirty = in.menu != nullptr;

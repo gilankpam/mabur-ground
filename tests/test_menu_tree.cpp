@@ -664,6 +664,38 @@ TEST(ldpc_keeps_a_warning_after_ok) {
   CHECK(f.node("link.ldpc").warn_after_ok().empty());
 }
 
+TEST(tx_power_sets_the_drone_parameter) {
+  Fx f;
+  f.vtx_set("RADIO_PWR_MODE", "none");
+  MenuNode n = f.node("link.txpower");
+  CHECK(n.label == "TX power");
+  CHECK(!n.advanced);
+  const std::vector<Choice> cs = n.choices();
+  CHECK((values(cs) == std::vector<std::string>{"none", "offset"}));
+  CHECK((labels(cs) == std::vector<std::string>{"Default", "Measured"}));
+  CHECK((n.steps("offset") == std::vector<SetStep>{{Owner::kDrone, "RADIO_PWR_MODE", "offset"}}));
+}
+
+TEST(tx_power_asks_before_measured_only) {
+  Fx f;
+  MenuNode n = f.node("link.txpower");
+  CHECK(n.confirm("offset") ==
+        "The drone measures its TX power now: video pauses a few seconds per channel. Do this on "
+        "the ground.");
+  CHECK(n.confirm("none") == "");
+}
+
+TEST(tx_power_warns_while_entries_are_not_measured) {
+  Fx f;
+  CHECK(f.node("link.txpower").warn() == "");
+  f.snap.walls = maburplay::WallsState{};
+  CHECK(f.node("link.txpower").warn() == "");
+  f.snap.walls->failed = {{64, 40, "disturbed"}};
+  MenuNode n = f.node("link.txpower");
+  CHECK(!n.warn().empty());
+  CHECK(n.help().find("64 (40 MHz)") != std::string::npos);
+}
+
 TEST(fc_osd_on_is_player_then_gs_and_off_is_gs_then_player) {
   Fx f;
   const MenuNode fc = f.node("osd.fc");
