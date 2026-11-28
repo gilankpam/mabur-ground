@@ -43,7 +43,9 @@ AutoWallsResult auto_walls_result(const std::vector<mabur::cal::SweepSpec>& swee
 // ending or starting resets nothing, so a reconnect does not re-run.
 class AutoWalls {
  public:
-  bool due(const AutoWallsIn& in);  // true: start a run over in.needed now
+  // true: start a run over in.needed now. It also updates the mode memory, so call it
+  // on every tick, including while a run is active or cal_busy holds it back.
+  bool due(const AutoWallsIn& in);
   void note_started(const std::vector<mabur::cal::SweepSpec>& asked);
   // Every tick. Once the run note_started() announced is no longer running, stores its result.
   void observe(const CalSnapshot& snap, const std::vector<mabur::cal::SweepSpec>& sweeps);

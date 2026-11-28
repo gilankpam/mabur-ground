@@ -81,9 +81,11 @@ TEST(a_new_session_does_not_fire_again) {
   run(a, n, CalSession::State::Done);
   auto i = ok(n);
   i.in_session = false;
+  i.mode_offset = false;  // the row is unknown between sessions
   CHECK(!a.due(i));
   i = ok(n);
   i.params_complete = false;
+  i.mode_offset = false;
   CHECK(!a.due(i));
   CHECK(!a.due(ok(n)));
 }
@@ -168,6 +170,36 @@ TEST(result_sorts_entries_into_held_measured_and_failed) {
   CHECK(r.failed[1].ch == 112 && r.failed[1].bw == 40 &&
         r.failed[1].why == "no wall report from the drone");
   CHECK(r.failed[2].ch == 144 && r.failed[2].why == "no wall report from the drone");
+}
+TEST(entries_before_the_failure_point_count_as_measured) {
+  const Specs sw{W(64, 20), W(64, 40), W(112, 40)};
+  auto s = snap(CalSession::State::Failed);
+  s.sweep_i = 1;
+  s.fail_reason = "no wall report from the drone";
+  const auto r = auto_walls_result(sw, s);
+  CHECK(r.measured == 1 && r.held == 0 && r.failed.size() == 2);
+}
+TEST(an_aborted_run_does_not_count_the_rest_as_measured) {
+  AutoWalls a;
+  const Specs n{W(64, 20), W(64, 40)};
+  a.note_started(n);
+  auto s = snap(CalSession::State::Idle);
+  s.sweep_i = 1;
+  a.observe(s, n);
+  CHECK(a.last() != nullptr);
+  CHECK(a.last()->measured == 1 && a.last()->failed.size() == 1);
+}
+TEST(a_run_nobody_announced_records_nothing) {
+  AutoWalls a;
+  a.observe(snap(CalSession::State::Done), {W(64, 20)});
+  CHECK(a.runs() == 0 && a.last() == nullptr);
+}
+TEST(picking_is_still_the_run) {
+  AutoWalls a;
+  const Specs n{W(64, 20)};
+  a.note_started(n);
+  a.observe(snap(CalSession::State::Picking), n);
+  CHECK(a.active() && a.runs() == 0);
 }
 TEST(result_of_a_finished_run_counts_the_rest_as_measured) {
   const Specs sw{W(64, 20), W(64, 40), W(112, 40), W(144, 40)};

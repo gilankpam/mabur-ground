@@ -67,7 +67,9 @@ void AutoWalls::note_started(const std::vector<cal::SweepSpec>& asked) {
 }
 
 void AutoWalls::observe(const CalSnapshot& snap, const std::vector<cal::SweepSpec>& sweeps) {
-  if (!active_ || CalSession::is_running(snap.state)) return;
+  // Picking is not in is_running() but is still part of the run.
+  if (!active_ || CalSession::is_running(snap.state) || snap.state == CalSession::State::Picking)
+    return;
   last_ = auto_walls_result(sweeps, snap);
   active_ = false;
   ++runs_;
