@@ -7,6 +7,8 @@
 // drive it with plain snapshots.
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -64,6 +66,34 @@ StatsCalIn cal_sideport(const CalSession& s);
 // `a`'s run is active the session's current entry is the one being asked;
 // the tally is the last ended run's.
 StatsWallsIn walls_sideport(const AutoWalls& a, const CalSession& s);
+
+// One core tick's view of what the automatic wall run depends on. The
+// parameter fields must describe the current drone session: the caller
+// reads them after ParamHost::tick() has seen this tick's session.
+struct AutoWallsTickIn {
+  bool in_session = false;
+  bool cal_capable = false;  // the linked peer's caps are known and carry CAP_CALIBRATE
+  bool pick_open = false;    // the boot channel pick has not closed
+  ParamListState list = ParamListState::None;
+  bool table_mismatch = false;
+  std::optional<std::string> pwr_mode;  // RADIO_PWR_MODE's value text; nullopt: none yet
+  std::vector<mabur::cal::SweepSpec> needed;
+};
+
+// Runs AutoWalls against the session once per core tick: starts a run when
+// it is due (no pick, ask only if missing, go on past a failed entry),
+// watches it end, and returns the lines that narrate it, without a prefix.
+// A refused start is retried every tick and logged once per distinct reason.
+class AutoWallsDriver {
+ public:
+  std::vector<std::string> tick(CalSession& s, const AutoWallsTickIn& in, uint64_t now_ms);
+  const AutoWalls& walls() const { return walls_; }
+
+ private:
+  AutoWalls walls_;
+  std::random_device rd_;
+  std::string refused_;  // the last refusal logged
+};
 
 // Turns successive snapshots (one per core tick) into the run's milestone
 // lines: the start (at the moment the run first commands the drone, after

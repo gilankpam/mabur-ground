@@ -5,6 +5,7 @@
 #include "auto_walls.h"
 #include "cal_control.h"
 #include "ladder_controller.h"
+#include "cal_picker.h"
 #include "cal_session.h"
 #include "mabur/cal_mav.h"
 #include "mabur/mav.h"
@@ -22,6 +23,20 @@ const std::vector<cal::SweepSpec> kRun = {{cal::Kind::Wall, 20, 36}, {cal::Kind:
 
 std::vector<uint8_t> drone_packet(const cal::CalMsg& m) {
   return cal::encode(m, mabur::mav::kSysId, 191, mabur::mav::kChanGsLocal);
+}
+
+// The drone's report of a finished wall measurement.
+cal::SweepDone wall_report(uint32_t nonce, uint8_t seq, uint8_t ch, uint8_t bw,
+                           cal::WallResult r = cal::WallResult::Ok) {
+  cal::SweepDone d;
+  d.nonce = nonce;
+  d.seq = seq;
+  d.wall_result = r;
+  d.channel = ch;
+  d.bw = bw;
+  d.walls = {63, 63, 63, 63, 44, 26, 24, 20};
+  d.anchor = 39;
+  return d;
 }
 
 CalSnapshot snap(State st, size_t sweep_i, cal::SweepSpec cur = {cal::Kind::Wall, 20, 36}) {
@@ -275,14 +290,13 @@ TEST(walls_sideport_follows_the_session) {
   w = walls_sideport(a, s);
   CHECK(w.running && w.k == 2 && w.n == 2 && w.ch == 112 && w.bw == 40);
   CHECK(w.measuring);
-  cal::SweepDone d;
-  d.nonce = 90;
-  d.seq = 1;
-  d.channel = 112;
-  d.bw = 40;
-  d.walls = {63, 63, 63, 63, 44, 26, 24, 20};
-  d.anchor = 39;
-  s.on_mav(d, 3000);
+  // Past the sweep's planned end the session waits for the report: still measuring.
+  const uint64_t late = 30 + cal::kWallDeadlineMs + 100;
+  s.due_mav(late);
+  REQUIRE(s.state() == State::AwaitDone);
+  a.observe(s.snapshot(), s.sweeps());
+  CHECK(walls_sideport(a, s).measuring);
+  s.on_mav(wall_report(90, 1, 112, 40), late + 10);
   REQUIRE(s.state() == State::Done);
   a.observe(s.snapshot(), s.sweeps());
   w = walls_sideport(a, s);
@@ -290,6 +304,133 @@ TEST(walls_sideport_follows_the_session) {
   CHECK(w.run == 1);
   CHECK(w.needed == 2 && w.held == 1 && w.measured == 1);
   CHECK(w.failed.empty());
+  // A second run whose one entry comes back disturbed: the tally names it.
+  const std::vector<cal::SweepSpec> again = {{cal::Kind::Wall, 20, 64}};
+  REQUIRE(s.start(91, again, late + 100, &err, CalRunOpts{false, true, true}));
+  a.note_started(again);
+  REQUIRE(s.due_mav(late + 100).has_value());
+  s.on_mav(cal::SweepAck{91, 0, cal::AckResult::Accepted, 0, 0}, late + 110);
+  s.on_mav(wall_report(91, 0, 64, 20, cal::WallResult::Disturbed), late + 200);
+  REQUIRE(s.state() == State::Done);
+  a.observe(s.snapshot(), s.sweeps());
+  w = walls_sideport(a, s);
+  CHECK(!w.running && w.run == 2);
+  CHECK(w.needed == 1 && w.held == 0 && w.measured == 0);
+  REQUIRE(w.failed.size() == 1);
+  CHECK(w.failed[0].ch == 64 && w.failed[0].bw == 20 && w.failed[0].why == "disturbed");
+}
+
+// --- AutoWallsDriver -----------------------------------------------------
+
+namespace {
+const std::vector<cal::SweepSpec> kWalls = {{cal::Kind::Wall, 40, 64}, {cal::Kind::Wall, 40, 112}};
+
+// Everything an automatic run waits for holds.
+AutoWallsTickIn ready() {
+  AutoWallsTickIn in;
+  in.in_session = true;
+  in.cal_capable = true;
+  in.list = ParamListState::Complete;
+  in.pwr_mode = "offset";
+  in.needed = kWalls;
+  return in;
+}
+
+// A pick that never finishes: a default start against it stays in Picking.
+struct EndlessPick : CalPicker {
+  Mode mode() const override { return Mode::Auto; }
+  uint8_t op() const override { return 36; }
+  void begin_measure(uint64_t) override {}
+  std::optional<uint8_t> measured_best() override { return std::nullopt; }
+  bool order_relocate(uint8_t) override { return false; }
+  std::optional<bool> relocate_settled() override { return std::nullopt; }
+  void cancel() override {}
+};
+}  // namespace
+
+TEST(auto_walls_driver_waits_for_a_whole_table_a_mode_value_and_a_free_session) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  AutoWallsTickIn in = ready();
+  in.table_mismatch = true;
+  CHECK(d.tick(s, in, 1000).empty());
+  in = ready();
+  in.list = ParamListState::Partial;
+  CHECK(d.tick(s, in, 1010).empty());
+  in = ready();
+  in.pwr_mode = std::nullopt;
+  CHECK(d.tick(s, in, 1020).empty());
+  in.pwr_mode = "none";
+  CHECK(d.tick(s, in, 1030).empty());
+  CHECK(s.state() == State::Idle);
+  CHECK(!d.walls().active());
+  // A manual run's channel pick holds it back too.
+  EndlessPick p;
+  CalSession picking(CalSessionCfg{}, nullptr, &p);
+  picking.set_peer(true, true);
+  std::string err;
+  REQUIRE(picking.start(5, kRun, 1040, &err));
+  REQUIRE(picking.state() == State::Picking);
+  CHECK(d.tick(picking, ready(), 1050).empty());
+  CHECK(!d.walls().active());
+}
+
+TEST(auto_walls_driver_starts_a_run_and_says_so_once) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  const auto lines = d.tick(s, ready(), 1000);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] == "CAL auto: asking the drone for 2 walls");
+  CHECK(d.walls().active());
+  CHECK(s.state() == State::AwaitAck);
+  CHECK(s.sweeps().size() == 2);
+  const auto cmd = s.due_mav(1000);
+  REQUIRE(cmd.has_value());
+  const auto* sc = std::get_if<cal::SweepCmd>(&*cmd);
+  REQUIRE(sc != nullptr);
+  CHECK(sc->if_missing);
+  CHECK(sc->channel == 64);
+  CHECK(d.tick(s, ready(), 1010).empty());
+}
+
+TEST(auto_walls_driver_logs_each_refusal_once) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(false, std::nullopt);  // the session's own view: link down
+  AutoWallsDriver d;
+  auto lines = d.tick(s, ready(), 1000);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] == "CAL auto: start refused: refused: link is down");
+  CHECK(d.tick(s, ready(), 1010).empty());
+  CHECK(d.tick(s, ready(), 1020).empty());
+  CHECK(!d.walls().active());
+  s.set_peer(true, std::nullopt);
+  lines = d.tick(s, ready(), 1030);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] == "CAL auto: start refused: refused: waiting for drone telemetry");
+  CHECK(d.tick(s, ready(), 1040).empty());
+}
+
+TEST(auto_walls_driver_names_each_failed_entry_when_the_run_ends) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  REQUIRE(d.tick(s, ready(), 1000).size() == 1);
+  const auto c0 = s.due_mav(1000);
+  REQUIRE(c0.has_value());
+  const uint32_t nonce = std::get<cal::SweepCmd>(*c0).nonce;
+  s.on_mav(cal::SweepAck{nonce, 0, cal::AckResult::Held, 0, 0}, 1010);
+  REQUIRE(s.due_mav(1020).has_value());
+  s.on_mav(cal::SweepAck{nonce, 1, cal::AckResult::Accepted, 0, 0}, 1030);
+  CHECK(d.tick(s, ready(), 1040).empty());
+  s.on_mav(wall_report(nonce, 1, 112, 40, cal::WallResult::Disturbed), 2000);
+  REQUIRE(s.state() == State::Done);
+  const auto lines = d.tick(s, ready(), 2010);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] == "CAL auto: ended needed=2 held=1 measured=0 failed=112/40 (disturbed)");
+  CHECK(!d.walls().active());
+  CHECK(d.walls().runs() == 1);
 }
 
 MTEST_MAIN

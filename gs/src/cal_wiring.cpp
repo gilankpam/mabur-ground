@@ -95,6 +95,43 @@ StatsWallsIn walls_sideport(const AutoWalls& a, const CalSession& s) {
   return out;
 }
 
+std::vector<std::string> AutoWallsDriver::tick(CalSession& s, const AutoWallsTickIn& in,
+                                               uint64_t now_ms) {
+  std::vector<std::string> out;
+  AutoWallsIn win;
+  win.in_session = in.in_session;
+  win.cal_capable = in.in_session && in.cal_capable;
+  win.params_complete = in.list == ParamListState::Complete && !in.table_mismatch;
+  win.mode_offset = in.pwr_mode == std::optional<std::string>("offset");
+  win.cal_busy = s.running() || s.state() == CalSession::State::Picking;
+  win.pick_open = in.pick_open;
+  win.needed = in.needed;
+  if (walls_.due(win)) {
+    std::string err;
+    if (s.start(rd_(), win.needed, now_ms, &err, CalRunOpts{false, true, true})) {
+      walls_.note_started(win.needed);
+      refused_.clear();
+      out.push_back("CAL auto: asking the drone for " + std::to_string(win.needed.size()) +
+                    " walls");
+    } else if (err != refused_) {
+      refused_ = err;
+      out.push_back("CAL auto: start refused: " + err);
+    }
+  }
+  const uint32_t runs_before = walls_.runs();
+  walls_.observe(s.snapshot(), s.sweeps());
+  if (walls_.runs() != runs_before) {
+    const AutoWallsResult& r = *walls_.last();
+    std::string line = "CAL auto: ended needed=" + std::to_string(r.needed) +
+                       " held=" + std::to_string(r.held) +
+                       " measured=" + std::to_string(r.measured);
+    for (const auto& f : r.failed)
+      line += " failed=" + std::to_string(f.ch) + "/" + std::to_string(f.bw) + " (" + f.why + ")";
+    out.push_back(std::move(line));
+  }
+  return out;
+}
+
 std::vector<std::string> CalNarrator::observe(const CalSnapshot& snap,
                                               const std::vector<cal::SweepSpec>& sweeps) {
   std::vector<std::string> out;

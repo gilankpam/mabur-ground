@@ -26,7 +26,6 @@
 #include "au_doorbell.h"
 #include "au_log.h"
 #include "au_ring.h"
-#include "auto_walls.h"
 #include "body_queue.h"
 #include "cal_control.h"
 #include "rec_control.h"
@@ -663,11 +662,8 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
   // The automatic wall run: while the linked drone flies offset power, ask
   // it, through cal_session, for every (channel, width) the ladder needs at
   // radio.channels as booted (a channel set changed live is followed from
-  // the next maburgs start). A refused start is retried every tick; its
-  // reason is logged once per distinct text.
-  maburgs::AutoWalls auto_walls;
-  std::random_device auto_walls_rd;
-  std::string auto_walls_refused;
+  // the next maburgs start).
+  maburgs::AutoWallsDriver auto_walls;
 
   // The one place a control frame leaves the GS (direct or via the RCF
   // slotter): card + RTT stamp travel with the frame (SlotFrame). The
@@ -1459,45 +1455,6 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
       cal_defaults_width = cal_width;
       cal_defaults = maburgs::default_sweeps(cal_width, vrx.ladder());
     }
-    {
-      maburgs::AutoWallsIn win;
-      win.in_session = mav_linked;
-      win.cal_capable =
-          mav_linked && vrx.peer_caps_known() && (vrx.peer_caps() & mabur::rc::CAP_CALIBRATE);
-      const auto& ps = params.client().state();
-      win.params_complete = ps.list == maburgs::ParamListState::Complete && !ps.table_mismatch;
-      win.mode_offset = params.value_text("RADIO_PWR_MODE") == std::optional<std::string>("offset");
-      win.cal_busy = cal_session.running() ||
-                     cal_session.state() == maburgs::CalSession::State::Picking;
-      win.pick_open = chan.pick_open();
-      win.needed = maburgs::needed_walls(vrx.ladder().ladder, vrx.pin_mcs(), vrx.pin_bw(),
-                                         cal_width, cfg.radio.channels);
-      if (auto_walls.due(win)) {
-        std::string err;
-        if (cal_session.start(auto_walls_rd(), win.needed, drained_ms, &err,
-                              maburgs::CalRunOpts{false, true, true})) {
-          auto_walls.note_started(win.needed);
-          auto_walls_refused.clear();
-          std::fprintf(stderr, "maburgs: CAL auto: asking the drone for %zu walls\n",
-                       win.needed.size());
-        } else if (err != auto_walls_refused) {
-          auto_walls_refused = err;
-          std::fprintf(stderr, "maburgs: CAL auto: start refused: %s\n", err.c_str());
-        }
-      }
-      const uint32_t runs_before = auto_walls.runs();
-      auto_walls.observe(cal_session.snapshot(), cal_session.sweeps());
-      if (auto_walls.runs() != runs_before) {
-        const maburgs::AutoWallsResult& r = *auto_walls.last();
-        std::string line = "CAL auto: ended needed=" + std::to_string(r.needed) +
-                           " held=" + std::to_string(r.held) +
-                           " measured=" + std::to_string(r.measured);
-        for (const auto& f : r.failed)
-          line += " failed=" + std::to_string(f.ch) + "/" + std::to_string(f.bw) + " (" + f.why +
-                  ")";
-        std::fprintf(stderr, "maburgs: %s\n", line.c_str());
-      }
-    }
     cal_ctl.poll(cal_session, cal_defaults, cal_width);
     // Whatever the session offers goes out as is, never gated on
     // radio_silent(): the session offers only when the air is the GS's.
@@ -1540,6 +1497,21 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
       // mav_ctx itself carries above.
       params.tick(mav_linked, mav_linked ? mav_ctx.vtx_nonce : 0, drained_ms);
       for (const std::string& line : params.take_log_lines())
+        std::fprintf(stderr, "maburgs: %s\n", line.c_str());
+      // After params.tick: on a re-rendezvous under a new nonce that tick is
+      // what drops the previous drone session's rows, so the parameter
+      // state read here is this session's. A run started here sends its
+      // first SweepCmd on the next tick's due_mav.
+      maburgs::AutoWallsTickIn awin;
+      awin.in_session = mav_linked;
+      awin.cal_capable = vrx.peer_caps_known() && (vrx.peer_caps() & mabur::rc::CAP_CALIBRATE);
+      awin.pick_open = chan.pick_open();
+      awin.list = params.client().state().list;
+      awin.table_mismatch = params.client().state().table_mismatch;
+      awin.pwr_mode = params.value_text("RADIO_PWR_MODE");
+      awin.needed = maburgs::needed_walls(vrx.ladder().ladder, vrx.pin_mcs(), vrx.pin_bw(),
+                                          cal_width, cfg.radio.channels);
+      for (const std::string& line : auto_walls.tick(cal_session, awin, drained_ms))
         std::fprintf(stderr, "maburgs: %s\n", line.c_str());
       mav_ep.poll(mav_tunnel);
       mav_tick_ms = drained_ms;
@@ -1998,7 +1970,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
         sin.mav.peer = mav_ep.has_peer();
       }
       sin.cal = maburgs::cal_sideport(cal_session);
-      sin.walls = maburgs::walls_sideport(auto_walls, cal_session);
+      sin.walls = maburgs::walls_sideport(auto_walls.walls(), cal_session);
       sin.vtx = params.sideport(drained_ms);
       // link.nack: take_window() is destructive; safe here because the
       // block runs only on a poll that will emit.

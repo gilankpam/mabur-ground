@@ -232,4 +232,16 @@ TEST(value_text_is_the_held_value_once_one_arrived) {
   CHECK(!r.h.value_text("NOPE").has_value());
 }
 
+// A re-rendezvous under a new nonce drops the previous drone session's
+// values on that tick: a reader after tick() never sees them as this
+// session's (maburgs' automatic wall run reads the mode after tick()).
+TEST(a_new_nonce_drops_the_held_values_on_that_tick) {
+  Rig r;
+  link_and_complete_list(r, 0xA1, 1000);
+  REQUIRE(r.h.value_text("RADIO_PWR_MODE").has_value());
+  r.h.tick(true, 0xB2, 3000);
+  CHECK(r.h.client().state().list != ParamListState::Complete);
+  CHECK(!r.h.value_text("RADIO_PWR_MODE").has_value());
+}
+
 MTEST_MAIN

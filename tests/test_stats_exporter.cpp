@@ -1587,8 +1587,16 @@ TEST(link_walls_block_reports_the_running_entry_and_the_last_result) {
   REQUIRE(j["link"].contains("walls"));
   const json& w = j["link"]["walls"];
   CHECK(w.size() == 11);
+  CHECK(w["running"] == true);
+  CHECK(w["run"] == 2);
+  CHECK(w["k"] == 6);
+  CHECK(w["n"] == 8);
   CHECK(w["ch"] == 64);
+  CHECK(w["bw"] == 40);
   CHECK(w["measuring"] == true);
+  CHECK(w["needed"] == 8);
+  CHECK(w["held"] == 7);
+  CHECK(w["measured"] == 0);
   REQUIRE(w["failed"].size() == 1);
   CHECK(w["failed"][0] == json({{"ch", 112}, {"bw", 40}, {"why", "disturbed"}}));
   in.walls.present = false;
