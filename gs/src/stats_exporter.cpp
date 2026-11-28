@@ -316,6 +316,20 @@ bool StatsExporter::poll(uint64_t now_ms, const StatsInput& in) {
                    {"bw", in.cal.bw},
                    {"cell", std::to_string(in.cal.cell_i) + "/" + std::to_string(in.cal.cell_n)}};
   }
+  // The automatic wall run (docs/observability.md): every key always there,
+  // the running entry's zeroed between runs and the tally zeroed before the
+  // first run ends.
+  if (in.walls.present) {
+    json failed = json::array();
+    for (const auto& f : in.walls.failed)
+      failed.push_back({{"ch", f.ch}, {"bw", f.bw}, {"why", f.why}});
+    link["walls"] = {{"running", in.walls.running}, {"run", in.walls.run},
+                     {"k", in.walls.k},             {"n", in.walls.n},
+                     {"ch", in.walls.ch},           {"bw", in.walls.bw},
+                     {"measuring", in.walls.measuring}, {"needed", in.walls.needed},
+                     {"held", in.walls.held},       {"measured", in.walls.measured},
+                     {"failed", std::move(failed)}};
+  }
   // ParamHost's hosted MAVLink parameter client (docs/gs-menu.md,
   // docs/vtx-config-mavlink.md "Ground client"): the drone's settings as
   // maburplay's menu reads them, and the one `vtx set` apply in flight.

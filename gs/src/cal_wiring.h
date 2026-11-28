@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "auto_walls.h"
 #include "cal_plan.h"
 #include "cal_session.h"
 #include "mabur/cal_proto.h"
@@ -58,6 +59,11 @@ uint8_t cal_effective_width(uint8_t gs_width, bool linked, uint8_t peer_width);
 
 // The sideport's link.cal input: present only while the run owns the air.
 StatsCalIn cal_sideport(const CalSession& s);
+
+// The sideport's link.walls input: absent until `a` has started a run. While
+// `a`'s run is active the session's current entry is the one being asked;
+// the tally is the last ended run's.
+StatsWallsIn walls_sideport(const AutoWalls& a, const CalSession& s);
 
 // Turns successive snapshots (one per core tick) into the run's milestone
 // lines: the start (at the moment the run first commands the drone, after

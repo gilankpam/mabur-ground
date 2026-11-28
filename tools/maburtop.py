@@ -206,6 +206,21 @@ def _cal_cell(link):
     return f"CAL {_s(cal.get('kind'))}{_s(cal.get('bw'))} {cell}"
 
 
+def _walls_cell(link):
+    """Automatic wall run cell (link.walls): `walls <k>/<n> ch<ch>/<bw>` while
+    it runs, then `walls ok` or `walls failed <ch>/<bw>,...` for the last
+    ended run; '' before any run (the key is absent then)."""
+    w = link.get("walls")
+    if not isinstance(w, dict):
+        return ""
+    if w.get("running"):
+        return f"walls {_s(w.get('k'))}/{_s(w.get('n'))} ch{_s(w.get('ch'))}/{_s(w.get('bw'))}"
+    failed = w.get("failed") or []
+    if not failed:
+        return "walls ok"
+    return "walls failed " + ",".join(f"{_s(f.get('ch'))}/{_s(f.get('bw'))}" for f in failed)
+
+
 def _s(v, prec=None):
     """Loose, non-fixed-width scalar formatter for prose (top bar/compact
     fallback) cells: None -> '--'."""
@@ -313,10 +328,12 @@ def render_rows_compact(model, wall, width):
         cmd_ov_enh = op.get("overhead_enh")
         state_s = state.upper() if isinstance(state, str) else "--"
         cal_s = _cal_cell(link)
+        walls_s = _walls_cell(link)
         header = (
             f"maburgs   {state_s}   "
             f"key {_s(link.get('key_fp'))}   {_mav_cell(link)}   "
             f"{cal_s + '   ' if cal_s else ''}"
+            f"{walls_s + '   ' if walls_s else ''}"
             f"ch {_s(chan)}/{_s(link.get('width'))} scan {scan.get('state', '--')}:{_s(scan.get('rounds'))}"
             f"{' pin' if scan.get('pinned') else ''} "
             f"hop {hop.get('state', '--')}/{hop.get('verdict', '--')}   "
@@ -583,9 +600,11 @@ def panel_topbar(model, wall):
 
     dot = "●"
     cal_s = _cal_cell(link)
+    walls_s = _walls_cell(link)
     text = (
         f" maburgs  {dot} {state_s}   key {_s(link.get('key_fp'))}   "
-        f"{_mav_cell(link)}   {cal_s + '   ' if cal_s else ''}ch {_s(chan)}{pin_s}   "
+        f"{_mav_cell(link)}   {cal_s + '   ' if cal_s else ''}"
+        f"{walls_s + '   ' if walls_s else ''}ch {_s(chan)}{pin_s}   "
         f"cmd MCS {_s(mcs)}/{_s(bw)}  "
         f"{_ov_cmd_cell(cmd_ov_base, cmd_ov_enh)}   "
         f"air ~{_s(air, 0)}%      session {session_s}   "

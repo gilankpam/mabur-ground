@@ -2,6 +2,7 @@
 // session, the sideport's link.cal input, and the run's stderr narration.
 #include "mtest.h"
 #include "cal_wiring.h"
+#include "auto_walls.h"
 #include "cal_control.h"
 #include "ladder_controller.h"
 #include "cal_session.h"
@@ -243,6 +244,52 @@ TEST(is_running_is_await_ack_through_apply) {
   CHECK(CalSession::is_running(State::Apply));
   CHECK(!CalSession::is_running(State::Done));
   CHECK(!CalSession::is_running(State::Failed));
+}
+
+// --- walls_sideport ------------------------------------------------------
+
+TEST(walls_sideport_follows_the_session) {
+  const std::vector<cal::SweepSpec> asked = {{cal::Kind::Wall, 40, 64}, {cal::Kind::Wall, 40, 112}};
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  std::string err;
+  REQUIRE(s.start(90, asked, 0, &err, CalRunOpts{false, true, true}));
+  AutoWalls a;
+  a.note_started(asked);
+  CHECK(!walls_sideport(AutoWalls{}, s).present);
+  // The first entry is held: the session moves on to the second at once.
+  REQUIRE(s.due_mav(0).has_value());
+  s.on_mav(cal::SweepAck{90, 0, cal::AckResult::Held, 0, 0}, 10);
+  REQUIRE(s.due_mav(20).has_value());
+  a.observe(s.snapshot(), s.sweeps());
+  REQUIRE(s.state() == State::AwaitAck);
+  StatsWallsIn w = walls_sideport(a, s);
+  CHECK(w.present && w.running);
+  CHECK(w.run == 1);
+  CHECK(w.k == 2 && w.n == 2);
+  CHECK(w.ch == 112 && w.bw == 40);
+  CHECK(!w.measuring);
+  s.on_mav(cal::SweepAck{90, 1, cal::AckResult::Accepted, 0, 0}, 30);
+  REQUIRE(s.state() == State::Sweep);
+  a.observe(s.snapshot(), s.sweeps());
+  w = walls_sideport(a, s);
+  CHECK(w.running && w.k == 2 && w.n == 2 && w.ch == 112 && w.bw == 40);
+  CHECK(w.measuring);
+  cal::SweepDone d;
+  d.nonce = 90;
+  d.seq = 1;
+  d.channel = 112;
+  d.bw = 40;
+  d.walls = {63, 63, 63, 63, 44, 26, 24, 20};
+  d.anchor = 39;
+  s.on_mav(d, 3000);
+  REQUIRE(s.state() == State::Done);
+  a.observe(s.snapshot(), s.sweeps());
+  w = walls_sideport(a, s);
+  CHECK(w.present && !w.running);
+  CHECK(w.run == 1);
+  CHECK(w.needed == 2 && w.held == 1 && w.measured == 1);
+  CHECK(w.failed.empty());
 }
 
 MTEST_MAIN

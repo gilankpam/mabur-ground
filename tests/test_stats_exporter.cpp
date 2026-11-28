@@ -1567,4 +1567,33 @@ TEST(link_vtx_block_exported_when_present) {
   CHECK(!cap.last()["link"].contains("vtx"));
 }
 
+// link.walls: the automatic wall run -- the entry being asked while it
+// runs and the last ended run's tally, every key always there -- and absent
+// until a run has started.
+TEST(link_walls_block_reports_the_running_entry_and_the_last_result) {
+  Capture cap;
+  StatsExporter ex(1, 500, cap.fn());
+  StatsInput in = base_input();
+  in.walls.present = true;
+  in.walls.running = true;
+  in.walls.run = 2;
+  in.walls.k = 6; in.walls.n = 8;
+  in.walls.ch = 64; in.walls.bw = 40;
+  in.walls.measuring = true;
+  in.walls.needed = 8; in.walls.held = 7; in.walls.measured = 0;
+  in.walls.failed = {{112, 40, "disturbed"}};
+  ex.poll(1000, in);
+  json j = cap.last();
+  REQUIRE(j["link"].contains("walls"));
+  const json& w = j["link"]["walls"];
+  CHECK(w.size() == 11);
+  CHECK(w["ch"] == 64);
+  CHECK(w["measuring"] == true);
+  REQUIRE(w["failed"].size() == 1);
+  CHECK(w["failed"][0] == json({{"ch", 112}, {"bw", 40}, {"why", "disturbed"}}));
+  in.walls.present = false;
+  ex.poll(1600, in);
+  CHECK(!cap.last()["link"].contains("walls"));
+}
+
 MTEST_MAIN

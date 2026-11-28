@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "au_ring.h"
+#include "auto_walls.h"
 #include "lat_window.h"
 #include "mabur/nack_tracker.h"
 #include "mabur/ota_mav.h"
@@ -225,6 +226,20 @@ struct StatsCalIn {
   uint32_t cell_i = 0, cell_n = 0;
 };
 
+// The automatic wall run (AutoWalls), exported as link.walls once a run has
+// started: the entry being asked while one runs, the last ended run's tally
+// after. Filled by walls_sideport() (cal_wiring.h).
+struct StatsWallsIn {
+  bool present = false;      // an automatic run is active or one has ended
+  bool running = false;
+  uint32_t run = 0;          // ended runs, plus one while running
+  uint32_t k = 0, n = 0;     // running: the entry being asked, 1-based, of how many
+  uint8_t ch = 0, bw = 0;    // running: that entry
+  bool measuring = false;    // running: the drone accepted it (session state Sweep or AwaitDone)
+  uint32_t needed = 0, held = 0, measured = 0;        // the last ended run
+  std::vector<AutoWallsResult::Failed> failed;        // the last ended run
+};
+
 // One row of ParamHost's table mirror (link.vtx.rows[]), straight off
 // ParamClient::state() -- see param_host.h. `value` is null while the row
 // has never answered; `age_ms` is null while its state isn't terminal.
@@ -374,6 +389,7 @@ struct StatsInput {
   StatsRefreshIn refresh;
   StatsMavIn mav;
   StatsCalIn cal;
+  StatsWallsIn walls;
   StatsVtxIn vtx;
   bool in_session = false;  // VrxState::SESSION
   bool key_mismatch = false;   // VrxState::KEY_MISMATCH

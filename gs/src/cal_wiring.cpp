@@ -71,6 +71,30 @@ StatsCalIn cal_sideport(const CalSession& s) {
   return out;
 }
 
+StatsWallsIn walls_sideport(const AutoWalls& a, const CalSession& s) {
+  StatsWallsIn out;
+  out.present = a.active() || a.runs() > 0;
+  if (!out.present) return out;
+  out.running = a.active();
+  out.run = a.runs() + (a.active() ? 1 : 0);
+  if (out.running) {
+    const CalSnapshot snap = s.snapshot();
+    out.k = static_cast<uint32_t>(snap.sweep_n ? snap.sweep_i + 1 : 0);
+    out.n = static_cast<uint32_t>(snap.sweep_n);
+    out.ch = snap.cur.channel;
+    out.bw = snap.cur.bw;
+    out.measuring = snap.state == CalSession::State::Sweep ||
+                    snap.state == CalSession::State::AwaitDone;
+  }
+  if (const AutoWallsResult* r = a.last()) {
+    out.needed = r->needed;
+    out.held = r->held;
+    out.measured = r->measured;
+    out.failed = r->failed;
+  }
+  return out;
+}
+
 std::vector<std::string> CalNarrator::observe(const CalSnapshot& snap,
                                               const std::vector<cal::SweepSpec>& sweeps) {
   std::vector<std::string> out;

@@ -210,4 +210,26 @@ TEST(a_failed_set_logs_the_status) {
   CHECK(lines.back() == "vtx REC_FPS failed record.fps: must be in [1, venc.fps]");
 }
 
+// value_text: a row's held value as text, for maburgs' own policy (the
+// automatic wall run reads RADIO_PWR_MODE); nullopt before any value
+// arrives and for an id the table does not have.
+TEST(value_text_is_the_held_value_once_one_arrived) {
+  Rig r;
+  r.h.tick(true, 0xA1, 1000);
+  CHECK(!r.h.value_text("RADIO_PWR_MODE").has_value());
+  CHECK(!r.h.value_text("NOPE").has_value());
+  size_t idx = 0;
+  while (std::strcmp(mabur::cfgparam::kTable[idx].id, "RADIO_PWR_MODE") != 0) ++idx;
+  mabur::paramval::Value v{mabur::cfgparam::Type::Str};
+  v.s = "offset";
+  char wire[128];
+  mabur::paramval::encode_wire(v, wire);
+  const Bytes b = value_pkt("RADIO_PWR_MODE", mabur::cfgparam::mav_type(v.type), wire,
+                            mabur::cfgparam::kCount, static_cast<uint16_t>(idx));
+  r.h.on_packet(b.data(), b.size(), 1010);
+  REQUIRE(r.h.value_text("RADIO_PWR_MODE").has_value());
+  CHECK(*r.h.value_text("RADIO_PWR_MODE") == "offset");
+  CHECK(!r.h.value_text("NOPE").has_value());
+}
+
 MTEST_MAIN

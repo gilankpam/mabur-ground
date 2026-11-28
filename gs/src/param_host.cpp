@@ -144,6 +144,14 @@ StatsVtxIn ParamHost::sideport(uint64_t now_ms) const {
 
 const ParamClient& ParamHost::client() const { return client_; }
 
+std::optional<std::string> ParamHost::value_text(const char* id) const {
+  const int row = find_row_by_id(id);
+  if (row < 0) return std::nullopt;
+  const auto& r = client_.state().rows[static_cast<size_t>(row)];
+  if (!r.have_value) return std::nullopt;
+  return mabur::paramval::format_text(r.value);
+}
+
 std::vector<std::string> ParamHost::take_log_lines() {
   std::vector<std::string> out = std::move(log_);
   log_.clear();

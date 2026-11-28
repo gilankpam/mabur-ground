@@ -114,6 +114,7 @@ class VrxController {
   // rather than the stale pinned value.
   void set_pin(int mcs, int bw, double overhead_base, double overhead_enh, double now_ms);
   int pin_mcs() const { return cfg_.pin_mcs; }
+  int pin_bw() const { return cfg_.pin_bw; }
   // Rebuild the ladder controller inside the session (config.link.ladder,
   // live): the old op rung's {mcs, bw} is looked up in the new ladder and
   // restored to that index when present, else rung 0. restore() always

@@ -40,6 +40,9 @@ class ParamHost {
                                          uint64_t now_ms);
   StatsVtxIn sideport(uint64_t now_ms) const;
   const ParamClient& client() const;
+  // Row `id`'s held value as text (format_text); nullopt for an id not in
+  // the table or a row no value has reached yet.
+  std::optional<std::string> value_text(const char* id) const;
   // One line per set submitted and per terminal outcome, for the daemon's
   // log: "vtx set VENC_MODE 100@1280x720/binned" / "vtx VENC_MODE
   // accepted" / "vtx VENC_MODE failed <status>".
