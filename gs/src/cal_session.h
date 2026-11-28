@@ -57,7 +57,6 @@ struct CalSessionCfg {
   double margin_db = 1.0;
 };
 
-// What one width's capacity sweep produced so far in this run.
 // Per-run options of CalSession::start; the defaults are the operator's
 // manual run.
 struct CalRunOpts {
@@ -66,6 +65,7 @@ struct CalRunOpts {
   bool keep_going = false;
 };
 
+// What one width's capacity sweep produced so far in this run.
 struct WidthResult {
   bool have_eff = false;    // a capacity sweep was analysed with its SweepDone
   // A capacity sweep ran but its SweepDone never arrived: offered and
@@ -127,12 +127,15 @@ class CalSession {
 
   // The drone's SweepAck, SweepDone and Applied. Anything naming another
   // nonce, another sweep or arriving in the wrong state is ignored. A wall
-  // sweep refused as Unsupported (a chip that cannot measure itself) is
-  // skipped and the run goes on; any other refusal fails the run. A
-  // SweepDone closes a wall sweep at once -- skipping it when the result is
-  // Unparked (a channel the drone cannot measure), failing the run on any
-  // other result but Ok, and standing in for an ack that never arrived -- and
-  // a capacity sweep once its frames have been quiet for tail_quiet_ms.
+  // sweep answered Unsupported (a chip that cannot measure itself) or Held
+  // (an if_missing sweep the drone already holds) is skipped and the run
+  // goes on; any other refusal fails the run, unless keep_going skips a
+  // wall sweep's refusal too. A SweepDone closes a wall sweep at once --
+  // skipping it when the result is Unparked (a channel the drone cannot
+  // measure), failing the run on any other result but Ok (skipping it
+  // instead under keep_going), and standing in for an ack that never
+  // arrived -- and a capacity sweep once its frames have been quiet for
+  // tail_quiet_ms.
   void on_mav(const mabur::cal::CalMsg& m, uint64_t now_ms);
 
   // The caller's once-per-pass tick, called after the pass has handled the
