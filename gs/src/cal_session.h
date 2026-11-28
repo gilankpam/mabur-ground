@@ -58,6 +58,14 @@ struct CalSessionCfg {
 };
 
 // What one width's capacity sweep produced so far in this run.
+// Per-run options of CalSession::start; the defaults are the operator's
+// manual run.
+struct CalRunOpts {
+  bool pick = true;
+  bool if_missing = false;
+  bool keep_going = false;
+};
+
 struct WidthResult {
   bool have_eff = false;    // a capacity sweep was analysed with its SweepDone
   // A capacity sweep ran but its SweepDone never arrived: offered and
@@ -107,8 +115,15 @@ class CalSession {
   // not known yet, or a peer without CAP_CALIBRATE. A wall sweep naming no
   // channel measures the link's; a run that reaches one with no link
   // channel known fails there.
+  //
+  // `opts` shapes one run: pick == false starts the first sweep at once
+  // whatever the picker's mode; if_missing marks every wall command so the
+  // drone answers Held for a channel it already holds (skipped as "held" in
+  // any run); keep_going turns a wall sweep's other refusals and every wall
+  // result but Ok into skips, so one bad entry does not end the run (a
+  // missing report still fails it).
   bool start(uint32_t nonce, std::vector<mabur::cal::SweepSpec> sweeps, uint64_t now_ms,
-             std::string* err);
+             std::string* err, CalRunOpts opts = {});
 
   // The drone's SweepAck, SweepDone and Applied. Anything naming another
   // nonce, another sweep or arriving in the wrong state is ignored. A wall
@@ -237,6 +252,7 @@ class CalSession {
   uint64_t now_ = 0;  // see advance()
   uint64_t pick_start_ms_ = 0;
   bool reloc_ordered_ = false;
+  CalRunOpts opts_;
   uint8_t reloc_to_ = 0;
   uint8_t channel_ = 0;
   std::string pick_note_;

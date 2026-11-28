@@ -16,8 +16,10 @@ constexpr uint16_t kCapDwellMs = 2000, kCapSettleMs = 300;
 using mabur::cal::kWallDeadlineMs;
 
 // The drone measures the TX walls of `channel` at `bw` itself; nothing
-// airs for the GS to tally.
-mabur::cal::SweepCmd make_wall_sweep(uint32_t nonce, uint8_t seq, uint8_t bw, uint8_t channel);
+// airs for the GS to tally. `if_missing` asks it to answer Held, measuring
+// nothing, when it already stores walls for that channel and width.
+mabur::cal::SweepCmd make_wall_sweep(uint32_t nonce, uint8_t seq, uint8_t bw, uint8_t channel,
+                                     bool if_missing = false);
 
 // One capacity dwell per rate named by mcs_mask (all eight by default), at
 // the production A-MPDU mode. The drone's capacity engine reads

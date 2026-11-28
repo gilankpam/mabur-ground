@@ -195,8 +195,9 @@ class _Run:
                 self.wall_reports.append(
                     (bw, ch, anchor, floor_x10, [int(x) for x in tok[5:13]]))
                 return
-            if tag == "X" and len(tok) == 4:
-                self.skips.append((int(tok[1]), tok[2], tok[3]))
+            if tag == "X" and len(tok) >= 4:
+                # The reason is the rest of the line: some have spaces.
+                self.skips.append((int(tok[1]), tok[2], " ".join(tok[3:])))
                 return
             if tag in ("W", "V"):
                 return  # not a callog 6 shape

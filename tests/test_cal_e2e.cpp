@@ -189,7 +189,12 @@ struct FakeWallCtl : mabur::CalSweep::WallCtl {
   int steps = 0, starts = 0, finishes = 0, cancels = 0;
   uint8_t ch = 0, width = 0;
   std::vector<std::pair<uint8_t, uint8_t>> measured;  // (channel, bw) per start
-  cal::AckResult check(uint8_t, uint8_t) override { return check_result; }
+  std::vector<std::pair<uint8_t, uint8_t>> held;  // (channel, bw) the drone already stores
+  cal::AckResult check(uint8_t channel, uint8_t bw, bool if_missing) override {
+    if (if_missing && std::find(held.begin(), held.end(), std::make_pair(channel, bw)) != held.end())
+      return cal::AckResult::Held;
+    return check_result;
+  }
   void start(uint8_t channel, uint8_t bw, uint64_t now_ms) override {
     ++starts;
     t0 = now_ms;
@@ -466,7 +471,7 @@ struct Kit {
         const bool starting =
             sweep.starts_sweep(*c) &&
             (c->kind != cal::Kind::Wall ||
-             wall.check(c->channel, c->bw) == cal::AckResult::Accepted);
+             wall.check(c->channel, c->bw, c->if_missing) == cal::AckResult::Accepted);
         if (starting) {
           cal_owns_table = true;  // power_table.begin_cal()
           restore_owed.note_device_touched();
@@ -815,6 +820,22 @@ TEST(a_lost_wall_ack_and_a_long_measurement_still_complete) {
   CHECK(!k.gs_talked_while_silent);
   k.drain();
   CHECK(k.restores == 1);
+}
+
+TEST(an_if_missing_run_measures_only_what_the_drone_lacks) {
+  Kit k("ifmissing");
+  k.wall.held = {{64, 40}};
+  const cal::SweepSpec w64{cal::Kind::Wall, 40, 64}, w112{cal::Kind::Wall, 40, 112};
+  std::string err;
+  REQUIRE(k.gs.start(4242, {w64, w112}, k.t, &err, maburgs::CalRunOpts{false, true, true}));
+  k.run();
+  REQUIRE(k.gs.state() == State::Done);
+  const auto snap = k.gs.snapshot();
+  CHECK((snap.skipped == std::vector<std::string>{"power40@64"}));
+  CHECK((snap.skip_reason == std::vector<std::string>{"held"}));
+  REQUIRE(snap.walls.size() == 1);
+  CHECK(snap.walls[0].channel == 112);
+  CHECK((k.wall.measured == std::vector<std::pair<uint8_t, uint8_t>>{{112, 40}}));
 }
 
 TEST(a_named_channel_is_measured_without_moving_the_pair) {

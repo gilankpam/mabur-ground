@@ -540,6 +540,13 @@ class TestReportV6(unittest.TestCase):
         self.assertLess(lines.index(row5),
                         lines.index("skipped power40 (sweep 2): unsupported"))
 
+    def test_a_skip_reason_with_spaces_is_reported_whole(self):
+        out = render(GOOD6.replace(
+            "X 2 power40 unsupported",
+            "X 1 power40@64 channel not in the drone's set\nX 2 power40@112 held"))
+        self.assertIn("skipped power40@64 (sweep 1): channel not in the drone's set", out)
+        self.assertIn("skipped power40@112 (sweep 2): held", out)
+
     def test_an_unknown_ldpc_renders_as_a_dash(self):
         out = render(GOOD6.replace("R 9 1.00 144 pinned 1", "R 9 1.00 144 pinned -"))
         self.assertIn("ldpc=-", out.splitlines()[0])

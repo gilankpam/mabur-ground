@@ -34,6 +34,7 @@ const char* ack_word(cal::AckResult r) {
     case cal::AckResult::Unsupported: return "unsupported";
     case cal::AckResult::BadChannel: return "channel not in the drone's set";
     case cal::AckResult::BadWidth: return "width not flown by the drone";
+    case cal::AckResult::Held: return "held";
   }
   return "unknown";
 }
@@ -60,7 +61,7 @@ int kind_order(cal::Kind k) { return k == cal::Kind::Wall ? 0 : 1; }
 }  // namespace
 
 bool CalSession::start(uint32_t nonce, std::vector<cal::SweepSpec> sweeps, uint64_t now_ms,
-                       std::string* err) {
+                       std::string* err, CalRunOpts opts) {
   now_ms = advance(now_ms);
   // Picking is a run too: a second start would fight the first one's pick.
   if (running() || state_ == State::Picking) {
@@ -120,11 +121,12 @@ bool CalSession::start(uint32_t nonce, std::vector<cal::SweepSpec> sweeps, uint6
   skipped_.clear();
   skip_reason_.clear();
   reloc_ordered_ = false;
+  opts_ = opts;
   // pending_abort_ is deliberately kept: copies of the previous run's
   // Abort that have not gone out yet still must.
 
   channel_ = picker_ ? picker_->op() : 0;
-  if (picker_ == nullptr || picker_->mode() != CalPicker::Mode::Auto) {
+  if (picker_ == nullptr || picker_->mode() != CalPicker::Mode::Auto || !opts.pick) {
     pick_ = (picker_ && picker_->mode() == CalPicker::Mode::OneCard) ? "onecard" : "pinned";
     pick_note_ = pick_;
     begin_sweep(0, now_ms);
@@ -150,7 +152,19 @@ void CalSession::on_mav(const cal::CalMsg& m, uint64_t now_ms) {
       skip_sweep(ack_word(a->result), now_ms);
       return;
     }
+    if (a->result == cal::AckResult::Held && cmd_.kind == cal::Kind::Wall) {
+      // The drone already stores this channel's walls and was asked only
+      // for missing ones.
+      log_run(a->flags);
+      skip_sweep(ack_word(a->result), now_ms);
+      return;
+    }
     if (a->result != cal::AckResult::Accepted) {
+      if (opts_.keep_going && cmd_.kind == cal::Kind::Wall) {
+        log_run(a->flags);
+        skip_sweep(ack_word(a->result), now_ms);
+        return;
+      }
       fail(std::string("sweep refused by the drone: ") + ack_word(a->result));
       return;
     }
@@ -429,7 +443,7 @@ void CalSession::begin_sweep(size_t i, uint64_t now_ms) {
       fail("no link channel known");
       return;
     }
-    cmd_ = make_wall_sweep(nonce_, seq, sp.bw, ch);
+    cmd_ = make_wall_sweep(nonce_, seq, sp.bw, ch, opts_.if_missing);
   } else {
     cmd_ = make_capacity_sweep(nonce_, seq, sp.bw);
   }
@@ -548,6 +562,10 @@ void CalSession::finish_wall(uint64_t now_ms) {
     return;
   }
   if (done_->wall_result != cal::WallResult::Ok) {
+    if (opts_.keep_going) {
+      skip_sweep(wall_word(done_->wall_result), now_ms);
+      return;
+    }
     fail(std::string("wall measurement failed: ") + wall_word(done_->wall_result));
     return;
   }

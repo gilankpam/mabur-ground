@@ -4,13 +4,15 @@
 
 namespace maburgs {
 
-mabur::cal::SweepCmd make_wall_sweep(uint32_t nonce, uint8_t seq, uint8_t bw, uint8_t channel) {
+mabur::cal::SweepCmd make_wall_sweep(uint32_t nonce, uint8_t seq, uint8_t bw, uint8_t channel,
+                                     bool if_missing) {
   mabur::cal::SweepCmd c;
   c.nonce = nonce;
   c.seq = seq;
   c.kind = mabur::cal::Kind::Wall;
   c.bw = bw;
   c.channel = channel;
+  c.if_missing = if_missing;
   return c;
 }
 
