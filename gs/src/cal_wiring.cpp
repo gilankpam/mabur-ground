@@ -105,6 +105,8 @@ std::vector<std::string> AutoWallsDriver::tick(CalSession& s, const AutoWallsTic
   win.mode_offset = in.pwr_mode == std::optional<std::string>("offset");
   win.cal_busy = s.running() || s.state() == CalSession::State::Picking;
   win.pick_open = in.pick_open;
+  win.video = in.video;
+  win.cal_air = s.running();
   win.needed = in.needed;
   const uint32_t dismissed_before = walls_.dismissals();
   const bool due = walls_.due(win);

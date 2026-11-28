@@ -46,7 +46,7 @@ TEST(two_point_four_ghz_members_are_left_out) {
 
 static AutoWallsIn ok(const Specs& n) {
   AutoWallsIn i;
-  i.in_session = i.cal_capable = i.params_complete = i.mode_offset = true;
+  i.in_session = i.cal_capable = i.params_complete = i.mode_offset = i.video = true;
   i.needed = n;
   return i;
 }
@@ -171,6 +171,57 @@ TEST(after_a_dismissal_a_new_width_in_the_next_session_still_fires) {
   CHECK(!a.due(i));
   CHECK(!a.due(ok({W(64, 20)})));
   CHECK(a.due(ok({W(64, 20), W(64, 40)})));
+}
+// A booting drone's first session lapses before its encoder runs: the GS-up-
+// first order must still get its first run.
+TEST(a_session_without_video_dismisses_nothing) {
+  AutoWalls a;
+  const Specs n{W(64, 20)};
+  auto i = ok(n);
+  i.pick_open = true;
+  i.video = false;
+  CHECK(!a.due(i));
+  i.in_session = false;
+  CHECK(!a.due(i));
+  CHECK(a.dismissals() == 0);
+  CHECK(a.due(ok(n)));
+}
+// A calibration sweep silences the drone and lapses the session.
+TEST(a_calibration_lapse_dismisses_nothing) {
+  AutoWalls a;
+  const Specs n{W(64, 20)};
+  auto i = ok(n);
+  i.cal_busy = i.cal_air = true;  // a manual run holds the trigger back
+  CHECK(!a.due(i));
+  i.in_session = false;
+  CHECK(!a.due(i));
+  CHECK(a.dismissals() == 0);
+  CHECK(a.due(ok(n)));
+}
+TEST(a_dismissal_counts_only_where_the_drone_could_have_triggered) {
+  using F = void (*)(AutoWallsIn&);
+  const F cant[] = {
+      [](AutoWallsIn& i) { i.cal_capable = false; },
+      [](AutoWallsIn& i) { i.params_complete = false; i.mode_offset = false; },
+  };
+  for (F f : cant) {
+    AutoWalls a;
+    const Specs n{W(64, 20)};
+    auto i = ok(n);
+    f(i);
+    CHECK(!a.due(i));
+    i.in_session = false;
+    CHECK(!a.due(i));
+    CHECK(a.dismissals() == 0);
+    CHECK(!a.due(ok(n)));  // still dismissed
+  }
+  AutoWalls a;
+  auto i = ok({W(64, 20)});
+  i.pick_open = true;
+  CHECK(!a.due(i));
+  i.in_session = false;
+  CHECK(!a.due(i));
+  CHECK(a.dismissals() == 1);
 }
 TEST(each_condition_holds_it_back) {
   const Specs n{W(64, 20)};

@@ -1506,6 +1506,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
       awin.in_session = mav_linked;
       awin.cal_capable = vrx.peer_caps_known() && (vrx.peer_caps() & mabur::rc::CAP_CALIBRATE);
       awin.pick_open = chan.pick_open();
+      awin.video = vrx.video_flowing(static_cast<double>(drained_ms));
       awin.list = params.client().state().list;
       awin.table_mismatch = params.client().state().table_mismatch;
       awin.pwr_mode = params.value_text("RADIO_PWR_MODE");

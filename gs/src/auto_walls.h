@@ -24,6 +24,8 @@ struct AutoWallsIn {
   bool in_session = false, cal_capable = false, params_complete = false, mode_offset = false;
   bool cal_busy = false;   // a session is running or picking
   bool pick_open = false;  // the boot channel pick has not closed
+  bool video = false;      // link video is flowing (VrxController::video_flowing)
+  bool cal_air = false;    // a calibration run owns the air (CalSession::running)
   std::vector<mabur::cal::SweepSpec> needed;
 };
 
@@ -44,8 +46,11 @@ AutoWallsResult auto_walls_result(const std::vector<mabur::cal::SweepSpec>& swee
 // only in the session it was seen in: when the link drops before the run
 // could start, the needed set last seen counts as asked and a pending mode
 // edge is dropped, so a re-link (maybe in the air) never starts what the
-// previous session left waiting. A run active at the drop ends through the
-// session as any run does.
+// previous session left waiting. Only a session video flowed in counts: a
+// lapse before any video (a booting drone acks DISC before its encoder runs)
+// or while a calibration run owns the air (its sweeps silence the drone)
+// dismisses nothing and does not end the session for this rule. A run active
+// at the drop ends through the session as any run does.
 class AutoWalls {
  public:
   // true: start a run over in.needed now. It also updates the mode and session
@@ -63,7 +68,9 @@ class AutoWalls {
   const AutoWallsResult* last() const { return runs_ ? &last_ : nullptr; }
   // Link drops that dismissed a trigger a later run would otherwise have
   // served: entries not yet asked (unless the mode last read was none, whose
-  // return to offset asks everything anyway), or a pending mode edge.
+  // return to offset asks everything anyway), or a pending mode edge. Only
+  // drops from a session where the drone could have triggered (cal_capable
+  // with a complete list) count.
   uint32_t dismissals() const { return dismissals_; }
 
  private:
@@ -71,6 +78,8 @@ class AutoWalls {
   std::optional<bool> offset_;  // the last mode read (offset or not); none read yet
   bool edge_ = false;           // none -> offset since the last run started
   bool in_session_ = false;     // the last tick's in_session
+  bool video_seen_ = false;     // video flowed in this session
+  bool could_trigger_ = false;  // cal_capable with a complete list in this session
   std::vector<mabur::cal::SweepSpec> seen_;  // the needed set last seen in session
   bool active_ = false;
   bool stopped_ = false;

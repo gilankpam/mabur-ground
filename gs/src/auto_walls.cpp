@@ -46,7 +46,7 @@ AutoWallsResult auto_walls_result(const std::vector<cal::SweepSpec>& sweeps,
 }
 
 bool AutoWalls::due(const AutoWallsIn& in) {
-  if (in_session_ && !in.in_session) {
+  if (in_session_ && !in.in_session && video_seen_ && !in.cal_air) {
     // The session that saw these triggers is gone without serving them.
     bool dismissed = edge_;
     const bool none_read = offset_ && !*offset_;
@@ -56,10 +56,15 @@ bool AutoWalls::due(const AutoWallsIn& in) {
     }
     edge_ = false;
     seen_.clear();
-    if (dismissed) ++dismissals_;
+    if (dismissed && could_trigger_) ++dismissals_;
+    video_seen_ = could_trigger_ = false;
   }
   in_session_ = in.in_session;
-  if (in.in_session) seen_ = in.needed;
+  if (in.in_session) {
+    seen_ = in.needed;
+    video_seen_ = video_seen_ || in.video;
+    could_trigger_ = could_trigger_ || (in.cal_capable && in.params_complete);
+  }
   // The mode is only meaningful once the parameter list is complete. Only a
   // read of none then offset is an edge: a first read of offset is served by
   // the entries not yet asked.

@@ -332,6 +332,7 @@ AutoWallsTickIn ready() {
   in.cal_capable = true;
   in.list = ParamListState::Complete;
   in.pwr_mode = "offset";
+  in.video = true;
   in.needed = kWalls;
   return in;
 }
@@ -452,6 +453,45 @@ TEST(auto_walls_driver_says_once_when_the_link_drops_before_the_run) {
   CHECK(!d.walls().active());
   in.in_session = false;
   CHECK(d.tick(s, in, 1040).empty());
+}
+
+TEST(auto_walls_driver_says_nothing_for_a_drone_that_could_not_trigger) {
+  using F = void (*)(AutoWallsTickIn&);
+  const F cant[] = {
+      [](AutoWallsTickIn& i) { i.cal_capable = false; },
+      [](AutoWallsTickIn& i) { i.table_mismatch = true; },
+  };
+  for (F f : cant) {
+    CalSession s(CalSessionCfg{});
+    s.set_peer(true, true);
+    AutoWallsDriver d;
+    AutoWallsTickIn in = ready();
+    in.pick_open = true;
+    f(in);
+    CHECK(d.tick(s, in, 1000).empty());
+    in.in_session = false;
+    CHECK(d.tick(s, in, 1010).empty());
+    // Still dismissed: the re-link asks nothing.
+    CHECK(d.tick(s, ready(), 1020).empty());
+    CHECK(!d.walls().active());
+  }
+}
+
+TEST(auto_walls_driver_keeps_a_trigger_through_a_calibration_lapse) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  std::string err;
+  REQUIRE(s.start(5, kRun, 1000, &err, CalRunOpts{false, false, false}));
+  CHECK(d.tick(s, ready(), 1010).empty());
+  AutoWallsTickIn in = ready();
+  in.in_session = false;  // the manual run's sweep lapses the session
+  CHECK(d.tick(s, in, 1020).empty());
+  s.abort("done");
+  REQUIRE(!s.running());
+  const auto lines = d.tick(s, ready(), 1030);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] == "CAL auto: asking the drone for 2 walls");
 }
 
 TEST(auto_walls_driver_stops_its_run_when_tx_power_reads_default) {

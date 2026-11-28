@@ -291,7 +291,9 @@ when it ends; `maburgs: CAL auto: stopped: TX power set to Default` when
 `RADIO_PWR_MODE` reads `none` during a run (which ends at once, with no
 failed entry), and `maburgs: CAL auto: link lost before the run could
 start; toggle TX power or restart maburgs to measure` once when a link
-drop dismisses a run that was waiting.
+drop dismisses a run that was waiting, from a session video flowed in, of
+a drone that could have run it
+([`docs/calibration.md`](https://github.com/gilankpam/mabur/blob/master/docs/calibration.md)).
 
 ### `link.vtx` — the drone's parameters
 

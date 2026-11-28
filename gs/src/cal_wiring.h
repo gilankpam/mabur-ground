@@ -74,6 +74,7 @@ struct AutoWallsTickIn {
   bool in_session = false;
   bool cal_capable = false;  // the linked peer's caps are known and carry CAP_CALIBRATE
   bool pick_open = false;    // the boot channel pick has not closed
+  bool video = false;        // link video is flowing (VrxController::video_flowing)
   ParamListState list = ParamListState::None;
   bool table_mismatch = false;
   std::optional<std::string> pwr_mode;  // RADIO_PWR_MODE's value text; nullopt: none yet
@@ -84,9 +85,10 @@ struct AutoWallsTickIn {
 // it is due (no pick, ask only if missing, go on past a failed entry),
 // watches it end, and returns the lines that narrate it, without a prefix.
 // A refused start is retried every tick and logged once per distinct reason.
-// A link drop that dismissed a waiting trigger says so once. RADIO_PWR_MODE
-// read as none (in session, list complete) aborts the automatic run, never a
-// manual one, and its result names no failed entry.
+// A link drop that dismissed a waiting trigger of a drone that could have
+// triggered says so once. RADIO_PWR_MODE read as none (in session, list
+// complete) aborts the automatic run, never a manual one, and its result
+// names no failed entry.
 class AutoWallsDriver {
  public:
   std::vector<std::string> tick(CalSession& s, const AutoWallsTickIn& in, uint64_t now_ms);
