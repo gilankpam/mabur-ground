@@ -46,10 +46,26 @@ AutoWallsResult auto_walls_result(const std::vector<cal::SweepSpec>& sweeps,
 }
 
 bool AutoWalls::due(const AutoWallsIn& in) {
-  // The mode is only meaningful once the parameter list is complete.
+  if (in_session_ && !in.in_session) {
+    // The session that saw these triggers is gone without serving them.
+    bool dismissed = edge_;
+    const bool none_read = offset_ && !*offset_;
+    for (const auto& s : seen_) {
+      if (!none_read && !asked_.count({s.channel, s.bw})) dismissed = true;
+      asked_.insert({s.channel, s.bw});
+    }
+    edge_ = false;
+    seen_.clear();
+    if (dismissed) ++dismissals_;
+  }
+  in_session_ = in.in_session;
+  if (in.in_session) seen_ = in.needed;
+  // The mode is only meaningful once the parameter list is complete. Only a
+  // read of none then offset is an edge: a first read of offset is served by
+  // the entries not yet asked.
   if (in.in_session && in.params_complete) {
-    if (in.mode_offset && !seen_offset_) edge_ = true;
-    seen_offset_ = in.mode_offset;
+    if (in.mode_offset && offset_ == false) edge_ = true;
+    offset_ = in.mode_offset;
   }
   if (!in.in_session || !in.cal_capable || !in.params_complete || !in.mode_offset ||
       in.cal_busy || in.pick_open || in.needed.empty() || active_)
@@ -71,6 +87,8 @@ void AutoWalls::observe(const CalSnapshot& snap, const std::vector<cal::SweepSpe
   if (!active_ || CalSession::is_running(snap.state) || snap.state == CalSession::State::Picking)
     return;
   last_ = auto_walls_result(sweeps, snap);
+  if (stopped_) last_.failed.clear();
+  stopped_ = false;
   active_ = false;
   ++runs_;
 }

@@ -84,6 +84,9 @@ struct AutoWallsTickIn {
 // it is due (no pick, ask only if missing, go on past a failed entry),
 // watches it end, and returns the lines that narrate it, without a prefix.
 // A refused start is retried every tick and logged once per distinct reason.
+// A link drop that dismissed a waiting trigger says so once. RADIO_PWR_MODE
+// read as none (in session, list complete) aborts the automatic run, never a
+// manual one, and its result names no failed entry.
 class AutoWallsDriver {
  public:
   std::vector<std::string> tick(CalSession& s, const AutoWallsTickIn& in, uint64_t now_ms);

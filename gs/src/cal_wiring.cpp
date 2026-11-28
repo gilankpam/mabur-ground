@@ -106,7 +106,12 @@ std::vector<std::string> AutoWallsDriver::tick(CalSession& s, const AutoWallsTic
   win.cal_busy = s.running() || s.state() == CalSession::State::Picking;
   win.pick_open = in.pick_open;
   win.needed = in.needed;
-  if (walls_.due(win)) {
+  const uint32_t dismissed_before = walls_.dismissals();
+  const bool due = walls_.due(win);
+  if (walls_.dismissals() != dismissed_before)
+    out.push_back(
+        "CAL auto: link lost before the run could start; toggle TX power or restart maburgs to measure");
+  if (due) {
     std::string err;
     if (s.start(rd_(), win.needed, now_ms, &err, CalRunOpts{false, true, true})) {
       walls_.note_started(win.needed);
@@ -117,6 +122,14 @@ std::vector<std::string> AutoWallsDriver::tick(CalSession& s, const AutoWallsTic
       refused_ = err;
       out.push_back("CAL auto: start refused: " + err);
     }
+  }
+  // Default read while the automatic run goes: the operator turned the
+  // measured power off, so the rest of the run is not wanted.
+  if (walls_.active() && s.running() && win.in_session && win.params_complete &&
+      in.pwr_mode == std::optional<std::string>("none")) {
+    s.abort("TX power set to Default");
+    walls_.note_stopped();
+    out.push_back("CAL auto: stopped: TX power set to Default");
   }
   const uint32_t runs_before = walls_.runs();
   walls_.observe(s.snapshot(), s.sweeps());

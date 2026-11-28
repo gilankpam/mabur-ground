@@ -277,7 +277,8 @@ in `link.cal`. Design: the automatic run in
 - `measured` — of those, the ones the drone measured.
 - `failed` — the rest, `[{ch, bw, why}]`: `why` is the drone's refusal or
   wall result (`disturbed`, `unparked`, `unsupported`, ...) or the run's
-  failure reason; empty when none failed.
+  failure reason; empty when none failed, and for a run `RADIO_PWR_MODE`
+  set to `none` stopped (the operator's stop, not a failure).
 
 maburtop draws `walls <k>/<n> ch<ch>/<bw>` while a run is in progress (e.g.
 `walls 6/8 ch64/40`), then `walls ok` or `walls failed <ch>/<bw>,...` for the
@@ -286,7 +287,11 @@ header. maburgs logs `maburgs: CAL auto: asking the drone for <n> walls` when
 a run starts, `maburgs: CAL auto: start refused: <why>` once per distinct
 reason while a start is refused, and `maburgs: CAL auto: ended needed=<n>
 held=<n> measured=<n>` plus ` failed=<ch>/<bw> (<why>)` per failed entry
-when it ends.
+when it ends; `maburgs: CAL auto: stopped: TX power set to Default` when
+`RADIO_PWR_MODE` reads `none` during a run (which ends at once, with no
+failed entry), and `maburgs: CAL auto: link lost before the run could
+start; toggle TX power or restart maburgs to measure` once when a link
+drop dismisses a run that was waiting.
 
 ### `link.vtx` — the drone's parameters
 

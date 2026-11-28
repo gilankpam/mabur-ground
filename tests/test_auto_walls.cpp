@@ -123,6 +123,55 @@ TEST(none_to_offset_fires_again) {
   CHECK(!a.due(i));
   CHECK(a.due(ok(n)));
 }
+// A trigger is served only in the session it was seen in: a re-link (maybe
+// in the air) never starts a run the previous session left waiting.
+TEST(a_boot_pick_open_through_the_first_session_is_dismissed_at_the_drop) {
+  AutoWalls a;
+  const Specs n{W(64, 20)};
+  auto i = ok(n);
+  i.pick_open = true;
+  CHECK(!a.due(i));
+  CHECK(!a.due(i));
+  i.in_session = false;
+  CHECK(!a.due(i));
+  CHECK(!a.due(ok(n)));
+}
+TEST(a_parameter_list_partial_through_the_first_session_is_dismissed_at_the_drop) {
+  AutoWalls a;
+  const Specs n{W(64, 20)};
+  auto i = ok(n);
+  i.params_complete = false;
+  i.mode_offset = false;  // unknown until the list completes
+  CHECK(!a.due(i));
+  i.in_session = false;
+  CHECK(!a.due(i));
+  CHECK(!a.due(ok(n)));
+}
+TEST(a_mode_edge_held_back_until_the_drop_is_dismissed) {
+  AutoWalls a;
+  const Specs n{W(64, 20)};
+  CHECK(a.due(ok(n)));
+  run(a, n, CalSession::State::Done);
+  auto i = ok(n);
+  i.mode_offset = false;
+  CHECK(!a.due(i));
+  i = ok(n);
+  i.cal_busy = true;  // a manual run holds the none -> offset edge back
+  CHECK(!a.due(i));
+  i.in_session = false;
+  CHECK(!a.due(i));
+  CHECK(!a.due(ok(n)));
+}
+TEST(after_a_dismissal_a_new_width_in_the_next_session_still_fires) {
+  AutoWalls a;
+  auto i = ok({W(64, 20)});
+  i.pick_open = true;
+  CHECK(!a.due(i));
+  i.in_session = false;
+  CHECK(!a.due(i));
+  CHECK(!a.due(ok({W(64, 20)})));
+  CHECK(a.due(ok({W(64, 20), W(64, 40)})));
+}
 TEST(each_condition_holds_it_back) {
   const Specs n{W(64, 20)};
   using F = void (*)(AutoWallsIn&, bool);

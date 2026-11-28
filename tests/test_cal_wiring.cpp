@@ -433,4 +433,59 @@ TEST(auto_walls_driver_names_each_failed_entry_when_the_run_ends) {
   CHECK(d.walls().runs() == 1);
 }
 
+TEST(auto_walls_driver_says_once_when_the_link_drops_before_the_run) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  AutoWallsTickIn in = ready();
+  in.pick_open = true;
+  CHECK(d.tick(s, in, 1000).empty());
+  in.in_session = false;
+  const auto lines = d.tick(s, in, 1010);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] ==
+        "CAL auto: link lost before the run could start; toggle TX power or restart maburgs to measure");
+  CHECK(d.tick(s, in, 1020).empty());
+  // The re-link asks nothing, and its own drop has nothing left to dismiss.
+  in = ready();
+  CHECK(d.tick(s, in, 1030).empty());
+  CHECK(!d.walls().active());
+  in.in_session = false;
+  CHECK(d.tick(s, in, 1040).empty());
+}
+
+TEST(auto_walls_driver_stops_its_run_when_tx_power_reads_default) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  REQUIRE(d.tick(s, ready(), 1000).size() == 1);
+  REQUIRE(s.due_mav(1000).has_value());
+  // Not readable yet: a partial list does not stop it.
+  AutoWallsTickIn in = ready();
+  in.pwr_mode = "none";
+  in.list = ParamListState::Partial;
+  CHECK(d.tick(s, in, 1010).empty());
+  CHECK(s.running());
+  in.list = ParamListState::Complete;
+  const auto lines = d.tick(s, in, 1020);
+  REQUIRE(lines.size() == 2);
+  CHECK(lines[0] == "CAL auto: stopped: TX power set to Default");
+  CHECK(lines[1] == "CAL auto: ended needed=2 held=0 measured=0");
+  CHECK(s.state() == State::Idle);
+  CHECK(!d.walls().active());
+  REQUIRE(d.walls().last() != nullptr);
+  // The operator asked for it: nothing reads as a failed measurement.
+  CHECK(d.walls().last()->failed.empty());
+  CHECK(walls_sideport(d.walls(), s).failed.empty());
+
+  // A manual run is never stopped by it.
+  CalSession m(CalSessionCfg{});
+  m.set_peer(true, true);
+  AutoWallsDriver dm;
+  std::string err;
+  REQUIRE(m.start(5, kRun, 2000, &err, CalRunOpts{false, false, false}));
+  CHECK(dm.tick(m, in, 2010).empty());
+  CHECK(m.running());
+}
+
 MTEST_MAIN

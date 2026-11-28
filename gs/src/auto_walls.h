@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -39,26 +40,42 @@ AutoWallsResult auto_walls_result(const std::vector<mabur::cal::SweepSpec>& swee
 
 // Decides when the GS asks the drone for the walls its ladder needs, without
 // repeating itself: a (channel, width) is asked once per process, and again
-// only when the drone's mode returns to offset from something else. A session
-// ending or starting resets nothing, so a reconnect does not re-run.
+// only when the drone's mode returns to offset from none. A trigger is served
+// only in the session it was seen in: when the link drops before the run
+// could start, the needed set last seen counts as asked and a pending mode
+// edge is dropped, so a re-link (maybe in the air) never starts what the
+// previous session left waiting. A run active at the drop ends through the
+// session as any run does.
 class AutoWalls {
  public:
-  // true: start a run over in.needed now. It also updates the mode memory, so call it
-  // on every tick, including while a run is active or cal_busy holds it back.
+  // true: start a run over in.needed now. It also updates the mode and session
+  // memory, so call it on every tick, including while a run is active, cal_busy
+  // holds it back or the link is down.
   bool due(const AutoWallsIn& in);
   void note_started(const std::vector<mabur::cal::SweepSpec>& asked);
+  // The run note_started() announced was stopped on the operator's word: its
+  // result names no failed entry.
+  void note_stopped() { stopped_ = true; }
   // Every tick. Once the run note_started() announced is no longer running, stores its result.
   void observe(const CalSnapshot& snap, const std::vector<mabur::cal::SweepSpec>& sweeps);
   bool active() const { return active_; }
   uint32_t runs() const { return runs_; }
   const AutoWallsResult* last() const { return runs_ ? &last_ : nullptr; }
+  // Link drops that dismissed a trigger a later run would otherwise have
+  // served: entries not yet asked (unless the mode last read was none, whose
+  // return to offset asks everything anyway), or a pending mode edge.
+  uint32_t dismissals() const { return dismissals_; }
 
  private:
   std::set<std::pair<uint8_t, uint8_t>> asked_;  // (channel, bw)
-  bool seen_offset_ = false;   // the last mode read was offset
-  bool edge_ = false;          // not-offset -> offset since the last run started
+  std::optional<bool> offset_;  // the last mode read (offset or not); none read yet
+  bool edge_ = false;           // none -> offset since the last run started
+  bool in_session_ = false;     // the last tick's in_session
+  std::vector<mabur::cal::SweepSpec> seen_;  // the needed set last seen in session
   bool active_ = false;
+  bool stopped_ = false;
   uint32_t runs_ = 0;
+  uint32_t dismissals_ = 0;
   AutoWallsResult last_;
 };
 
