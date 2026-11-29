@@ -192,6 +192,22 @@ TEST(narrator_names_a_wall_sweep_skipped_on_an_unparked_channel) {
   CHECK(l[0] == "calibration sweep 1/2 power20@36 skipped: the drone cannot measure its walls on this channel");
 }
 
+TEST(narrator_tells_a_held_wall_sweep_and_a_failed_one_from_an_unmeasurable_one) {
+  auto line = [](const char* reason) {
+    CalNarrator n("/x/cal.log");
+    n.observe(snap(State::AwaitAck, 0), kRun);
+    CalSnapshot next = snap(State::AwaitAck, 1, {cal::Kind::Capacity, 20});
+    next.skipped = {"power20@36"};
+    next.skip_reason = {reason};
+    auto l = n.observe(next, kRun);
+    return l.size() == 1 ? l[0] : std::string();
+  };
+  CHECK(line("held") == "calibration sweep 1/2 power20@36 skipped: the drone already has this measurement");
+  CHECK(line("disturbed") == "calibration sweep 1/2 power20@36 failed: disturbed");
+  CHECK(line("channel not in the drone's set") ==
+        "calibration sweep 1/2 power20@36 failed: channel not in the drone's set");
+}
+
 TEST(narrator_reports_a_refused_apply_with_its_reason) {
   const cal::SweepSpec cap{cal::Kind::Capacity, 20};
   CalNarrator n("/x/cal.log");

@@ -315,7 +315,9 @@ struct CalSnapshot {
   std::array<WidthResult, 2> width;  // [0] = 20 MHz, [1] = 40 MHz
   std::vector<WallReport> walls;     // one per finished wall sweep, in run order
   std::vector<std::string> skipped;  // tokens of sweeps the drone could not run
-  std::vector<std::string> skip_reason;  // why, one per skipped token: "unsupported", "unparked"
+  // Why, one per skipped token: "unsupported", "unparked", "held", or
+  // (under keep_going) the drone's refusal or wall result.
+  std::vector<std::string> skip_reason;
   std::string fail_reason;
 };
 

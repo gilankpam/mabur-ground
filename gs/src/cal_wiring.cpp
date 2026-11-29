@@ -191,9 +191,16 @@ std::vector<std::string> CalNarrator::observe(const CalSnapshot& snap,
       const auto sk = std::find(snap.skipped.begin(), snap.skipped.end(), tok);
       std::string how = " done";
       if (sk != snap.skipped.end()) {
-        how = " skipped: the drone cannot measure its walls";
         const size_t k = static_cast<size_t>(sk - snap.skipped.begin());
-        if (k < snap.skip_reason.size() && snap.skip_reason[k] == "unparked") how += " on this channel";
+        const std::string why = k < snap.skip_reason.size() ? snap.skip_reason[k] : "unsupported";
+        if (why == "unsupported")
+          how = " skipped: the drone cannot measure its walls";
+        else if (why == "unparked")
+          how = " skipped: the drone cannot measure its walls on this channel";
+        else if (why == "held")
+          how = " skipped: the drone already has this measurement";
+        else  // a keep_going run's refusal or failed result
+          how = " failed: " + why;
       }
       out.push_back("calibration sweep " + k_of_n(i, sweeps.size()) + " " + tok + how);
     }
