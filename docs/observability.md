@@ -290,7 +290,8 @@ header. maburgs logs `maburgs: CAL auto: asking the drone for <n> walls` when
 a run starts, `maburgs: CAL auto: start refused: <why>` once per distinct
 reason while a start is refused, and `maburgs: CAL auto: ended needed=<n>
 held=<n> measured=<n>` plus ` failed=<ch>/<bw> (<why>)` per failed entry
-when it ends; `maburgs: CAL auto: stopped: TX power set to Default` when
+when it ends, then `maburgs: CAL auto: <ch>/<bw> measured after the stop`
+for a failed entry the drone's late report moves to `measured`; `maburgs: CAL auto: stopped: TX power set to Default` when
 `RADIO_PWR_MODE` reads `none` during a run (which ends at once, with no
 failed entry), and `maburgs: CAL auto: link lost before the run could
 start; toggle TX power or restart maburgs to measure` once when a link

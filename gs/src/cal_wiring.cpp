@@ -134,7 +134,18 @@ std::vector<std::string> AutoWallsDriver::tick(CalSession& s, const AutoWallsTic
     out.push_back("CAL auto: stopped: TX power set to Default");
   }
   const uint32_t runs_before = walls_.runs();
+  const std::vector<AutoWallsResult::Failed> failed_before =
+      walls_.last() ? walls_.last()->failed : std::vector<AutoWallsResult::Failed>{};
   walls_.observe(s.snapshot(), s.sweeps());
+  if (walls_.runs() == runs_before && walls_.last()) {
+    // An entry the drone finished after the stop left the failed list.
+    const auto& now_failed = walls_.last()->failed;
+    for (const auto& f : failed_before)
+      if (std::none_of(now_failed.begin(), now_failed.end(),
+                       [&](const AutoWallsResult::Failed& e) { return e.ch == f.ch && e.bw == f.bw; }))
+        out.push_back("CAL auto: " + std::to_string(f.ch) + "/" + std::to_string(f.bw) +
+                      " measured after the stop");
+  }
   if (walls_.runs() != runs_before) {
     const AutoWallsResult& r = *walls_.last();
     std::string line = "CAL auto: ended needed=" + std::to_string(r.needed) +

@@ -450,6 +450,29 @@ TEST(auto_walls_driver_names_each_failed_entry_when_the_run_ends) {
   CHECK(d.walls().runs() == 1);
 }
 
+TEST(auto_walls_driver_says_when_a_failed_entry_is_measured_after_the_stop) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  REQUIRE(d.tick(s, ready(), 1000).size() == 1);
+  const auto c0 = s.due_mav(1000);
+  REQUIRE(c0.has_value());
+  const uint32_t nonce = std::get<cal::SweepCmd>(*c0).nonce;
+  s.on_mav(cal::SweepAck{nonce, 0, cal::AckResult::Accepted, 0, 0}, 1010);
+  s.abort("operator abort");
+  auto lines = d.tick(s, ready(), 1020);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] ==
+        "CAL auto: ended needed=2 held=0 measured=0 failed=64/40 (operator abort) failed=112/40 "
+        "(operator abort)");
+  // The drone heard no Abort while it measured 64: its report comes after.
+  s.on_mav(wall_report(nonce, 0, 64, 40), 5000);
+  lines = d.tick(s, ready(), 5010);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] == "CAL auto: 64/40 measured after the stop");
+  CHECK(d.tick(s, ready(), 5020).empty());
+}
+
 TEST(auto_walls_driver_says_once_when_the_link_drops_before_the_run) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);

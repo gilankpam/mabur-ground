@@ -1489,4 +1489,47 @@ TEST(a_wall_the_drone_finished_after_an_abort_is_recorded_late) {
   CHECK(f.snapshot().late_ok.empty());
 }
 
+TEST(a_late_report_counts_only_for_the_sweep_in_flight_of_a_stopped_run) {
+  FakePicker p;
+  std::string err;
+  // A repeat of an earlier sweep's report, after the next sweep was stopped.
+  CalSession a(CalSessionCfg{}, nullptr, &p);
+  a.set_peer(true, true);
+  REQUIRE(a.start(70, {W(144, 40), W(161, 40)}, 0, &err, kAuto));
+  run_wall(a, 70, 0, 0);
+  REQUIRE(as<cal::SweepCmd>(a.due_mav(3100)).has_value());
+  ack(a, 70, 1, 3110);
+  a.abort("operator abort");
+  a.on_mav(wall_done(70, 0, 144, 40), 3200);
+  CHECK(a.snapshot().late_ok.empty());
+  // A Done run already holds every report: a repeat is not late.
+  CalSession d(CalSessionCfg{}, nullptr, &p);
+  d.set_peer(true, true);
+  REQUIRE(d.start(71, {W(144, 40)}, 0, &err, kAuto));
+  run_wall(d, 71, 0, 0);
+  REQUIRE(d.state() == State::Done);
+  d.on_mav(wall_done(71, 0, 144, 40), 3100);
+  CHECK(d.snapshot().late_ok.empty());
+  // Another run's report: ignored, and no Abort for it.
+  CalSession n(CalSessionCfg{}, nullptr, &p);
+  n.set_peer(true, true);
+  REQUIRE(n.start(72, {W(144, 40)}, 0, &err, kAuto));
+  REQUIRE(as<cal::SweepCmd>(n.due_mav(0)).has_value());
+  ack(n, 72, 0, 10);
+  n.abort("operator abort");
+  for (uint64_t t = 200; t <= 1000; t += 200) n.due_mav(t);
+  n.on_mav(wall_done(73, 0, 144, 40), 2000);
+  CHECK(n.snapshot().late_ok.empty());
+  CHECK(!n.due_mav(2010).has_value());
+  // A capacity sweep's late SweepDone is no wall.
+  CalSession c(CalSessionCfg{}, nullptr, &p);
+  c.set_peer(true, true);
+  REQUIRE(c.start(74, {{Kind::Capacity, 20}}, 0, &err, kAuto));
+  REQUIRE(as<cal::SweepCmd>(c.due_mav(0)).has_value());
+  ack(c, 74, 0, 10, cal::kFlagStbc);
+  c.abort("operator abort");
+  c.on_mav(cap_done(74, 0, 1000), 2000);
+  CHECK(c.snapshot().late_ok.empty());
+}
+
 MTEST_MAIN

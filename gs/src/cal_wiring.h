@@ -86,7 +86,8 @@ struct AutoWallsTickIn {
 // watches it end, and returns the lines that narrate it, without a prefix.
 // A refused start is retried every tick and logged once per distinct reason.
 // A link drop that dismissed a waiting trigger of a drone that could have
-// triggered says so once. RADIO_PWR_MODE read as none (in session, list
+// triggered says so once. An entry of the ended run's failed list the drone
+// reports measured after the stop says so once. RADIO_PWR_MODE read as none (in session, list
 // complete) aborts the automatic run, never a manual one, and its result
 // names no failed entry.
 class AutoWallsDriver {
