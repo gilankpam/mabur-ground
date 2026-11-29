@@ -64,7 +64,9 @@ Four boxes (`menu_layer.h`), each a filled panel in `tok::kMenuPanel`:
   `Measuring TX power — channel <ch>, <bw> MHz (<k> of <n>) — video pauses`
   while a run measures, kept up between its entries; when the run ends,
   `⚠ TX power not measured on <ch> (<bw> MHz), … — default power there` for
-  10 s if it left entries unmeasured, else `TX power measured` for 3 s if it
+  10 s if it left entries unmeasured (an entry the drone reports measured
+  after the stop drops out of the line, and a line left with none clears),
+  else `TX power measured` for 3 s if it
   measured any, else nothing. A result already standing when the player
   starts shows nothing; a run that began and ended between two sideport
   reads still shows its failures.

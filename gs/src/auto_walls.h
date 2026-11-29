@@ -62,6 +62,8 @@ class AutoWalls {
   // result names no failed entry.
   void note_stopped() { stopped_ = true; }
   // Every tick. Once the run note_started() announced is no longer running, stores its result.
+  // Until another run starts, an entry of its failed list that the snapshot's late_ok
+  // names (the drone finished it after the stop) moves to measured.
   void observe(const CalSnapshot& snap, const std::vector<mabur::cal::SweepSpec>& sweeps);
   bool active() const { return active_; }
   uint32_t runs() const { return runs_; }
@@ -83,6 +85,7 @@ class AutoWalls {
   std::vector<mabur::cal::SweepSpec> seen_;  // the needed set last seen in session
   bool active_ = false;
   bool stopped_ = false;
+  bool late_open_ = false;  // last_ still takes the ended run's late reports
   uint32_t runs_ = 0;
   uint32_t dismissals_ = 0;
   AutoWallsResult last_;

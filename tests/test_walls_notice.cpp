@@ -89,6 +89,32 @@ TEST(a_run_that_passed_between_two_reads_still_shows_its_failure) {
   CHECK(nt.tick(&b, 100) == "⚠ TX power not measured on 64 (40 MHz) — default power there");
 }
 
+TEST(a_failure_line_follows_walls_the_drone_reports_after_the_stop) {
+  WallsNotice nt;
+  WallsState a = st(true, 1, true, 2, 3, 144, 40);
+  nt.tick(&a, 0);
+  WallsState e = st(false, 1);
+  e.measured = 1;
+  e.failed = {{144, 40, "operator abort"}, {161, 40, "operator abort"}};
+  const uint64_t t0 = 5000;
+  CHECK(nt.tick(&e, t0) ==
+        "⚠ TX power not measured on 144 (40 MHz), 161 (40 MHz) — default power there");
+  e.measured = 2;
+  e.failed = {{161, 40, "operator abort"}};
+  const char* k161 = "⚠ TX power not measured on 161 (40 MHz) — default power there";
+  CHECK(nt.tick(&e, t0 + 1000) == k161);
+  CHECK(nt.tick(&e, t0 + 9999) == k161);
+  CHECK(nt.tick(&e, t0 + 10000) == "");  // the correction did not restart the timer
+  // Every failure corrected: nothing more for that run, no confirmation.
+  WallsNotice m;
+  m.tick(&a, 0);
+  e.failed = {{144, 40, "operator abort"}};
+  CHECK(m.tick(&e, t0) != "");
+  e.failed.clear();
+  CHECK(m.tick(&e, t0 + 100) == "");
+  CHECK(m.tick(&e, t0 + 200) == "");
+}
+
 TEST(no_walls_block_shows_nothing) {
   WallsNotice nt;
   CHECK(nt.tick(nullptr, 0) == "");

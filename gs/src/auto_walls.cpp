@@ -89,13 +89,28 @@ void AutoWalls::note_started(const std::vector<cal::SweepSpec>& asked) {
 
 void AutoWalls::observe(const CalSnapshot& snap, const std::vector<cal::SweepSpec>& sweeps) {
   // Picking is not in is_running() but is still part of the run.
-  if (!active_ || CalSession::is_running(snap.state) || snap.state == CalSession::State::Picking)
-    return;
-  last_ = auto_walls_result(sweeps, snap);
-  if (stopped_) last_.failed.clear();
-  stopped_ = false;
-  active_ = false;
-  ++runs_;
+  const bool run = CalSession::is_running(snap.state) || snap.state == CalSession::State::Picking;
+  if (active_) {
+    if (run) return;
+    last_ = auto_walls_result(sweeps, snap);
+    if (stopped_) last_.failed.clear();
+    stopped_ = false;
+    active_ = false;
+    late_open_ = true;
+    ++runs_;
+  } else if (run) {
+    late_open_ = false;  // another run started: its late reports are its own
+  }
+  if (!late_open_) return;
+  for (const auto& tok : snap.late_ok) {
+    auto& f = last_.failed;
+    const auto it = std::find_if(f.begin(), f.end(), [&](const AutoWallsResult::Failed& e) {
+      return cal_sweep_token({cal::Kind::Wall, e.bw, e.ch}) == tok;
+    });
+    if (it == f.end()) continue;
+    f.erase(it);
+    ++last_.measured;
+  }
 }
 
 }  // namespace maburgs

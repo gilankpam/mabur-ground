@@ -310,4 +310,33 @@ TEST(result_of_a_finished_run_counts_the_rest_as_measured) {
   CHECK(r.held == 1 && r.measured == 3 && r.failed.empty());
 }
 
+TEST(a_wall_the_drone_reports_after_the_stop_moves_from_failed_to_measured) {
+  AutoWalls a;
+  const Specs n{W(64, 40), W(144, 40), W(161, 40)};
+  a.note_started(n);
+  auto s = snap(CalSession::State::Idle);
+  s.sweep_i = 1;
+  s.fail_reason = "operator abort";
+  a.observe(s, n);
+  REQUIRE(a.last() != nullptr);
+  REQUIRE(a.last()->measured == 1 && a.last()->failed.size() == 2);
+  // A late report for an entry not in failed changes nothing.
+  s.late_ok = {cal_sweep_token(W(64, 40))};
+  a.observe(s, n);
+  CHECK(a.last()->measured == 1 && a.last()->failed.size() == 2);
+  s.late_ok.push_back(cal_sweep_token(W(144, 40)));
+  a.observe(s, n);
+  CHECK(a.last()->measured == 2);
+  REQUIRE(a.last()->failed.size() == 1);
+  CHECK(a.last()->failed[0].ch == 161 && a.last()->failed[0].why == "operator abort");
+  a.observe(s, n);  // seen again: counted once
+  CHECK(a.last()->measured == 2 && a.last()->failed.size() == 1);
+  CHECK(a.runs() == 1);
+  // Once another run has started, a late report is no longer this run's.
+  a.observe(snap(CalSession::State::AwaitAck), n);
+  s.late_ok.push_back(cal_sweep_token(W(161, 40)));
+  a.observe(s, n);
+  CHECK(a.last()->measured == 2 && a.last()->failed.size() == 1);
+}
+
 MTEST_MAIN

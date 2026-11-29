@@ -278,7 +278,10 @@ in `link.cal`. Design: the automatic run in
 - `failed` — the rest, `[{ch, bw, why}]`: `why` is the drone's refusal or
   wall result (`disturbed`, `unparked`, `unsupported`, ...) or the run's
   failure reason; empty when none failed, and for a run `RADIO_PWR_MODE`
-  set to `none` stopped (the operator's stop, not a failure).
+  set to `none` stopped (the operator's stop, not a failure). The drone
+  hears nothing while it measures, so the entry it was measuring when a run
+  failed or was aborted may still finish: its Ok report, if it arrives
+  before another run starts, moves that entry from `failed` to `measured`.
 
 maburtop draws `walls <k>/<n> ch<ch>/<bw>` while a run is in progress (e.g.
 `walls 6/8 ch64/40`), then `walls ok` or `walls failed <ch>/<bw>,...` for the

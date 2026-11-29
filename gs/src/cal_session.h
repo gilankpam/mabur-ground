@@ -135,7 +135,9 @@ class CalSession {
   // measure), failing the run on any other result but Ok (skipping it
   // instead under keep_going), and standing in for an ack that never
   // arrived -- and a capacity sweep once its frames have been quiet for
-  // tail_quiet_ms.
+  // tail_quiet_ms. A SweepDone of a run that has ended is answered with
+  // another round of Aborts; an Ok wall report of the sweep in flight when
+  // a run failed or was aborted also lands in the snapshot's late_ok.
   void on_mav(const mabur::cal::CalMsg& m, uint64_t now_ms);
 
   // The caller's once-per-pass tick, called after the pass has handled the
@@ -298,6 +300,7 @@ class CalSession {
   std::vector<WallReport> walls_;
   std::vector<std::string> skipped_;
   std::vector<std::string> skip_reason_;
+  std::vector<std::string> late_ok_;
 };
 
 struct CalSnapshot {
@@ -318,6 +321,10 @@ struct CalSnapshot {
   // Why, one per skipped token: "unsupported", "unparked", "held", or
   // (under keep_going) the drone's refusal or wall result.
   std::vector<std::string> skip_reason;
+  // Tokens of wall sweeps the drone reported Ok after the run had stopped:
+  // it hears nothing while it measures, so a sweep in flight at an abort
+  // may still finish, and the drone stores and flies those walls.
+  std::vector<std::string> late_ok;
   std::string fail_reason;
 };
 

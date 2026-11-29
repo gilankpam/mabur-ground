@@ -1451,4 +1451,42 @@ TEST(keep_going_still_fails_when_no_report_comes) {
   CHECK(s.snapshot().fail_reason.find("no wall report") != std::string::npos);
 }
 
+// Drains the Aborts abort() queued, then feeds a late report of the sweep
+// that was in flight; returns whether that report queued another Abort.
+bool late_report_after_abort(CalSession& s, uint32_t nonce, cal::WallResult r) {
+  s.abort("operator abort");
+  for (uint64_t t = 200; t <= 1000; t += 200) s.due_mav(t);
+  REQUIRE(!s.due_mav(2000).has_value());
+  s.on_mav(wall_done(nonce, 0, 144, 40, r), 30000);
+  return as<cal::Abort>(s.due_mav(30010)).has_value();
+}
+
+TEST(a_wall_the_drone_finished_after_an_abort_is_recorded_late) {
+  FakePicker p;
+  CalSession s(CalSessionCfg{}, nullptr, &p);
+  s.set_peer(true, true);
+  std::string err;
+  REQUIRE(s.start(66, {W(144, 40), W(161, 40)}, 0, &err, kAuto));
+  REQUIRE(as<cal::SweepCmd>(s.due_mav(0)).has_value());
+  ack(s, 66, 0, 10);
+  CHECK(late_report_after_abort(s, 66, cal::WallResult::Ok));
+  CHECK(s.state() == State::Idle);
+  CHECK((s.snapshot().late_ok == std::vector<std::string>{cal_sweep_token(W(144, 40))}));
+  CHECK(s.snapshot().walls.empty());
+  // The drone repeats its report: still one entry.
+  s.on_mav(wall_done(66, 0, 144, 40), 30100);
+  CHECK(s.snapshot().late_ok.size() == 1);
+  // A new run starts with none.
+  REQUIRE(s.start(67, {W(144, 40)}, 40000, &err, kAuto));
+  CHECK(s.snapshot().late_ok.empty());
+
+  CalSession f(CalSessionCfg{}, nullptr, &p);
+  f.set_peer(true, true);
+  REQUIRE(f.start(68, {W(144, 40), W(161, 40)}, 0, &err, kAuto));
+  REQUIRE(as<cal::SweepCmd>(f.due_mav(0)).has_value());
+  ack(f, 68, 0, 10);
+  CHECK(late_report_after_abort(f, 68, cal::WallResult::Disturbed));
+  CHECK(f.snapshot().late_ok.empty());
+}
+
 MTEST_MAIN

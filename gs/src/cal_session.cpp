@@ -120,6 +120,7 @@ bool CalSession::start(uint32_t nonce, std::vector<cal::SweepSpec> sweeps, uint6
   walls_.clear();
   skipped_.clear();
   skip_reason_.clear();
+  late_ok_.clear();
   reloc_ordered_ = false;
   opts_ = opts;
   // pending_abort_ is deliberately kept: copies of the previous run's
@@ -175,6 +176,15 @@ void CalSession::on_mav(const cal::CalMsg& m, uint64_t now_ms) {
     // every Abort copy and is finishing (and repeating DONE) on its own.
     // Answer with one more round rather than leave it holding the radio.
     if (!running() && reached_drone_) {
+      // The drone hears nothing while it measures, so the wall sweep in
+      // flight at the stop may still finish: an Ok report means it stored
+      // and flies those walls. A Done run has recorded every report already.
+      if (state_ != State::Done && cmd_.kind == cal::Kind::Wall && d->seq == cmd_.seq &&
+          d->wall_result == cal::WallResult::Ok) {
+        const std::string tok = cal_sweep_token(sweeps_[sweep_i_]);
+        if (std::find(late_ok_.begin(), late_ok_.end(), tok) == late_ok_.end())
+          late_ok_.push_back(tok);
+      }
       if (!pending_abort_) queue_abort();
       return;
     }
@@ -334,6 +344,7 @@ CalSnapshot CalSession::snapshot() const {
   s.walls = walls_;
   s.skipped = skipped_;
   s.skip_reason = skip_reason_;
+  s.late_ok = late_ok_;
   s.fail_reason = fail_reason_;
   return s;
 }
