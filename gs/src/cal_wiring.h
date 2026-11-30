@@ -78,6 +78,8 @@ struct AutoWallsTickIn {
   ParamListState list = ParamListState::None;
   bool table_mismatch = false;
   std::optional<std::string> pwr_mode;  // RADIO_PWR_MODE's value text; nullopt: none yet
+  std::optional<std::string> chip;      // the drone's IDENT chip; nullopt: no answer yet
+  bool ident_gave_up = false;           // DroneIdent::gave_up(): no IDENT answer will come
   std::vector<mabur::cal::SweepSpec> needed;
 };
 

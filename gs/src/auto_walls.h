@@ -20,6 +20,10 @@ std::vector<mabur::cal::SweepSpec> needed_walls(const std::vector<Rung>& ladder,
                                                 int pin_bw, uint8_t eff_width,
                                                 const std::vector<uint8_t>& channels);
 
+// The drone's IDENT chip can measure its own walls: only the 8812EU (devourer's
+// RTL8822E) can; any other card refuses every wall sweep `unsupported`.
+inline bool chip_self_measures(const std::string& chip) { return chip == "RTL8822E"; }
+
 struct AutoWallsIn {
   bool in_session = false, cal_capable = false, params_complete = false, mode_offset = false;
   bool cal_busy = false;   // a session is running or picking

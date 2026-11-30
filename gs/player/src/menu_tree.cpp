@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 
+#include "auto_walls.h"  // chip_self_measures
 #include "mabur/camera_modes.h"
 #include "mabur/config_params.h"
 #include "mabur/rc_proto.h"
@@ -972,10 +973,18 @@ std::string unmeasured_entries(const Deps& d) {
   return out;
 }
 
+// The drone's IDENT chip when it is known and cannot measure its walls; "" otherwise.
+std::string unmeasuring_chip(const Deps& d) {
+  if (!d->snap || !d->snap->drone_ident || d->snap->drone_ident->chip.empty()) return std::string();
+  const std::string& chip = d->snap->drone_ident->chip;
+  return maburgs::chip_self_measures(chip) ? std::string() : chip;
+}
+
 MenuNode tx_power_row(const Deps& d) {
   MenuNode n = drone_choice(d, "link.txpower", "TX power", "RADIO_PWR_MODE");
-  n.choices = [] {
-    return std::vector<Choice>{{"none", "Default", "", true}, {"offset", "Measured", "", true}};
+  n.choices = [d] {
+    return std::vector<Choice>{{"none", "Default", "", true},
+                               {"offset", "Measured", "", unmeasuring_chip(d).empty()}};
   };
   n.confirm = [](const std::string& v) {
     return v == "offset"
@@ -985,6 +994,10 @@ MenuNode tx_power_row(const Deps& d) {
   };
   n.warn = [d] { return unmeasured_entries(d).empty() ? std::string() : std::string("⚠"); };
   n.help = [d] {
+    const std::string chip = unmeasuring_chip(d);
+    if (!chip.empty())
+      return "This drone's radio (" + chip + ") cannot measure its TX power: it flies the "
+             "chip's own power table.";
     const std::string miss = unmeasured_entries(d);
     if (miss.empty())
       return std::string("Default flies the radio chip's own power table; Measured uses the "

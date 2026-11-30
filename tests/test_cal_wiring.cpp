@@ -348,6 +348,7 @@ AutoWallsTickIn ready() {
   in.cal_capable = true;
   in.list = ParamListState::Complete;
   in.pwr_mode = "offset";
+  in.chip = "RTL8822E";
   in.video = true;
   in.needed = kWalls;
   return in;
@@ -410,6 +411,32 @@ TEST(auto_walls_driver_starts_a_run_and_says_so_once) {
   CHECK(sc->if_missing);
   CHECK(sc->channel == 64);
   CHECK(d.tick(s, ready(), 1010).empty());
+}
+
+TEST(auto_walls_driver_never_asks_a_drone_whose_card_cannot_measure) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  AutoWallsTickIn in = ready();
+  in.chip = "RTL8822C";
+  CHECK(d.tick(s, in, 1000).empty());
+  CHECK(d.tick(s, in, 1010).empty());
+  CHECK(s.state() == State::Idle);
+  CHECK(!d.walls().active());
+}
+
+TEST(auto_walls_driver_waits_for_the_drone_ident_unless_it_never_comes) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  AutoWallsTickIn in = ready();
+  in.chip = std::nullopt;
+  CHECK(d.tick(s, in, 1000).empty());
+  CHECK(!d.walls().active());
+  // No answer at all: the drone's own refusal is the check.
+  in.ident_gave_up = true;
+  CHECK(d.tick(s, in, 1010).size() == 1);
+  CHECK(d.walls().active());
 }
 
 TEST(auto_walls_driver_logs_each_refusal_once) {

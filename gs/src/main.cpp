@@ -1510,6 +1510,8 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
       awin.list = params.client().state().list;
       awin.table_mismatch = params.client().state().table_mismatch;
       awin.pwr_mode = params.value_text("RADIO_PWR_MODE");
+      if (drone_ident.ident()) awin.chip = drone_ident.ident()->chip;
+      awin.ident_gave_up = drone_ident.gave_up();
       awin.needed = maburgs::needed_walls(vrx.ladder().ladder, vrx.pin_mcs(), vrx.pin_bw(),
                                           cal_width, cfg.radio.channels);
       for (const std::string& line : auto_walls.tick(cal_session, awin, drained_ms))

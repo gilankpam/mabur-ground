@@ -100,7 +100,9 @@ std::vector<std::string> AutoWallsDriver::tick(CalSession& s, const AutoWallsTic
   std::vector<std::string> out;
   AutoWallsIn win;
   win.in_session = in.in_session;
-  win.cal_capable = in.in_session && in.cal_capable;
+  // Wait for the drone's IDENT; with none coming, its own refusal is the check.
+  const bool measures = in.chip ? chip_self_measures(*in.chip) : in.ident_gave_up;
+  win.cal_capable = in.in_session && in.cal_capable && measures;
   win.params_complete = in.list == ParamListState::Complete && !in.table_mismatch;
   win.mode_offset = in.pwr_mode == std::optional<std::string>("offset");
   win.cal_busy = s.running() || s.state() == CalSession::State::Picking;

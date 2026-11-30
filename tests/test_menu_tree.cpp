@@ -696,6 +696,18 @@ TEST(tx_power_warns_while_entries_are_not_measured) {
   CHECK(n.help().find("64 (40 MHz)") != std::string::npos);
 }
 
+TEST(tx_power_measured_is_not_offered_on_a_card_that_cannot_measure) {
+  Fx f;
+  f.snap.drone_ident = maburplay::DroneIdentSnap{"v0.4.0", "board-x", "RTL8822E"};
+  CHECK(f.node("link.txpower").choices()[1].pickable);
+  f.snap.drone_ident->chip = "RTL8822C";
+  MenuNode n = f.node("link.txpower");
+  const std::vector<Choice> cs = n.choices();
+  CHECK(cs[0].pickable);
+  CHECK(!cs[1].pickable);
+  CHECK(n.help().find("RTL8822C") != std::string::npos);
+}
+
 TEST(fc_osd_on_is_player_then_gs_and_off_is_gs_then_player) {
   Fx f;
   const MenuNode fc = f.node("osd.fc");
