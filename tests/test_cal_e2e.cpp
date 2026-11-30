@@ -189,7 +189,7 @@ struct FakeWallCtl : mabur::CalSweep::WallCtl {
   int steps = 0, starts = 0, finishes = 0, cancels = 0;
   uint8_t ch = 0, width = 0;
   std::vector<std::pair<uint8_t, uint8_t>> measured;  // (channel, bw) per start
-  cal::AckResult check(uint8_t, uint8_t) override { return check_result; }
+  cal::AckResult check(uint8_t, uint8_t, bool) override { return check_result; }
   void start(uint8_t channel, uint8_t bw, uint64_t now_ms) override {
     ++starts;
     t0 = now_ms;
