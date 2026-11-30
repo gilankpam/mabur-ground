@@ -466,7 +466,7 @@ struct Kit {
         const bool starting =
             sweep.starts_sweep(*c) &&
             (c->kind != cal::Kind::Wall ||
-             wall.check(c->channel, c->bw) == cal::AckResult::Accepted);
+             wall.check(c->channel, c->bw, c->if_missing) == cal::AckResult::Accepted);
         if (starting) {
           cal_owns_table = true;  // power_table.begin_cal()
           restore_owed.note_device_touched();
