@@ -156,6 +156,21 @@ class Notes(unittest.TestCase):
         self.assertLess(body.index("radxa_zero3"), body.index("**Changes**"))
         self.assertLess(body.index("**Changes**"), body.index("| file | md5 |"))
 
+    def test_section_on_top_replaces_commit_list(self):
+        sec = "Full notes.\n\n**Changes**\n- Short one"
+        body = release.notes("v0.4.0", "b" * 40, PIN, "v0.4.0", self.CONTRACT,
+                             [{"board": "radxa_zero3"}], {}, ["- commit x"], section=sec)
+        self.assertTrue(body.startswith("Full notes."))
+        self.assertLess(body.index("---"), body.index("mabur-ground v0.4.0"))
+        self.assertEqual(body.count("**Changes**"), 1)
+        self.assertNotIn("commit x", body)
+
+    def test_section_without_block_keeps_commit_list(self):
+        body = release.notes("v0.4.0", "b" * 40, PIN, "v0.4.0", self.CONTRACT,
+                             [], {}, ["- commit x"], section="Only prose.")
+        self.assertTrue(body.startswith("Only prose."))
+        self.assertIn("\n**Changes**\n- commit x\n", body)
+
     def test_unpaired(self):
         body = release.notes("snapshot-bbbbbbbb", "b" * 40, PIN, None, self.CONTRACT, [], {}, [])
         self.assertIn("matches no drone release yet", body)
@@ -273,6 +288,19 @@ class ChangelogFile(unittest.TestCase):
         self.addCleanup(shutil.rmtree, repo)
         git(repo, "commit", "-q", "--allow-empty", "-m", "c")
         self.assertIsNone(release.read_changelog(repo, "HEAD"))
+
+
+class PackageChangelog(unittest.TestCase):
+    def test_short_list_wins(self):
+        self.assertEqual(release.package_changelog("**Changes**\n- a", ["- c"]), "- a\n")
+
+    def test_fallback(self):
+        self.assertEqual(release.package_changelog(None, ["- c"]), "- c\n")
+
+    def test_warning(self):
+        self.assertIsNone(release.changelog_warning("**Changes**\n- a", "v0.4.0"))
+        self.assertIn("no ## v0.4.0 section", release.changelog_warning(None, "v0.4.0"))
+        self.assertIn("no **Changes** block", release.changelog_warning("prose", "v0.4.0"))
 
 
 class VersionFile(unittest.TestCase):

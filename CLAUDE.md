@@ -142,6 +142,17 @@ files), `gs/player`'s OSD — are fixed **in the same commit** as the change.
   fetched in the submodule), and state the result. It refuses a pin off
   mabur master, a minor with no mabur release, a pin whose contract differs
   from that release, and a tag not above the last one.
+- Before tagging, write the version's `## vX.Y.Z` section in `CHANGELOG.md`:
+  full notes for the release page plus a short `**Changes**` block for the
+  GS menu (`- ` bullets, no blank line inside the block, `###` headings
+  only). Draft it from the PRs merged since the previous tag and show it to
+  the operator before committing; commit it to master, then tag that
+  commit. CI reads the file from the tagged commit.
+- `check` must print no changelog warning; state that with its result.
+- A published release's notes may be corrected with `gh release edit`, but
+  the same fix goes into `CHANGELOG.md` on master, and the `**Changes**`
+  block is never changed: the package already shipped it, and online and
+  offline menus would disagree.
 - Never re-tag or delete a published release; a mistake is fixed by the
   next number.
 

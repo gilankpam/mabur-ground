@@ -31,8 +31,9 @@ Files, where `<version>` is the tag, `snapshot-<sha8>` or `pr<N>-<sha8>`:
 - `mabur-ground-<version>-<board>_emmc_bootloader.img`: the bootloader as an
   eMMC image, for Maskrom flashing (RK3566 boards only).
 - `mabur-ground-<version>-<board>.tar.gz`: the upgrade package: `VERSION` (the
-  release, board and paired drone release) and `CHANGELOG` (the changes since
-  the previous release) as its first two members, then the rootfs, plus
+  release, board and paired drone release) and `CHANGELOG` (the menu's list:
+  the `**Changes**` block of the release's `CHANGELOG.md` section, else the
+  commit titles since the previous release) as its first two members, then the rootfs, plus
   U-Boot on the RK3566 boards. CI stamps the first two in
   (`firmware/scripts/stamp-package.sh`); the other members keep their names,
   so an older image's `sysupgrade` still installs it. Only the publish job
@@ -88,6 +89,26 @@ master, and `check` fails such a tag.
 
 ## Cutting a release
 
+First write the release's section in `CHANGELOG.md` at the repo root, newest
+on top:
+
+```markdown
+## v0.4.0
+
+Full notes for the release page, with `###` headings inside the section.
+
+**Changes**
+- Short line the goggles menu shows
+- Another short line
+```
+
+The section runs from its `## v0.4.0` heading (a space and a date may
+follow) to the next `## ` line. Its `**Changes**` block is what the goggles
+menu shows: the `- ` lines after `**Changes**`, up to the first blank line,
+so keep them short and put no blank line inside the block. Commit the section
+to master, then tag that commit: CI reads `CHANGELOG.md` from the tagged
+commit, so a section committed after the tag is not seen.
+
 ```sh
 git tag v0.4.0 <master-sha>
 python3 tools/release.py check v0.4.0        # the same check the workflow runs
@@ -99,11 +120,24 @@ git push origin v0.4.0
 If the check fails on GitHub: `git push origin :refs/tags/v0.4.0`, delete
 the local tag, and fix what it names (usually: tag mabur first).
 
-The notes come from `tools/release.py notes`: the drone release the pin's
-contract pairs with, the mabur-ground and mabur commits, a `Changes`
-section (the mabur-ground commits since the previous release), per board the
-devourer commit, Buildroot version, kernel source and its sha256, and each
-file's md5.
+`check` warns (and still passes) when the tag has no `CHANGELOG.md` section
+or the section has no `**Changes**` block; the release then falls back to
+the commit titles.
+
+The notes come from `tools/release.py notes`: the `CHANGELOG.md` section,
+a `---` rule, then the generated part: the drone release the pin's contract
+pairs with, the mabur-ground and mabur commits, per board the devourer
+commit, Buildroot version, kernel source and its sha256, and each file's
+md5. The generated part adds a `**Changes**` list of the mabur-ground commits
+since the previous release only when the section has no `**Changes**` block
+(snapshots always have it). The goggles read the first `**Changes**` block of
+the body online and the package's `CHANGELOG` offline, so both show the same
+list.
+
+A published release's notes may be corrected with `gh release edit`, with the
+same fix in `CHANGELOG.md` on master. Its `**Changes**` block is never edited:
+the package already shipped it, and the online and offline menus would
+disagree.
 
 ## What goes into an image
 

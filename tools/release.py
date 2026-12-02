@@ -15,6 +15,9 @@ v* tags must pin a commit on mabur master.
   release.py package-meta --version V --sha S --board B --out DIR
   release.py notes --version V --sha S --build-info F [--build-info F ...] --files DIR
 
+notes and package-meta take the version's section of CHANGELOG.md as committed
+at --sha (docs/releases.md); without one they use the commit titles.
+
 The mabur checkout is third_party/mabur (--mabur DIR to override); it needs
 mabur's tags and origin/master fetched.
 """
@@ -187,8 +190,26 @@ def version_file(version, board, drone):
     return f"version={version}\nboard={board}\ndrone={drone or ''}\n"
 
 
-def notes(version, sha, pin_sha, paired_tag, contract, infos, files, changes):
-    """The release body, as markdown."""
+def package_changelog(section, fallback):
+    """The upgrade package's CHANGELOG: the section's short list, else `fallback`."""
+    return "\n".join(short_changes(section) or fallback) + "\n"
+
+
+def changelog_warning(section, tag):
+    """Why `tag`'s release would fall back to the commit list, or None."""
+    if section is None:
+        return (f"CHANGELOG.md at {tag} has no ## {tag} section; "
+                f"the release falls back to the commit list")
+    if not short_changes(section):
+        return (f"the ## {tag} section in CHANGELOG.md has no **Changes** block; "
+                f"the GS menu falls back to the commit list")
+    return None
+
+
+def notes(version, sha, pin_sha, paired_tag, contract, infos, files, changes, section=None):
+    """The release body, as markdown: the CHANGELOG.md section (if any), then the
+    generated part. The commit list stands in as **Changes** only when the
+    section has no **Changes** block of its own: the GS menu reads the first."""
     caps = " ".join(k.replace("CAP_", "")
                     for k in sorted(contract["caps"], key=contract["caps"].get))
     wire = (f"RC_VERSION {contract['rc_version']}, caps {caps}, "
@@ -204,10 +225,12 @@ def notes(version, sha, pin_sha, paired_tag, contract, infos, files, changes):
                      f"Buildroot {info.get('buildroot', 'unknown')}, "
                      f"kernel `{info.get('kernel', 'unknown')}` "
                      f"(sha256 `{info.get('kernel_sha256', 'unknown')}`)")
-    lines += ["", "**Changes**", *changes]
+    if not short_changes(section):
+        lines += ["", "**Changes**", *changes]
     lines += ["", "| file | md5 |", "|---|---|"]
     lines += [f"| `{name}` | `{md5}` |" for name, md5 in sorted(files.items())]
-    return "\n".join(lines) + "\n"
+    body = "\n".join(lines) + "\n"
+    return f"{section}\n\n---\n\n{body}" if section else body
 
 
 def _read_info(path):
@@ -277,20 +300,24 @@ def main(argv):
             print("error: " + err, file=sys.stderr)
             return 1
         print(f"{a.tag}: ok (pin {sha[:8]} on mabur master; contract of {drone})")
+        warn = changelog_warning(changelog_section(read_changelog(".", a.tag), a.tag), a.tag)
+        if warn:
+            print("warning: " + warn, file=sys.stderr)
         return 0
     sha_pin = pin(a.sha)
     contract = contract_in(a.mabur, sha_pin)
+    section = changelog_section(read_changelog(".", a.sha), a.version)
     if a.cmd == "package-meta":
         drone = paired_drone_tag(a.mabur, contract)
         os.makedirs(a.out, exist_ok=True)
         with open(os.path.join(a.out, "VERSION"), "w", encoding="utf-8") as f:
             f.write(version_file(a.version, a.board, drone))
         with open(os.path.join(a.out, "CHANGELOG"), "w", encoding="utf-8") as f:
-            f.write("\n".join(changelog(".", a.sha)) + "\n")
+            f.write(package_changelog(section, changelog(".", a.sha)))
         return 0
     sys.stdout.write(notes(a.version, a.sha, sha_pin, paired_drone_tag(a.mabur, contract),
                            contract, [_read_info(f) for f in a.build_info], _md5s(a.files),
-                           changelog(".", a.sha)))
+                           changelog(".", a.sha), section))
     return 0
 
 
