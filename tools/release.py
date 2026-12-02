@@ -139,6 +139,49 @@ def changelog(repo, sha, cap=50):
     return lines
 
 
+def read_changelog(repo, ref):
+    """CHANGELOG.md as committed at `ref`, or None when that commit has none."""
+    r = _git(repo, "show", f"{ref}:CHANGELOG.md", check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def changelog_section(text, version):
+    """The body of CHANGELOG.md's `## <version>` section, or None.
+
+    The heading is `## <version>` alone or followed by a space (a date, say);
+    the section ends at the next `## ` line.
+    """
+    if text is None:
+        return None
+    out = None
+    for line in text.splitlines():
+        line = line.rstrip("\r")
+        if out is None:
+            if line == f"## {version}" or line.startswith(f"## {version} "):
+                out = []
+        elif line.startswith("## "):
+            break
+        else:
+            out.append(line)
+    return None if out is None else "\n".join(out).strip("\n")
+
+
+def short_changes(section):
+    """The section's `**Changes**` block as "- text" lines, read the way the GS
+    menu reads a release body: after the `**Changes**` line, up to the first
+    empty line, `- ` lines only."""
+    out, in_block = [], False
+    for line in (section or "").split("\n"):
+        line = line.rstrip("\r")
+        if not in_block:
+            in_block = line == "**Changes**"
+        elif not line:
+            break
+        elif line.startswith("- "):
+            out.append(line)
+    return out
+
+
 def version_file(version, board, drone):
     """The VERSION file shipped in an upgrade package."""
     return f"version={version}\nboard={board}\ndrone={drone or ''}\n"

@@ -219,6 +219,62 @@ class Changelog(unittest.TestCase):
         self.assertEqual(out[-1], "- \u2026 and 10 more")
 
 
+LOG = ("# Changelog\n\nintro\n\n"
+       "## v0.4.0 (2026-12-05)\n\nFull notes.\n\n### Fixes\n- long fix\n\n"
+       "**Changes**\n- Short one\n- Short two\n\nafter\n\n"
+       "## v0.3.1\n\nold\n")
+
+
+def empty_repo():
+    repo = tempfile.mkdtemp()
+    git(repo, "init", "-q", "-b", "master")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    return repo
+
+
+class ChangelogFile(unittest.TestCase):
+    def test_section_heading_rules(self):
+        s = release.changelog_section(LOG, "v0.4.0")
+        self.assertTrue(s.startswith("Full notes."))
+        self.assertTrue(s.endswith("after"))
+        self.assertIsNone(release.changelog_section(LOG.replace("v0.4.0 (", "v0.4.01 ("), "v0.4.0"))
+        self.assertIsNone(release.changelog_section(LOG, "v0.4.1"))
+        self.assertIsNone(release.changelog_section(LOG, "snapshot-abcdef12"))
+        self.assertIsNone(release.changelog_section(None, "v0.4.0"))
+
+    def test_section_runs_to_eof(self):
+        self.assertEqual(release.changelog_section(LOG, "v0.3.1"), "old")
+
+    def test_short_changes(self):
+        s = release.changelog_section(LOG, "v0.4.0")
+        self.assertEqual(release.short_changes(s), ["- Short one", "- Short two"])
+        self.assertEqual(release.short_changes("no block"), [])
+        self.assertEqual(release.short_changes(None), [])
+
+    def test_short_changes_needs_dash_lines(self):
+        self.assertEqual(release.short_changes("**Changes**\n* a\n* b\n"), [])
+        self.assertEqual(release.short_changes("**Changes**\n\n- a\n"), [])
+
+    def test_short_changes_crlf(self):
+        self.assertEqual(release.short_changes("**Changes**\r\n- a\r\n\r\n- b\r\n"), ["- a"])
+
+    def test_read_changelog(self):
+        repo = empty_repo()
+        self.addCleanup(shutil.rmtree, repo)
+        with open(os.path.join(repo, "CHANGELOG.md"), "w") as f:
+            f.write(LOG)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "c")
+        self.assertEqual(release.read_changelog(repo, "HEAD"), LOG)
+
+    def test_read_changelog_missing_file(self):
+        repo = empty_repo()
+        self.addCleanup(shutil.rmtree, repo)
+        git(repo, "commit", "-q", "--allow-empty", "-m", "c")
+        self.assertIsNone(release.read_changelog(repo, "HEAD"))
+
+
 class VersionFile(unittest.TestCase):
     def test_version_file(self):
         self.assertEqual(release.version_file("v0.2.0", "radxa_zero3", "v0.2.0"),
