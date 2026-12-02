@@ -120,8 +120,10 @@ git push origin v0.4.0
 If the check fails on GitHub: `git push origin :refs/tags/v0.4.0`, delete
 the local tag, and fix what it names (usually: tag mabur first).
 
-`check` warns (and still passes) when the tag has no `CHANGELOG.md` section
-or the section has no `**Changes**` block; the release then falls back to
+`check` refuses a section that is empty (a `## ` heading inside it ends it)
+or has a `**Changes**` line without a `- ` line right under it: the online
+menu would show an empty list. It warns (and still passes) when the tag has no
+`CHANGELOG.md` section or the section has no `**Changes**` line at all; the release then falls back to
 the commit titles.
 
 The notes come from `tools/release.py notes`: the `CHANGELOG.md` section,
