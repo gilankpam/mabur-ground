@@ -142,6 +142,36 @@ class RelayOnlyDaemon(unittest.TestCase):
         finally:
             s.close()
 
+    def sessions(self):
+        return sorted(d for d in os.listdir(self.tmp)
+                      if re.fullmatch(r'\d{4}', d) and os.path.isdir(os.path.join(self.tmp, d)))
+
+    def size(self, sess, name):
+        p = os.path.join(self.tmp, sess, name)
+        return os.path.getsize(p) if os.path.exists(p) else -1
+
+    def test_debug_log_live_toggle(self):
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(self.udp(8402, 'set debug_log.enable = true'), 'ok')
+        self.wait_for(lambda: len(self.sessions()) == 1, 3)
+        s1 = self.sessions()[0]
+        for name in ('ctl.log', 'scan.log', 'fec.log', 'probe.log', 'au.log', 'flight.jsonl'):
+            self.wait_for(lambda: self.size(s1, name) > 0, 3)
+        a = self.size(s1, 'ctl.log'); f = self.size(s1, 'flight.jsonl')
+        self.wait_for(lambda: self.size(s1, 'ctl.log') > a and self.size(s1, 'flight.jsonl') > f, 3)
+        self.assertEqual(self.udp(8402, 'set debug_log.enable = false'), 'ok')
+        self.wait_for(lambda: 'debug-log: off' in self.err(), 3)
+        time.sleep(0.5); a = self.size(s1, 'ctl.log'); time.sleep(0.5)
+        self.assertEqual(self.size(s1, 'ctl.log'), a)
+        self.assertEqual(self.udp(8402, 'set debug_log.enable = true'), 'ok')
+        self.wait_for(lambda: len(self.sessions()) == 2, 3)
+        s2 = self.sessions()[1]
+        self.wait_for(lambda: self.size(s2, 'ctl.log') > 0, 3)
+        b = self.size(s2, 'ctl.log')
+        self.wait_for(lambda: self.size(s2, 'ctl.log') > b, 3)
+        self.assertEqual(self.udp(8402, 'set debug_log.enable = false'), 'ok')
+        self.assertIsNone(self.proc.poll())
+
     def test_boots_relay_only(self):
         self.assertIn('cards: no USB radio; running relay-only (1 relay)', self.err())
         self.assertIn(f'cards: card 0 = relay 127.0.0.1:{self.relay.port}', self.err())
