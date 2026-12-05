@@ -138,3 +138,25 @@ TEST(refused_send_is_retried) {
   CHECK(*s == "20");
 }
 MTEST_MAIN
+
+TEST(held_target_rearms_after_want_moves_away_and_back) {
+  WidthReconciler r;
+  auto in = base();
+  in.want = 40;
+  in.drone_width = 20;
+  in.now_ms = 1000;
+  REQUIRE(r.tick(in).has_value());
+  in.row_st = ParamRowState::Failed;
+  in.row_result_ms = 1100;
+  in.now_ms = 1200;
+  CHECK(!r.tick(in));
+  CHECK(r.settled(in));
+  in.want = 20;  // the ladder moves away; the drone is already there
+  in = [&] { auto c = in; c.row_st = ParamRowState::Idle; return c; }();
+  CHECK(!r.tick(in));
+  CHECK(r.settled(in));
+  in.want = 40;
+  auto s = r.tick(in);
+  REQUIRE(s.has_value());
+  CHECK(*s == "40");
+}

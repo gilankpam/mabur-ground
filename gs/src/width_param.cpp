@@ -9,6 +9,12 @@ std::optional<std::string> WidthReconciler::tick(const WidthReconcileIn& in) {
     held_.reset();
     newly_held_.reset();
   }
+  // A held target stays held only while it is the target: a ladder or pin
+  // change away from it re-arms the attempt.
+  if (held_ && *held_ != in.want) {
+    held_.reset();
+    newly_held_.reset();
+  }
   if (in.drone_width == in.want) {
     sent_.reset();
     return std::nullopt;
