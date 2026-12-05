@@ -501,6 +501,7 @@ void WebGs::tick(uint64_t now_us) {
     maburgs::WidthReconcileIn win;
     win.linked = mav_linked;
     win.vtx_nonce = mav_linked ? nonce : 0;
+    // The page width: fixed at construction, checked equal to derived_width in Gs mode.
     win.want = static_cast<uint8_t>(spotter_op_.bw);  // the receiver width the page runs
     win.drone_width = vrx_->peer_width();
     const auto& pst = params_->state();
@@ -522,6 +523,9 @@ void WebGs::tick(uint64_t now_us) {
     }
     if (auto held = width_rec_.take_newly_held())
       log("webgs: drone width " + std::to_string(*held) + " held: " + wrow.status);
+    if (width_rec_.take_mismatch_warning(win))
+      log("webgs: drone width " + std::to_string(win.drone_width) + " MHz differs from the GS's " +
+          std::to_string(win.want) + " MHz for 5 s");
     mav_->flush();
   }
   maburgs::LinkHealthInputs in;

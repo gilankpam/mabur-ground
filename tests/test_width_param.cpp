@@ -160,3 +160,33 @@ TEST(held_target_rearms_after_want_moves_away_and_back) {
   REQUIRE(s.has_value());
   CHECK(*s == "40");
 }
+
+TEST(mismatch_warning_fires_once_after_5s_and_rearms) {
+  WidthReconciler r;
+  auto in = base();
+  in.now_ms = 1000;
+  CHECK(!r.take_mismatch_warning(in));
+  in.now_ms = 6000;
+  CHECK(!r.take_mismatch_warning(in));  // exactly 5 s: not yet
+  in.now_ms = 6001;
+  CHECK(r.take_mismatch_warning(in));
+  in.now_ms = 20000;
+  CHECK(!r.take_mismatch_warning(in));  // once per stretch
+  in.drone_width = in.want;             // settles: re-arm
+  CHECK(!r.take_mismatch_warning(in));
+  in.drone_width = 0 + (in.want == 20 ? 40 : 20);
+  in.now_ms = 30000;
+  CHECK(!r.take_mismatch_warning(in));
+  in.now_ms = 35001;
+  CHECK(r.take_mismatch_warning(in));
+}
+
+TEST(mismatch_warning_not_while_unlinked) {
+  WidthReconciler r;
+  auto in = base();
+  in.linked = false;
+  in.now_ms = 1000;
+  CHECK(!r.take_mismatch_warning(in));
+  in.now_ms = 60000;
+  CHECK(!r.take_mismatch_warning(in));
+}

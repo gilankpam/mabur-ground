@@ -1527,6 +1527,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
       if (auto held = width_rec.take_newly_held())
         std::fprintf(stderr, "maburgs: drone width %u held: %s\n", static_cast<unsigned>(*held),
                      wrow.status.c_str());
+      if (width_rec.take_mismatch_warning(win_in))
+        std::fprintf(stderr, "maburgs: drone width %u MHz differs from the GS's %u MHz for 5 s\n",
+                     static_cast<unsigned>(win_in.drone_width), static_cast<unsigned>(win_in.want));
       for (const std::string& line : params.take_log_lines())
         std::fprintf(stderr, "maburgs: %s\n", line.c_str());
       // After params.tick: on a re-rendezvous under a new nonce that tick is

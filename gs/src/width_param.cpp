@@ -48,6 +48,18 @@ bool WidthReconciler::settled(const WidthReconcileIn& in) const {
   return !in.linked || in.drone_width == in.want || held_ == in.want;
 }
 
+bool WidthReconciler::take_mismatch_warning(const WidthReconcileIn& in) {
+  if (settled(in)) {
+    unsettled_since_.reset();
+    warned_ = false;
+    return false;
+  }
+  if (!unsettled_since_) unsettled_since_ = in.now_ms;
+  if (warned_ || in.now_ms - *unsettled_since_ <= 5000) return false;
+  warned_ = true;
+  return true;
+}
+
 std::optional<uint8_t> WidthReconciler::take_newly_held() {
   auto r = newly_held_;
   newly_held_.reset();

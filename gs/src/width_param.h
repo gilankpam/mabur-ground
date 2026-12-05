@@ -34,6 +34,9 @@ class WidthReconciler {
   // True while unlinked, when the drone's width equals `want`, or when
   // `want` is held (the drone refused it; no further attempts).
   bool settled(const WidthReconcileIn& in) const;
+  // True once per continuous stretch of !settled() lasting over 5000 ms of
+  // in.now_ms; settling or an unlinked tick re-arms it. The caller logs it.
+  bool take_mismatch_warning(const WidthReconcileIn& in);
   // Set once when a target becomes held; the caller logs it.
   std::optional<uint8_t> take_newly_held();
 
@@ -41,6 +44,8 @@ class WidthReconciler {
   uint32_t nonce_ = 0;
   std::optional<uint8_t> sent_, held_, newly_held_;
   uint64_t sent_ms_ = 0;
+  std::optional<uint64_t> unsettled_since_;
+  bool warned_ = false;
 };
 
 }  // namespace maburgs
