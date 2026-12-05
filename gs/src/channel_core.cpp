@@ -400,6 +400,7 @@ void ChannelCore::apply_hop_action_(const HopAction& act, double now_ms) {
       break;
     case HopAction::Confirm:
       plan_.hop_confirmed(now_ms);
+      vrx_.note_drone_channel(plan_.op());   // drone video seen on the target
       verdict_.landed(now_ms);
       break;
     case HopAction::Withdraw:
@@ -918,7 +919,8 @@ void ChannelCore::step_move_edge_(const ChannelTickIn& in) {
   vrx_.set_keepalive_hold(hopc_.state() == HopState::Ordered);
   // The edge is held through a calibration run AND through a hop in flight
   // (relocate or reactive) and replayed when both are over; agreed is read at
-  // replay time (the drone's latest accepted ack). on_ack() with agreed == op
+  // replay time (the drone's latest accepted ack, or the target of a hop
+  // confirmed since: apply_hop_action_'s Confirm). on_ack() with agreed == op
   // is a no-op (channel_plan.cpp); a member agreed != op (e.g. after a
   // withdrawn hop) moves op as a normal ack move (Commit / AckOverride).
   // Held, not consumed: an edge landing on a hopping tick would otherwise be

@@ -921,9 +921,10 @@ TEST(cal_running_holds_relocation_and_move_edge) {
   for (int i = 0; i < 20; ++i) g.tick(true, false);
   CHECK(g.sink.has_line("maburgs channel: relocate 64 -> 40 placed"));
   CHECK(g.sink.has_hop("relocate"));
-  // The edge released on the same tick as the relocate must not be dropped
-  // by the `!plan_.hopping()` guard: it is held through the hop and acted
-  // on once the hop resolves (here: confirm + verify_pass).
+  // The edge released on the same tick as the relocate is held through the
+  // hop and replayed once it resolves (here: confirm + verify_pass). The
+  // confirmed hop supersedes the pre-hop ack (60): the replay reads 40 = op,
+  // so nothing is logged and nothing moves.
   {
     const auto r = pump_rcf(g);
     REQUIRE(r.has_value() && r->hop_ch == 40);
@@ -934,8 +935,8 @@ TEST(cal_running_holds_relocation_and_move_edge) {
     REQUIRE(g.sink.has_hop("verify_pass"));
     int acked60 = 0;
     for (const auto& l : g.sink.lines) if (l.find("drone acked 60, not in our set; ignored") != std::string::npos) ++acked60;
-    CHECK(acked60 == 1);          // released once the hop resolved, acted on exactly once
-    CHECK(g.core->op() == 40);    // a non-member ack still moves nothing
+    CHECK(acked60 == 0);          // the pre-hop ack is never read after the hop
+    CHECK(g.core->op() == 40);
   }
   // Rig h: linked on op 40 = want, nothing to relocate. The edge armed
   // during cal is held (no line), then released after cal: the line once.
@@ -982,6 +983,32 @@ TEST(relocate_lands_on_verify_pass_and_freezes_relocated) {
   CHECK(g.sink.has_hop("verify_pass"));
   CHECK(g.core->op() == 40);
   CHECK(std::string(g.core->snapshot(0).scan_state) != "moving");
+}
+
+// The DISC_ACK that opened the session named 64. A move edge raised while
+// the relocate is in flight is held and replayed when the hop confirms; the
+// drone has moved to 40 by then, so the pre-hop ack must not pull op back
+// to 64 (ack_override) while every RCF still orders 40 -- the drone then
+// ping-pongs 40 -> 64 (move_unconfirmed) -> 40 (the standing order) forever.
+TEST(confirmed_hop_supersedes_the_pre_hop_ack) {
+  Rig g(2, 0, /*pinned=*/true, 40);
+  g.core->on_rc_body(64);
+  g.core->on_drone_found(64, static_cast<double>(g.clk.ms));
+  link_up(g);                                       // DISC_ACK channel 64
+  REQUIRE(g.vrx->agreed_channel() == 64);
+  for (int i = 0; i < 200 && !g.sink.has_line("relocate 64 -> 40 placed"); ++i) g.tick(true);
+  REQUIRE(g.sink.has_line("relocate 64 -> 40 placed"));
+  g.vrx->test_set_move_edge();                      // the drone's LINKED Telem lands mid-hop
+  const auto r = pump_rcf(g);
+  REQUIRE(r.has_value() && r->hop_ch == 40);
+  g.core->note_video(40);
+  g.tick(true);
+  REQUIRE(g.sink.has_hop("lead_confirm"));
+  for (int i = 0; i < (g.cfg.hop.verify_ms / 10) + 30; ++i) { g.vrx->on_video(static_cast<double>(g.clk.ms)); g.tick(true); }
+  CHECK(g.sink.has_hop("verify_pass"));
+  CHECK(!g.sink.has_move(MoveReason::AckOverride));
+  CHECK(g.core->op() == 40);
+  CHECK(g.vrx->agreed_channel() == 40);
 }
 
 // Bench: a freshly booted drone answers DISC before its encoder produces
