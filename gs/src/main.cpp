@@ -45,6 +45,7 @@
 #include "frame_stream.h"
 #include "gs_config_apply.h"
 #include "gs_host.h"
+#include "strf.h"
 #include "gap_timeout_policy.h"
 #include "hop_burst_gate.h"   // cal_cmd_clear
 #include "mabur/cal_mav.h"
@@ -220,6 +221,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
 #endif
   maburgs::GsHost host;
   maburgs::GsLogs logs;
+  const maburgs::GsOpts opts{std::getenv("MABUR_GAPLOG") != nullptr,
+                             std::getenv("MABUR_HOP_DEBUG") != nullptr};
+  host.log = [](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); };
   // Computed once: cfg.link.key never changes over the life of this
   // process, and the sideport exports it every tick (sin.key_fp below).
   const std::string key_fp = mabur::key_fingerprint(cfg.link.key);
@@ -363,10 +367,10 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // config error: fall back to auto-select rather than lose the uplink.
   const int tx_card_pin = maburgs::effective_tx_card(cfg.radio.tx_card, n_cards);
   if (tx_card_pin != cfg.radio.tx_card)
-    std::fprintf(stderr,
-                 "warning: radio.tx_card %d but only %d card(s) found; "
-                 "falling back to auto-select\n",
-                 cfg.radio.tx_card, n_cards);
+    host.log(maburgs::strf(
+                           "warning: radio.tx_card %d but only %d card(s) found; "
+                           "falling back to auto-select",
+                           cfg.radio.tx_card, n_cards));
 
 #ifdef MABUR_LOSS_SIM
   // BENCH RIG (MABUR_LOSS_SIM). Off unless --loss-sim was given; rates
@@ -605,11 +609,11 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       nack_usable0 + static_cast<int>(mabur::Fragmenter::kHdrLen) ==
           nack_sw0.max_packet_size();
   if (cfg.link.nack.enable && !nack_tail_ok)
-    std::fprintf(stderr,
-                 "warning: link.nack tail trigger disabled: fec.symbol_size[0]=%d "
-                 "does not carry exactly one fragment per source symbol "
-                 "(gap trigger only)\n",
-                 cfg.fec.symbol_size[0]);
+    host.log(maburgs::strf(
+                           "warning: link.nack tail trigger disabled: fec.symbol_size[0]=%d "
+                           "does not carry exactly one fragment per source symbol "
+                           "(gap trigger only)",
+                           cfg.fec.symbol_size[0]));
   // Declared ahead of the FrameStream below: ChannelCore needs it, and
   // the end-of-AU callback calls chan.note_au_end().
   maburgs::VrxController vrx(maburgs::vrx_cfg_from(cfg, start_ch));
@@ -625,7 +629,8 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // be the "auto channel set, per tick" + in-flight hop blocks here.
   struct ScanLogSink final : maburgs::ChannelSink {
     const maburgs::GsLogs* logs;
-    explicit ScanLogSink(const maburgs::GsLogs* l) : logs(l) {}
+    const maburgs::GsHost* host;
+    ScanLogSink(const maburgs::GsLogs* l, const maburgs::GsHost* h) : logs(l), host(h) {}
     void dwell(double t, int card, const maburgs::ScoutDwell& d) override { if (logs->scan) logs->scan->dwell(t, card, d); }
     void pick(double t, std::optional<uint8_t> p, uint64_t rounds, const std::vector<maburgs::RankEntry>& all, int mr) override {
       if (logs->scan) logs->scan->pick(t, p, rounds, all, mr);
@@ -635,9 +640,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       if (logs->scan) logs->scan->verdict(t, o, c, l);
     }
     void hop(const maburgs::HopEvent& e) override { if (logs->scan) logs->scan->hop(e); }
-    void log(const std::string& line) override { std::fprintf(stderr, "%s\n", line.c_str()); }
+    void log(const std::string& line) override { host->log(line); }
   };
-  ScanLogSink chan_sink(&logs);
+  ScanLogSink chan_sink(&logs, &host);
   std::vector<maburgs::LinkCard*> card_ptrs;
   for (auto& fe : fronts) card_ptrs.push_back(fe.get());
   maburgs::ChannelCoreCfg ccfg;
@@ -681,15 +686,14 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // the scout owns its card.
   auto send_control_frame = [&](const maburgs::SlotFrame& f) {
     if (!chan.may_send(f.card)) return;
-    static const bool gaplog = std::getenv("MABUR_GAPLOG") != nullptr;
-    if (gaplog) {
+    if (opts.gaplog) {
       const uint64_t now_ms = mono_ms();
-      std::fprintf(stderr,
-                   "gstx card=%d mono=%llu reason=%d hold=%llu since_au=%llu\n",
-                   f.card, static_cast<unsigned long long>(mono_us()),
-                   static_cast<int>(f.reason),
-                   static_cast<unsigned long long>(now_ms - f.offered_ms),
-                   static_cast<unsigned long long>(now_ms - rcf_slot.last_au_ms()));
+      host.log(maburgs::strf(
+                             "gstx card=%d mono=%llu reason=%d hold=%llu since_au=%llu",
+                             f.card, static_cast<unsigned long long>(mono_us()),
+                             static_cast<int>(f.reason),
+                             static_cast<unsigned long long>(now_ms - f.offered_ms),
+                             static_cast<unsigned long long>(now_ms - rcf_slot.last_au_ms())));
     }
     const bool ok = fronts[static_cast<size_t>(f.card)]->send_control(f.frame);
     if (f.stamp_rtt) {
@@ -812,10 +816,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
              cur_au_sid < mabur::UepEncoder::kNumStreams &&
                  lha.probe_commanded() != mabur::rc::kNoProbeProfile);
          {
-           static const bool gaplog_au = std::getenv("MABUR_GAPLOG") != nullptr;
-           if (gaplog_au)
-             std::fprintf(stderr, "auc mono=%llu complete=%d\n",
-                          static_cast<unsigned long long>(mono_us()), c ? 1 : 0);
+           if (opts.gaplog)
+             host.log(maburgs::strf("auc mono=%llu complete=%d",
+                                    static_cast<unsigned long long>(mono_us()), c ? 1 : 0));
          }
          if (stats) stats->on_frame(mono_ms());
          // Head-segment latency: t_first_us is the radio's mono stamp on
@@ -860,6 +863,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
          host.video.frame_tail(d, n);
        }},
       {[] { return mono_ms(); }, [] { return mono_us(); }});
+  rx.set_log(host.log, opts.gaplog);
   maburgs::Aggregator& agg = rx.agg();
   maburgs::FrameStream& fstream = rx.frames();
 
@@ -1178,11 +1182,11 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       (void)nack.take_window();
       nack_interval_t0 = 0;
     } else if (!nack_tail_ok) {
-      std::fprintf(stderr,
-                   "warning: link.nack tail trigger disabled: fec.symbol_size[0]=%d "
-                   "does not carry exactly one fragment per source symbol "
-                   "(gap trigger only)\n",
-                   cfg.fec.symbol_size[0]);
+      host.log(maburgs::strf(
+                             "warning: link.nack tail trigger disabled: fec.symbol_size[0]=%d "
+                             "does not carry exactly one fragment per source symbol "
+                             "(gap trigger only)",
+                             cfg.fec.symbol_size[0]));
     }
     nack_on = on;
   };
@@ -1254,13 +1258,13 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
         const maburgs::CardCaps c = fe.caps();
         if (logs.scan) logs.scan->caps(now_ms, i, c);
         caps_logged[static_cast<size_t>(i)] = true;
-        std::fprintf(stderr,
-                     "maburgs radio card %d: %s %s %dx%d fast_retune=%d "
-                     "sensors fa=%d igi=%d nhm=%d floor=%d snr=%d scout=%d\n",
-                     i, c.chip.c_str(), c.gen.c_str(), c.tx_chains, c.rx_chains,
-                     c.fast_retune ? 1 : 0, c.fa_ok ? 1 : 0, c.igi_ok ? 1 : 0,
-                     c.nhm_ok ? 1 : 0, c.floor_ok ? 1 : 0, c.snr_ok ? 1 : 0,
-                     fe.can_scout() ? 1 : 0);
+        host.log(maburgs::strf(
+                               "maburgs radio card %d: %s %s %dx%d fast_retune=%d "
+                               "sensors fa=%d igi=%d nhm=%d floor=%d snr=%d scout=%d",
+                               i, c.chip.c_str(), c.gen.c_str(), c.tx_chains, c.rx_chains,
+                               c.fast_retune ? 1 : 0, c.fa_ok ? 1 : 0, c.igi_ok ? 1 : 0,
+                               c.nhm_ok ? 1 : 0, c.floor_ok ? 1 : 0, c.snr_ok ? 1 : 0,
+                               fe.can_scout() ? 1 : 0));
       }
     }
     for (int i = 0; i < n_cards; ++i) fronts[static_cast<size_t>(i)]->tick(now_ms_u);
@@ -1300,14 +1304,14 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
           (!foreign_rc_logged || now_ms_u - last_foreign_rc_ms >= 5000)) {
         foreign_rc_logged = true;
         last_foreign_rc_ms = now_ms_u;
-        std::fprintf(stderr,
-                     "maburgs: heard an RC frame at RC_VERSION %u but this "
-                     "build speaks %u, so no RC path can read it "
-                     "(rate-limited to 1/5s). The pair finds and "
-                     "authenticates each other across versions, but runs no "
-                     "link: update the older end.\n",
-                     static_cast<unsigned>(m.body[2]),
-                     static_cast<unsigned>(mabur::rc::RC_VERSION));
+        host.log(maburgs::strf(
+                               "maburgs: heard an RC frame at RC_VERSION %u but this "
+                               "build speaks %u, so no RC path can read it "
+                               "(rate-limited to 1/5s). The pair finds and "
+                               "authenticates each other across versions, but runs no "
+                               "link: update the older end.",
+                               static_cast<unsigned>(m.body[2]),
+                               static_cast<unsigned>(mabur::rc::RC_VERSION)));
       }
       if (m.crc_ok && maburgs::is_video_body(m.body.data(), m.body.size())) {
         // Only video heard where the link lives refreshes the silence timer
@@ -1336,23 +1340,22 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
         // (current seq, weak RSSI) from a lead card that never left the old
         // channel (current seq, strong RSSI) from USB-pipeline stragglers
         // (old seq, right after the retune).
-        static const bool hopdbg = std::getenv("MABUR_HOP_DEBUG") != nullptr;
         static uint16_t other_seq = 0;
         static uint64_t other_mono = 0;
-        if (hopdbg) {
+        if (opts.hop_debug) {
           if (chan.hopping() && m.rx_channel == chan.hop_target()) {
-            std::fprintf(stderr,
-                         "hopdbg t=%llu card=%u rx_ch=%u target=%u op=%u seq=%u other_seq=%u "
-                         "other_age_ms=%lld mcs=%u rssi=%d/%d snr=%d/%d len=%zu chip_central=%d\n",
-                         static_cast<unsigned long long>(m.mono_us / 1000),
-                         static_cast<unsigned>(m.card_id), static_cast<unsigned>(m.rx_channel),
-                         static_cast<unsigned>(chan.hop_target()), static_cast<unsigned>(chan.op()),
-                         static_cast<unsigned>(m.mac_seq), static_cast<unsigned>(other_seq),
-                         static_cast<long long>((m.mono_us - other_mono) / 1000),
-                         static_cast<unsigned>(m.mcs), static_cast<int>(m.rssi[0]) - 110,
-                         static_cast<int>(m.rssi[1]) - 110, static_cast<int>(m.snr[0]),
-                         static_cast<int>(m.snr[1]), m.body.size(),
-                         m.card_id < fronts.size() ? fronts[m.card_id]->tuned_central() : -1);
+            host.log(maburgs::strf(
+                                   "hopdbg t=%llu card=%u rx_ch=%u target=%u op=%u seq=%u other_seq=%u "
+                                   "other_age_ms=%lld mcs=%u rssi=%d/%d snr=%d/%d len=%zu chip_central=%d",
+                                   static_cast<unsigned long long>(m.mono_us / 1000),
+                                   static_cast<unsigned>(m.card_id), static_cast<unsigned>(m.rx_channel),
+                                   static_cast<unsigned>(chan.hop_target()), static_cast<unsigned>(chan.op()),
+                                   static_cast<unsigned>(m.mac_seq), static_cast<unsigned>(other_seq),
+                                   static_cast<long long>((m.mono_us - other_mono) / 1000),
+                                   static_cast<unsigned>(m.mcs), static_cast<int>(m.rssi[0]) - 110,
+                                   static_cast<int>(m.rssi[1]) - 110, static_cast<int>(m.snr[0]),
+                                   static_cast<int>(m.snr[1]), m.body.size(),
+                                   m.card_id < fronts.size() ? fronts[m.card_id]->tuned_central() : -1));
           } else {
             other_seq = m.mac_seq;
             other_mono = m.mono_us;
@@ -1451,7 +1454,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     }
     for (const std::string& line :
          cal_narrator.observe(cal_session.snapshot(), cal_session.sweeps()))
-      std::fprintf(stderr, "maburgs: %s\n", line.c_str());
+      host.log(maburgs::strf("maburgs: %s", line.c_str()));
     // MAVLink: tag under the live session only (session_ctx() keeps the
     // held nonce while BEACONING; the drone takes T_MAV only when LINKED and answers T_MAV_UP),
     // then endpoint datagrams -> tunnel -> T_MAV frames. CAP_MAVLINK is
@@ -1467,7 +1470,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
           mav_ctx.vtx_nonce != mav_vtx_seen) {
         mav_vtx_seen = mav_ctx.vtx_nonce;
         if (cfg.mavlink.enable && (vrx.peer_caps() & mabur::rc::CAP_MAVLINK) == 0)
-          std::fprintf(stderr, "maburgs: mavlink: drone lacks CAP_MAVLINK\n");
+          host.log(maburgs::strf("maburgs: mavlink: drone lacks CAP_MAVLINK"));
       }
       mav_tunnel.set_session(mav_ctx, update_only);
       if (auto p = drone_ident.tick(mav_ctx.vtx_nonce, drained_ms))
@@ -1476,7 +1479,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       // mav_ctx itself carries above.
       params.tick(mav_linked, mav_linked ? mav_ctx.vtx_nonce : 0, drained_ms);
       for (const std::string& line : params.take_log_lines())
-        std::fprintf(stderr, "maburgs: %s\n", line.c_str());
+        host.log(maburgs::strf("maburgs: %s", line.c_str()));
       // The drone's width follows the live receiver width (what a ladder or
       // pin set flipped), over RADIO_WIDTH. Same steady ms clock as the
       // client's result_ms (on_packet gets the frame's steady stamp / 1000).
@@ -1497,18 +1500,18 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
         std::string why;
         if (!params.set_managed(mabur::cfgparam::kRadioWidthRow, *text, drained_ms, &why)) {
           width_rec.note_send_refused();
-          std::fprintf(stderr, "maburgs: drone width set %s refused: %s\n", text->c_str(),
-                       why.c_str());
+          host.log(maburgs::strf("maburgs: drone width set %s refused: %s", text->c_str(),
+                                 why.c_str()));
         }
       }
       if (auto held = width_rec.take_newly_held())
-        std::fprintf(stderr, "maburgs: drone width %u held: %s\n", static_cast<unsigned>(*held),
-                     wrow.status.c_str());
+        host.log(maburgs::strf("maburgs: drone width %u held: %s", static_cast<unsigned>(*held),
+                               wrow.status.c_str()));
       if (width_rec.take_mismatch_warning(win_in))
-        std::fprintf(stderr, "maburgs: drone width %u MHz differs from the GS's %u MHz for 5 s\n",
-                     static_cast<unsigned>(win_in.drone_width), static_cast<unsigned>(win_in.want));
+        host.log(maburgs::strf("maburgs: drone width %u MHz differs from the GS's %u MHz for 5 s",
+                               static_cast<unsigned>(win_in.drone_width), static_cast<unsigned>(win_in.want)));
       for (const std::string& line : params.take_log_lines())
-        std::fprintf(stderr, "maburgs: %s\n", line.c_str());
+        host.log(maburgs::strf("maburgs: %s", line.c_str()));
       // After params.tick: on a re-rendezvous under a new nonce that tick is
       // what drops the previous drone session's rows, so the parameter
       // state read here is this session's. A run started here sends its
@@ -1527,7 +1530,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       awin.needed = maburgs::needed_walls(vrx.ladder().ladder, vrx.pin_mcs(), vrx.pin_bw(),
                                           cal_width, cfg.radio.channels);
       for (const std::string& line : auto_walls.tick(cal_session, awin, drained_ms))
-        std::fprintf(stderr, "maburgs: %s\n", line.c_str());
+        host.log(maburgs::strf("maburgs: %s", line.c_str()));
       mav_ep.poll(mav_tunnel);
       mav_tick_ms = drained_ms;
       mav_tick_card = sel.selected();
@@ -1540,10 +1543,10 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     for (const std::string& r : rec_ctl.take_refresh()) {
       const auto reason = maburgs::RefreshRequester::reason_from(r);
       if (!reason) {
-        std::fprintf(stderr, "maburgs: unknown refresh reason from the player: %s\n", r.c_str());
+        host.log(maburgs::strf("maburgs: unknown refresh reason from the player: %s", r.c_str()));
         continue;
       }
-      std::fprintf(stderr, "maburgs: refresh request from the player: %s\n", r.c_str());
+      host.log(maburgs::strf("maburgs: refresh request from the player: %s", r.c_str()));
       refresh.request(*reason, drained_ms);
     }
 
@@ -1555,20 +1558,20 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     const bool key_mismatch = vrx.key_mismatch();
     const bool version_mismatch = vrx.version_mismatch();
     if (key_mismatch != last_key_mismatch) {
-      std::fprintf(stderr, "maburgs: link %s (our key %s)\n",
-                   key_mismatch ? "KEY MISMATCH -- the drone rejects our tag; both ends need "
-                                  "the same /etc/mabur.key"
-                                : "key accepted",
-                   key_fp.c_str());
+      host.log(maburgs::strf("maburgs: link %s (our key %s)",
+                             key_mismatch ? "KEY MISMATCH -- the drone rejects our tag; both ends need "
+                                            "the same /etc/mabur.key"
+                                          : "key accepted",
+                             key_fp.c_str()));
       last_key_mismatch = key_mismatch;
     }
     if (version_mismatch != last_version_mismatch) {
       last_version_mismatch = version_mismatch;
       if (version_mismatch) {
         const unsigned drone_v = vrx.drone_rc_version().value_or(0);
-        std::fprintf(stderr, "maburgs: VERSION MISMATCH -- drone RC %u, GS RC %u: update the %s\n",
-                     drone_v, static_cast<unsigned>(mabur::rc::RC_VERSION),
-                     drone_v < mabur::rc::RC_VERSION ? "drone" : "ground station");
+        host.log(maburgs::strf("maburgs: VERSION MISMATCH -- drone RC %u, GS RC %u: update the %s",
+                               drone_v, static_cast<unsigned>(mabur::rc::RC_VERSION),
+                               drone_v < mabur::rc::RC_VERSION ? "drone" : "ground station"));
       }
     }
 
@@ -1590,8 +1593,8 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       // holds up to kCap stale pre-reset samples that would silently mix
       // into that first post-reset flush -- worst right after a reconnect.
       lat_win.clear();
-      std::fprintf(stderr, "maburgs: video tail -> %s\n",
-                   fw ? "frame wire" : "off (no session)");
+      host.log(maburgs::strf("maburgs: video tail -> %s",
+                             fw ? "frame wire" : "off (no session)"));
     }
     rx.poll(drained_ms);
     ring.poll();
@@ -1710,9 +1713,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     // listening).
     if (const auto& e = vrx.ctl().last_event(); e.t_ms != last_ctl_event_ms) {
       last_ctl_event_ms = e.t_ms;
-      std::fprintf(stderr, "ctl: rung %d->%d reason=%s u=%.2f pre=%.3f\n",
-                   e.from, e.to, maburgs::to_string(e.reason), e.u,
-                   health.pre_fec_loss);
+      host.log(maburgs::strf("ctl: rung %d->%d reason=%s u=%.2f pre=%.3f",
+                             e.from, e.to, maburgs::to_string(e.reason), e.u,
+                             health.pre_fec_loss));
       if (logs.ctl)
         logs.ctl->event(e.t_ms, e.from, e.to, maburgs::to_string(e.reason),
                         e.u, e.snr_db, e.evm_db);
@@ -1781,66 +1784,67 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       last_stats_ms = now_ms_u;
       if (msp_sink) msp_sink->tick(now_ms_u);  // expire stale repair rows
       const auto& op = vrx.cur_op();
-      std::fprintf(stderr,
-                   "stats: state=%d tx_card=%d op=mcs%d/%d/ov%.2f "
-                   "ring=%llu ring_drop=%llu q_drop=%llu",
-                   static_cast<int>(vrx.link_state()), sel.selected(), op.mcs,
-                   op.bw, op.overhead_base,
-                   static_cast<unsigned long long>(ring.ring().published()),
-                   static_cast<unsigned long long>(ring.ring().dropped_oversize()),
-                   static_cast<unsigned long long>(queue.dropped()));
+      std::string stats_line;
+      stats_line += maburgs::strf(
+                                  "stats: state=%d tx_card=%d op=mcs%d/%d/ov%.2f "
+                                  "ring=%llu ring_drop=%llu q_drop=%llu",
+                                  static_cast<int>(vrx.link_state()), sel.selected(), op.mcs,
+                                  op.bw, op.overhead_base,
+                                  static_cast<unsigned long long>(ring.ring().published()),
+                                  static_cast<unsigned long long>(ring.ring().dropped_oversize()),
+                                  static_cast<unsigned long long>(queue.dropped()));
       for (int i = 0; i < n_cards; ++i) {
         const auto& t = agg.card(i);
-        std::fprintf(stderr, " c%d[%s f=%llu cf=%llu snr=%.1f a=%.1f b=%.1f]",
-                     i, fronts[static_cast<size_t>(i)]->alive() ? "up" : "DOWN",
-                     static_cast<unsigned long long>(t.frames),
-                     static_cast<unsigned long long>(t.crc_fail), t.snr_ema,
-                     t.snr_a_ema, t.snr_b_ema);
+        stats_line += maburgs::strf(" c%d[%s f=%llu cf=%llu snr=%.1f a=%.1f b=%.1f]",
+                                    i, fronts[static_cast<size_t>(i)]->alive() ? "up" : "DOWN",
+                                    static_cast<unsigned long long>(t.frames),
+                                    static_cast<unsigned long long>(t.crc_fail), t.snr_ema,
+                                    t.snr_a_ema, t.snr_b_ema);
         if (auto rs = fronts[static_cast<size_t>(i)]->relay_stats())
-          std::fprintf(stderr, " relay[own=%d gaps=%llu drops=%u reconn=%u]",
-                       rs->owned ? 1 : 0, static_cast<unsigned long long>(rs->gaps),
-                       rs->your_drops, rs->reconnects);
+          stats_line += maburgs::strf(" relay[own=%d gaps=%llu drops=%u reconn=%u]",
+                                      rs->owned ? 1 : 0, static_cast<unsigned long long>(rs->gaps),
+                                      rs->your_drops, rs->reconnects);
       }
       for (int s = 0; s < 2; ++s) {
         const auto st = agg.decoder().stats(s);
         if (st.bodies == 0) continue;  // idle streams: keep the line short
-        std::fprintf(stderr,
-                     " s%d[p=%llu abn=%llu rec=%llu ra=%llu si=%llu st=%llu"
-                     " bc=%llu sbf=%llu cor=%llu sal=%llu fl=%zu]",
-                     s, static_cast<unsigned long long>(st.packets_out),
-                     static_cast<unsigned long long>(st.syms_abandoned),
-                     static_cast<unsigned long long>(st.syms_recovered),
-                     static_cast<unsigned long long>(st.syms_recovered_arrived),
-                     static_cast<unsigned long long>(st.symbols_in),
-                     static_cast<unsigned long long>(st.symbols_stale),
-                     static_cast<unsigned long long>(st.symbols_bad_cfg),
-                     static_cast<unsigned long long>(st.subblocks_failed),
-                     static_cast<unsigned long long>(st.bodies_corrupt),
-                     static_cast<unsigned long long>(st.subblocks_salvaged),
-                     st.rows_in_flight);
+        stats_line += maburgs::strf(
+                                    " s%d[p=%llu abn=%llu rec=%llu ra=%llu si=%llu st=%llu"
+                                    " bc=%llu sbf=%llu cor=%llu sal=%llu fl=%zu]",
+                                    s, static_cast<unsigned long long>(st.packets_out),
+                                    static_cast<unsigned long long>(st.syms_abandoned),
+                                    static_cast<unsigned long long>(st.syms_recovered),
+                                    static_cast<unsigned long long>(st.syms_recovered_arrived),
+                                    static_cast<unsigned long long>(st.symbols_in),
+                                    static_cast<unsigned long long>(st.symbols_stale),
+                                    static_cast<unsigned long long>(st.symbols_bad_cfg),
+                                    static_cast<unsigned long long>(st.subblocks_failed),
+                                    static_cast<unsigned long long>(st.bodies_corrupt),
+                                    static_cast<unsigned long long>(st.subblocks_salvaged),
+                                    st.rows_in_flight);
       }
-      std::fprintf(stderr, " mis=%llu",
-                   static_cast<unsigned long long>(agg.decoder().bodies_misrouted()));
-      std::fprintf(stderr, " frames[clean/trunc/drop]=%llu/%llu/%llu badfrag=%llu stall=%llu",
-                   static_cast<unsigned long long>(fstream.frames_clean()),
-                   static_cast<unsigned long long>(fstream.frames_truncated()),
-                   static_cast<unsigned long long>(fstream.frames_dropped()),
-                   static_cast<unsigned long long>(fstream.bad_fragments()),
-                   static_cast<unsigned long long>(fstream.stall_resets()));
+      stats_line += maburgs::strf(" mis=%llu",
+                                  static_cast<unsigned long long>(agg.decoder().bodies_misrouted()));
+      stats_line += maburgs::strf(" frames[clean/trunc/drop]=%llu/%llu/%llu badfrag=%llu stall=%llu",
+                                  static_cast<unsigned long long>(fstream.frames_clean()),
+                                  static_cast<unsigned long long>(fstream.frames_truncated()),
+                                  static_cast<unsigned long long>(fstream.frames_dropped()),
+                                  static_cast<unsigned long long>(fstream.bad_fragments()),
+                                  static_cast<unsigned long long>(fstream.stall_resets()));
       // Only while a one-card scout is actually costing us sends.
       if (const uint64_t gated = chan.scout_gated_sends())
-        std::fprintf(stderr, " scoutgate=%llu", static_cast<unsigned long long>(gated));
+        stats_line += maburgs::strf(" scoutgate=%llu", static_cast<unsigned long long>(gated));
 #ifdef MABUR_LOSS_SIM
       if (agg.loss_sim().enabled())
-        std::fprintf(stderr, " LOSS-SIM[s0/s1/s2/s3/s4/s5]=%llu/%llu/%llu/%llu/%llu/%llu",
-                     static_cast<unsigned long long>(agg.loss_sim().dropped(0)),
-                     static_cast<unsigned long long>(agg.loss_sim().dropped(1)),
-                     static_cast<unsigned long long>(agg.loss_sim().dropped(2)),
-                     static_cast<unsigned long long>(agg.loss_sim().dropped(3)),
-                     static_cast<unsigned long long>(agg.loss_sim().dropped(4)),
-                     static_cast<unsigned long long>(agg.loss_sim().dropped(5)));
+        stats_line += maburgs::strf(" LOSS-SIM[s0/s1/s2/s3/s4/s5]=%llu/%llu/%llu/%llu/%llu/%llu",
+                                    static_cast<unsigned long long>(agg.loss_sim().dropped(0)),
+                                    static_cast<unsigned long long>(agg.loss_sim().dropped(1)),
+                                    static_cast<unsigned long long>(agg.loss_sim().dropped(2)),
+                                    static_cast<unsigned long long>(agg.loss_sim().dropped(3)),
+                                    static_cast<unsigned long long>(agg.loss_sim().dropped(4)),
+                                    static_cast<unsigned long long>(agg.loss_sim().dropped(5)));
 #endif
-      std::fprintf(stderr, "\n");
+      host.log(stats_line);
     }
 
     // The sideport snapshot is built only when the exporter will emit: the
@@ -2269,6 +2273,8 @@ int main(int argc, char** argv) {
          file_out.append(d, n);
        }},
       {[&] { return replay_ms; }, [&] { return replay_ms * 1000; }});
+  rx.set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); },
+             std::getenv("MABUR_GAPLOG") != nullptr);
   uint64_t rc_frames = 0;
   rx.agg().set_rc_sink([&](uint8_t, const std::vector<uint8_t>&, uint64_t) { ++rc_frames; });
 
