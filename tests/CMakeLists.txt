@@ -316,6 +316,12 @@ add_mtest(test_refresh_requester test_refresh_requester.cpp LIBS mabur_gs_core)
 if(TARGET maburd)
   add_test(NAME gs_e2e COMMAND bash ${PROJECT_SOURCE_DIR}/tests/integration/run_gs_e2e.sh)
   set_tests_properties(gs_e2e PROPERTIES ENVIRONMENT "BUILD=${CMAKE_BINARY_DIR};MABURD=$<TARGET_FILE:maburd>;MABUR_DIR=${MABUR_DIR}")
+  # The real run_radio loop against a fake relay. Serial: it binds the
+  # daemon's fixed loopback control ports 8400-8402.
+  add_test(NAME gs_relay_e2e
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/integration/test_gs_relay_e2e.py
+            $<TARGET_FILE:maburgs> $<TARGET_FILE:maburd> ${MABUR_DIR})
+  set_tests_properties(gs_relay_e2e PROPERTIES RUN_SERIAL TRUE)
 endif()
 if(TARGET maburd)
   # The only coverage of the two calibration state machines running

@@ -164,7 +164,7 @@ The dev box keeps the repos as siblings: `../mabur`, `../mabur-ground`,
 `-DDEVOURER_DIR=$PWD/../devourer` when the default `../devourer` doesn't
 resolve. A host build also builds `maburd` from `MABUR_DIR` (the e2e
 tests feed maburgs from `maburd --dry-run`). Host suite:
-`ctest --test-dir build -R 'test_|gs_e2e|gs_au_e2e|player_e2e|web_au_parity'`.
+`ctest --test-dir build -R 'test_|gs_e2e|gs_au_e2e|player_e2e|web_au_parity|gs_relay_e2e'`.
 Cross-build: `tools/build-arm64.sh` (maburgs, maburup, maburplay, linkbench-rx,
 nhm-reset-probe, encosd; honours `MABUR_DIR`). It must run bare, never
 inside that `nix-shell` wrapper — Nix's pkg-config wrapper overrides

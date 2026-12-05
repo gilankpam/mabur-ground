@@ -117,9 +117,13 @@ void usage() {
   std::fprintf(stderr,
                "usage: maburgs -c <config.toml> --dry-run --in <frames.bin>\n"
                "               [--cards N] [--drop-pct P] [--seed S] [--out-aus <file>]\n"
+               "       maburgs -c <config.toml> [--no-usb]"
 #ifdef MABUR_LOSS_SIM
-               "       maburgs -c <config.toml> [--loss-sim [port]]\n"
-               "\n"
+               " [--loss-sim [port]]"
+#endif
+               "\n\n"
+               "  --no-usb   skip the USB card scan; receive on radio.relays only\n"
+#ifdef MABUR_LOSS_SIM
                "  --loss-sim [port]  BENCH ONLY: bind a loopback UDP command\n"
                "                     socket (default port 8302) for injecting\n"
                "                     per-stream loss. Starts at zero; see\n"
@@ -206,9 +210,10 @@ std::string ctl_header(const maburgs::LadderCfg& l) {
 // the file holds the value.
 #ifdef MABUR_LOSS_SIM
 static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
-                     int loss_sim_port) {
+                     bool no_usb, int loss_sim_port) {
 #else
-static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
+static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
+                     bool no_usb) {
 #endif
   // Computed once: cfg.link.key never changes over the life of this
   // process, and the sideport exports it every tick (sin.key_fp below).
@@ -255,8 +260,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
   // deciding on the first poll is how a two-card GS silently becomes a
   // one-card GS for the whole flight. Fixed for the process lifetime once
   // settled: Aggregator, TxSelector and the sideport all size off it.
+  // --no-usb never calls into libusb: the scan result is simply empty.
   std::vector<maburgs::ScannedCard> scanned;
-  if (cfg.radio.auto_scan) {
+  if (cfg.radio.auto_scan && !no_usb) {
     libusb_context* scan_ctx = nullptr;
     if (libusb_init(&scan_ctx) != 0) {
       std::fprintf(stderr, "error: libusb_init failed for the card scan\n");
@@ -272,6 +278,8 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
           std::this_thread::sleep_for(std::chrono::milliseconds(ms));
         });
     libusb_exit(scan_ctx);
+  }
+  if (cfg.radio.auto_scan) {
     if (scanned.empty() && cfg.radio.relays.empty()) {
       // Nothing to receive on. Exit rather than run blind: S96maburgs
       // respawns at 2 s, which is the retry a late-appearing card needs.
@@ -2173,6 +2181,7 @@ int main(int argc, char** argv) {
   std::string config_path = "/etc/maburgs.toml";
   std::string in_path, out_aus_path;
   bool dry_run = false;
+  bool no_usb = false;
 #ifdef MABUR_LOSS_SIM
   int loss_sim_port = 0;
 #endif
@@ -2181,6 +2190,7 @@ int main(int argc, char** argv) {
     const std::string a = argv[i];
     if (a == "-c" && i + 1 < argc) config_path = argv[++i];
     else if (a == "--dry-run") dry_run = true;
+    else if (a == "--no-usb") no_usb = true;
     else if (a == "--in" && i + 1 < argc) in_path = argv[++i];
     else if (a == "--cards" && i + 1 < argc) src_opt.cards = std::atoi(argv[++i]);
     else if (a == "--drop-pct" && i + 1 < argc) src_opt.drop_pct = std::atoi(argv[++i]);
@@ -2211,6 +2221,10 @@ int main(int argc, char** argv) {
       for (const std::string& d : defaulted)
         std::fprintf(stderr, "  %s\n", d.c_str());
     }
+    if (no_usb && !cfg.radio.auto_scan) {
+      std::fprintf(stderr, "error: --no-usb needs radio.cards empty\n");
+      return 2;
+    }
     const std::string key_fp = mabur::key_fingerprint(cfg.link.key);
     std::fprintf(stderr, "maburgs: link: key %s (%s)\n",
                  key_fp.c_str(), cfg.link.key_source.c_str());
@@ -2218,9 +2232,9 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "maburgs: link: DEFAULT key in use -- any default-key drone will pair with "
                            "this ground station (and vice versa); see docs/deploy.md 'Pairing'\n");
 #ifdef MABUR_LOSS_SIM
-    return run_radio(cfg, config_path, loss_sim_port);
+    return run_radio(cfg, config_path, no_usb, loss_sim_port);
 #else
-    return run_radio(cfg, config_path);
+    return run_radio(cfg, config_path, no_usb);
 #endif
   }
 
