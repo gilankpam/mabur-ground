@@ -1047,6 +1047,64 @@ TEST(stats_report_drone_low_power) {
   CHECK(stats_json(g.stats()).find("\"drone_lp\":null") != std::string::npos);
 }
 
+// drone_armed (mabur::rc::kTelemArmKnown + mabur::rc::kTelemArmed, mabur#151):
+// true/false while kTelemArmKnown is set and Telem is <= 3 s old on WebGs's
+// clock; null when kTelemArmKnown is clear (pre-#151 drone, silent FC, or
+// armed-without-known) or stale. Reported in both Gs and Spotter modes.
+TEST(stats_report_drone_armed) {
+  Io io;
+  io.on_au = [](Au&&) {};
+  io.send = [](const std::vector<uint8_t>&) {};
+  WebGs g(cfg(), Mode::Gs, 136, 40, {}, 0, io);
+  mabur::rc::Telem t;
+  t.tlm_seq = 1;
+  t.flags = 0x00;
+  g.on_rx(rc_body(mabur::rc::pack_telem(t), 1'000'000));
+  g.tick(1'000'000);
+  CHECK(!g.stats().drone_armed.has_value());
+  CHECK(stats_json(g.stats()).find("\"drone_armed\":null") != std::string::npos);
+
+  t.tlm_seq = 2;
+  t.flags = mabur::rc::kTelemArmed;  // armed bit without known bit -> unknown
+  g.on_rx(rc_body(mabur::rc::pack_telem(t), 1'500'000));
+  g.tick(1'500'000);
+  CHECK(!g.stats().drone_armed.has_value());
+  CHECK(stats_json(g.stats()).find("\"drone_armed\":null") != std::string::npos);
+
+  t.tlm_seq = 3;
+  t.flags = mabur::rc::kTelemArmKnown;  // arm_known, disarmed
+  g.on_rx(rc_body(mabur::rc::pack_telem(t), 2'000'000));
+  g.tick(2'000'000);
+  REQUIRE(g.stats().drone_armed.has_value());
+  CHECK(!*g.stats().drone_armed);
+  CHECK(stats_json(g.stats()).find("\"drone_armed\":false") != std::string::npos);
+
+  t.tlm_seq = 4;
+  t.flags = mabur::rc::kTelemArmKnown | mabur::rc::kTelemArmed;  // arm_known + armed
+  g.on_rx(rc_body(mabur::rc::pack_telem(t), 2'500'000));
+  g.tick(2'500'000);
+  REQUIRE(g.stats().drone_armed.has_value());
+  CHECK(*g.stats().drone_armed);
+  CHECK(stats_json(g.stats()).find("\"drone_armed\":true") != std::string::npos);
+
+  g.tick(2'500'000 + 3'500'000);  // 3.5 s past the last Telem: stale
+  CHECK(!g.stats().drone_armed.has_value());
+  CHECK(stats_json(g.stats()).find("\"drone_armed\":null") != std::string::npos);
+
+  WebGs sp(cfg(), Mode::Spotter, 136, 40, {}, 0, io);
+  t.tlm_seq = 1;
+  t.flags = mabur::rc::kTelemArmKnown | mabur::rc::kTelemArmed;
+  sp.on_rx(rc_body(mabur::rc::pack_telem(t), 1'000'000));
+  sp.tick(1'000'000);
+  const auto sp_st = sp.stats();
+  REQUIRE(sp_st.drone_armed.has_value());
+  CHECK(*sp_st.drone_armed);
+  CHECK(!sp_st.drone_lp.has_value());
+  const std::string sp_json = stats_json(sp_st);
+  CHECK(sp_json.find("\"drone_armed\":true") != std::string::npos);
+  CHECK(sp_json.find("\"drone_lp\":null") != std::string::npos);
+}
+
 TEST(spotter_drone_restart_resets_and_flows) {
   int n = 0;
   Io io;

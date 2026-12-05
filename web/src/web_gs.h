@@ -143,6 +143,11 @@ struct Stats {
   // Telem flags bit7 (low_power), while that Telem is <= 3 s old on WebGs's
   // own clock; null once stale. Always null in Spotter (no RCF to steer).
   std::optional<bool> drone_lp;
+  // mabur::rc::kTelemArmKnown (bit 2) + mabur::rc::kTelemArmed (bit 5) from
+  // gilankpam/mabur#151 while that Telem is <= 3 s old on WebGs's own clock;
+  // null when kTelemArmKnown is clear (pre-#151 drone or silent FC) or once
+  // stale. Populated in both Gs and Spotter modes (Spotter also parses T_TELEM).
+  std::optional<bool> drone_armed;
   uint32_t idr_req = 0;                   // page IDR requests so far (set_idr_requests)
   std::optional<int> drone_temp_c;        // Telem.soc_temp_c; unset when -128 (unavailable)
   uint64_t osd_snaps = 0;     // MSP snapshots out of the FEC sink
@@ -218,6 +223,11 @@ struct Io {
   // Gs with a roster: the remembered channel changed (ChannelCore's store);
   // the glue prints `CHANNEL <n>`, the page stores it and passes it back as --ch.
   std::function<void(uint8_t ch)> on_channel_store;
+  // Optional raw-RX pre-filter (called before Aggregator/ChannelCore/SpotterFollow);
+  // returning true consumes the frame so normal video/RC paths skip it.
+  std::function<bool(const mabur::node::RxBody&)> on_raw_rx;
+  // Optional hook for inbound MAVLink packets delivered by MavTunnel.
+  std::function<void(const uint8_t* bytes, size_t n, uint64_t rx_ms)> on_mav_inbound;
 };
 
 struct Opts {
@@ -267,6 +277,7 @@ class WebGs {
   // (forwarded to the tunnel's parser; unlinked outbound is dropped and
   // counted, never queued forever).
   void mav_push_outbound(const uint8_t* p, size_t n);
+  void mav_flush() { if (mav_) mav_->flush(); }
   // Inbound: pops one whole packet (drone -> local peer) into `out` if it
   // fits in `cap` bytes -- never a split one, and never more than one per
   // call (loop until this returns 0 to drain everything queued). A packet
@@ -283,12 +294,22 @@ class WebGs {
   // Starts a new list round without clearing rows already held. No-op in
   // Spotter, or while unlinked.
   void param_refresh();
+  // Calibration control hooks (used by native Quest runner without pulling
+  // cal_session into WASM builds).
+  void set_cal_state(bool running, bool radio_silent) {
+    cal_running_ = running;
+    cal_radio_silent_ = radio_silent;
+  }
+  void mav_push_cal(const std::vector<uint8_t>& packet, const mabur::rc::TagCtx& run_ctx) {
+    if (mav_) mav_->push_cal(packet, run_ctx);
+  }
   Mode mode() const { return mode_; }
   // Test seams.
   const maburgs::VrxController* vrx() const { return vrx_.get(); }  // nullptr in Spotter
   maburgs::VrxController* vrx() { return vrx_.get(); }              // tests: on_video / test_set_move_edge
   const maburgs::MavTunnel* mav() const { return mav_.get(); }      // nullptr in Spotter
   const maburgs::ChannelCore* channel_core() const { return chan_.get(); }   // nullptr without a core
+  maburgs::ChannelCore* channel_core() { return chan_.get(); }
   const maburgs::LinkHealthAssembler& health() const { return lha_; }
   uint64_t sends() const { return sends_; }
   // Video-tail resets so far (session edges in Gs, drone restarts in Spotter).
@@ -320,6 +341,9 @@ class WebGs {
   // to drain one at a time via mav_take_inbound.
   std::unique_ptr<maburgs::MavTunnel> mav_;
   MavRing mav_in_;
+  uint64_t mav_rx_ms_ = 0;
+  bool cal_running_ = false;
+  bool cal_radio_silent_ = false;
   // ParamClient (gs/src/param_client.h): Gs only, listing the drone's
   // config rows over the same tunnel's outbound queue. Re-listed whenever
   // the session links up, drops, or its vtx_nonce changes while still
@@ -360,7 +384,7 @@ class WebGs {
   maburgs::OpPoint spotter_op_;                   // fixed: configured width only
   int air_mcs_ = -1;                              // last base-stream RX mcs (Spotter readout)
   std::optional<mabur::rc::Telem> telem_;
-  uint64_t telem_rx_us_ = 0;   // core clock when telem_ was set; drives drone_lp staleness
+  uint64_t telem_rx_us_ = 0;   // core clock when telem_ was set; drives drone_lp and drone_armed staleness
   Au cur_;
   uint64_t bodies_ = 0, aus_complete_ = 0, aus_truncated_ = 0, sends_ = 0, rcf_sent_ = 0;
   uint64_t aus_truncated_base_ = 0;

@@ -160,11 +160,17 @@ WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
         cfg.link.key,
         [this](std::vector<uint8_t> frame) {
           maburgs::SlotFrame sf{std::move(frame), 0, 0, false};
-          if (!slot_->offer(sf, now_us_ / 1000, false)) send_(sf);
+          if (!slot_->offer(sf, now_us_ / 1000, false) && !cal_radio_silent_) send_(sf);
         },
         [this](const uint8_t* b, size_t n) {
           mav_in_.push(b, n);
+          if (io_.on_mav_inbound) io_.on_mav_inbound(b, n, mav_rx_ms_);
           params_->on_packet(b, n, now_us_ / 1000);
+        },
+        [this](std::vector<uint8_t> frame) {
+          maburgs::SlotFrame sf{std::move(frame), 0, 0, false};
+          sf.offered_ms = now_us_ / 1000;
+          send_(sf);
         });
     // ParamClient (gs/src/param_client.h): sends by pushing onto the same
     // tunnel's outbound queue, so its PARAM_EXT_* traffic is tagged and
@@ -212,7 +218,8 @@ WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
                       {f.body_mono_us, f.q_ms, f.enc_us, f.air_ms, f.sw_seq, true, f.retx});
   });
   agg_.set_rc_sink([this](uint8_t, const std::vector<uint8_t>& f, uint64_t us) {
-    if (mav_ && maburgs::is_mav_frame(mabur::rc::frame_type(f.data(), f.size()))) {
+    if (mav_ && maburgs::is_mav_frame(mabur::rc::frozen_type(f.data(), f.size()))) {
+      mav_rx_ms_ = us / 1000;
       mav_->on_rc_frame(f.data(), f.size());
       return;
     }
@@ -321,6 +328,7 @@ void WebGs::step_follow_(double now_ms) {
 void WebGs::on_rx(const mabur::node::RxBody& m) {
   if (m.mono_us > now_us_) now_us_ = m.mono_us;
   ++bodies_;
+  if (io_.on_raw_rx && io_.on_raw_rx(m)) return;
   rx_ch_cur_ = m.rx_channel;
   // Before the aggregator routes it (the rc sink runs inside on_rx_body):
   // a sweep hearing the GS on the member locks before the RCF is read.
@@ -384,7 +392,7 @@ void WebGs::poll_nack_(uint64_t now_ms) {
     ctx.seq32 = n->counter;
     maburgs::SlotFrame sf{mabur::rc::pack_nack(*n, key_, ctx), 0, 0, false};
     sf.offered_ms = now_ms;
-    if (send_(sf)) ++nack_sent_;
+    if (!cal_radio_silent_ && send_(sf)) ++nack_sent_;
   }
 }
 
@@ -454,7 +462,7 @@ void WebGs::tick(uint64_t now_us) {
     cin.now_ms = now_ms;
     cin.in_session = vrx_->link_state() == maburgs::VrxState::SESSION;
     cin.version_mismatch = vrx_->version_mismatch();   // found: the search stops
-    cin.cal_running = false;
+    cin.cal_running = cal_running_;
     cin.tx_card = 0;
     cin.agg = &agg_;
     chan_->tick(cin);
@@ -476,11 +484,13 @@ void WebGs::tick(uint64_t now_us) {
     drain_nack_window_(now_ms_u);
   }
   if (mav_) {
-    // Tag outbound frames under the live session only: session_ctx() keeps
-    // reporting the held nonce while BEACONING, so an unlinked tick tags
-    // nothing and the tunnel drops (and counts) whatever is queued.
+    // Linked: the live session. Version mismatch: the update pair, update
+    // lane only. Otherwise none.
     const bool mav_linked = vrx_->link_state() == maburgs::VrxState::SESSION;
-    mav_->set_session(mav_linked ? vrx_->session_ctx() : mabur::rc::TagCtx{});
+    const bool update_only = vrx_->version_mismatch();
+    const mabur::rc::TagCtx mav_ctx =
+        mav_linked ? vrx_->session_ctx() : update_only ? vrx_->update_ctx() : mabur::rc::TagCtx{};
+    mav_->set_session(mav_ctx, update_only);
     // ParamClient re-lists on every session edge, and on a vtx_nonce
     // change while still linked (a re-rendezvous that never drops through
     // BEACONING) -- its held rows would otherwise go on describing a
@@ -552,14 +562,14 @@ void WebGs::tick(uint64_t now_us) {
       for (size_t k = 0; k < targets.size(); ++k) {
         maburgs::SlotFrame sf{k + 1 == targets.size() ? std::move(out->frame) : out->frame,
                               vrx_->rcf_seq(), targets[k], !out->is_disc};
-        if (!slot_->offer(sf, now_ms_u, false) && send_(sf)) {
+        if (!slot_->offer(sf, now_ms_u, false) && !cal_radio_silent_ && send_(sf)) {
           sent_copy = sf.frame;
           sent = &sent_copy;
         }
       }
     }
     for (const auto& f : slot_->take_due(now_ms_u)) {
-      if (!send_(f)) continue;
+      if (cal_radio_silent_ || !send_(f)) continue;
       sent_copy = f.frame;
       sent = &sent_copy;
     }
@@ -669,10 +679,14 @@ Stats WebGs::stats() const {
     s.drone_state = telem_->state;
     s.rec_status = telem_->rec_status;
     if (telem_->soc_temp_c != -128) s.drone_temp_c = telem_->soc_temp_c;
+    constexpr uint64_t kDroneTelemStaleUs = 3'000'000;
+    const bool telem_fresh =
+        now_us_ >= telem_rx_us_ && (now_us_ - telem_rx_us_ <= kDroneTelemStaleUs);
+    if (telem_fresh && (telem_->flags & mabur::rc::kTelemArmKnown) != 0)
+      s.drone_armed = (telem_->flags & mabur::rc::kTelemArmed) != 0;
     // Gs only: a Spotter has no RCF to steer, so its low_power readout would
     // have nothing to drive -- null regardless of how fresh the Telem is.
-    constexpr uint64_t kDroneLpStaleUs = 3'000'000;
-    if (vrx_ && now_us_ - telem_rx_us_ <= kDroneLpStaleUs)
+    if (vrx_ && telem_fresh)
       s.drone_lp = (telem_->flags & 0x80) != 0;
   }
   s.osd_snaps = msp_ ? msp_->snapshots_out() : 0;
@@ -752,6 +766,7 @@ std::string stats_json(const Stats& s) {
   opt("drone_state", s.drone_state);
   opt("drone_temp_c", s.drone_temp_c);
   opt("drone_lp", s.drone_lp);
+  opt("drone_armed", s.drone_armed);
   if (s.rec_status) {
     j["rec_state"] = *s.rec_status & 0x03;
     j["rec_err"] = *s.rec_status >> 2;

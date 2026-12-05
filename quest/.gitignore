@@ -1,0 +1,12 @@
+.gradle/
+.idea/
+local.properties
+build/
+app/build/
+app/.cxx/
+*.iml
+*.apk
+*.aab
+app/src/main/assets/ui/
+app/src/main/assets/maburgs.default.toml
+app/src/main/assets/gs_osd.gfont

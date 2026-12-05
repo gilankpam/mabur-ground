@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Realtek RTL8812EU / 8812AU / 8812CU (0x0bda = 3034) -->
+    <usb-device vendor-id="3034" product-id="43034" />
+    <usb-device vendor-id="3034" product-id="34842" />
+    <usb-device vendor-id="3034" product-id="34834" />
+    <usb-device vendor-id="3034" product-id="51218" />
+    <usb-device vendor-id="3034" />
+    <!-- TP-Link RTL8821AU / RTL8812AU (0x2357 = 9047) -->
+    <usb-device vendor-id="9047" product-id="286" />
+    <usb-device vendor-id="9047" product-id="288" />
+    <usb-device vendor-id="9047" product-id="290" />
+    <usb-device vendor-id="9047" />
+</resources>
