@@ -43,10 +43,12 @@ TEST(settled_drone_forgets_sent) {
 TEST(failed_target_is_held_until_new_session_or_target) {
   WidthReconciler r;
   auto in = base();
+  in.now_ms = 1000;
   CHECK(r.tick(in).has_value());
   in.row_st = ParamRowState::Sending;
   CHECK(!r.tick(in));
   in.row_st = ParamRowState::Failed;
+  in.row_result_ms = 1500;
   CHECK(!r.tick(in));
   auto h = r.take_newly_held();
   REQUIRE(h.has_value());
@@ -83,6 +85,8 @@ TEST(stale_failed_row_does_not_hold_a_fresh_target) {
   WidthReconciler r;
   auto in = base();
   in.row_st = ParamRowState::Failed;  // left over from an earlier set
+  in.row_result_ms = 500;
+  in.now_ms = 1000;
   CHECK(r.tick(in).has_value());
   CHECK(!r.tick(in));
   CHECK(!r.take_newly_held());
@@ -90,6 +94,7 @@ TEST(stale_failed_row_does_not_hold_a_fresh_target) {
   in.row_st = ParamRowState::Sending;
   CHECK(!r.tick(in));
   in.row_st = ParamRowState::Failed;
+  in.row_result_ms = 1600;
   CHECK(!r.tick(in));
   CHECK(r.take_newly_held() == 20);
 }
@@ -97,18 +102,30 @@ TEST(stale_failed_row_does_not_hold_a_fresh_target) {
 TEST(stale_failed_row_after_new_session_does_not_hold) {
   WidthReconciler r;
   auto in = base();
+  in.now_ms = 1000;
   CHECK(r.tick(in).has_value());
-  in.row_st = ParamRowState::Sending;
-  r.tick(in);
   in.row_st = ParamRowState::Failed;
+  in.row_result_ms = 1100;
   r.tick(in);
   CHECK(r.take_newly_held() == 20);
-  in.vtx_nonce = 8;  // row still Failed
+  in.vtx_nonce = 8;  // row still Failed, stamped before the new send
+  in.now_ms = 5000;
   auto s = r.tick(in);
   REQUIRE(s.has_value());
   CHECK(*s == "20");
   CHECK(!r.tick(in));
   CHECK(!r.take_newly_held());
+}
+
+TEST(immediate_failure_before_next_tick_is_held) {
+  WidthReconciler r;
+  auto in = base();
+  in.now_ms = 1000;
+  CHECK(r.tick(in).has_value());
+  in.row_st = ParamRowState::Failed;  // never observed Sending
+  in.row_result_ms = 1003;
+  CHECK(!r.tick(in));
+  CHECK(r.take_newly_held() == 20);
 }
 
 TEST(refused_send_is_retried) {

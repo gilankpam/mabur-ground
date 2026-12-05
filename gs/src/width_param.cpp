@@ -8,7 +8,6 @@ std::optional<std::string> WidthReconciler::tick(const WidthReconcileIn& in) {
     sent_.reset();
     held_.reset();
     newly_held_.reset();
-    seen_in_flight_ = false;
   }
   if (in.drone_width == in.want) {
     sent_.reset();
@@ -16,13 +15,11 @@ std::optional<std::string> WidthReconciler::tick(const WidthReconcileIn& in) {
   }
   if (held_ == in.want) return std::nullopt;
   if (sent_ == in.want) {
-    // A terminal row state counts as this send's failure only once the row
-    // was seen in flight; otherwise it is left over from an earlier set.
-    if (in.row_st == ParamRowState::Sending || in.row_st == ParamRowState::InProgress)
-      seen_in_flight_ = true;
-    if (seen_in_flight_ && (in.row_st == ParamRowState::Failed ||
-                            in.row_st == ParamRowState::Unsupported ||
-                            in.row_st == ParamRowState::Timeout)) {
+    // A terminal row state is this send's failure only when it was stamped
+    // at or after the send; an older one is left over from an earlier set.
+    if (in.row_result_ms >= sent_ms_ && (in.row_st == ParamRowState::Failed ||
+                                         in.row_st == ParamRowState::Unsupported ||
+                                         in.row_st == ParamRowState::Timeout)) {
       held_ = in.want;
       newly_held_ = in.want;
       sent_.reset();
@@ -33,13 +30,12 @@ std::optional<std::string> WidthReconciler::tick(const WidthReconcileIn& in) {
       in.drone_width == 0 || in.pending_row >= 0 || in.cal_running)
     return std::nullopt;
   sent_ = in.want;
-  seen_in_flight_ = false;
+  sent_ms_ = in.now_ms;
   return std::to_string(in.want);
 }
 
 void WidthReconciler::note_send_refused() {
   sent_.reset();
-  seen_in_flight_ = false;
 }
 
 bool WidthReconciler::settled(const WidthReconcileIn& in) const {

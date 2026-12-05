@@ -20,6 +20,8 @@ struct WidthReconcileIn {
   int pending_row = -1;         // a param set/read already in flight
   ParamRowState row_st = ParamRowState::Idle;  // state of the RADIO_WIDTH row
   bool cal_running = false;
+  uint64_t now_ms = 0;
+  uint64_t row_result_ms = 0;   // the row's result_ms: stamped on every terminal outcome
 };
 
 class WidthReconciler {
@@ -38,7 +40,7 @@ class WidthReconciler {
  private:
   uint32_t nonce_ = 0;
   std::optional<uint8_t> sent_, held_, newly_held_;
-  bool seen_in_flight_ = false;  // the row left Idle since sent_ was set
+  uint64_t sent_ms_ = 0;
 };
 
 }  // namespace maburgs
