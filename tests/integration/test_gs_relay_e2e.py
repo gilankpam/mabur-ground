@@ -33,7 +33,7 @@ def free_udp_port():
     return p
 
 
-def write_cfg(tmp, name, relays, stats_ports=None, cards=False):
+def write_cfg(tmp, name, relays, stats_ports=None, cards=False, mav_port=None):
     with open(os.path.join(ROOT, 'gs', 'bundle', 'maburgs.default.toml')) as f:
         t = f.read()
     t = sub1(t, r'^channels\s*=.*$', 'channels = [136]')
@@ -45,7 +45,7 @@ def write_cfg(tmp, name, relays, stats_ports=None, cards=False):
     t = sub1(t, r'^port = 8302\b.*$', f'port = {stats_ports[1]}')
     t = sub1(t, r'^path\s*=\s*"/dev/shm/mabur-au".*$', f'path = "{tmp}/au"')
     t = sub1(t, r'^socket\s*=\s*"/run/mabur-au.sock".*$', f'socket = "{tmp}/au.sock"')
-    t = sub1(t, r'^port\s*=\s*14550\b.*$', f'port = {free_udp_port()}')
+    t = sub1(t, r'^port\s*=\s*14550\b.*$', f'port = {mav_port or free_udp_port()}')
     t = sub1(t, r'^dir\s*=\s*"/media/dvr/log".*$', f'dir = "{tmp}"')
     if cards:
         for k in (r'\[\[radio\.cards\]\]', 'usb_vid', 'usb_pid', 'index'):
@@ -82,8 +82,9 @@ class RelayOnlyDaemon(unittest.TestCase):
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.bind(('127.0.0.1', 0)); s.setblocking(False)
             cls.stats_socks.append(s); cls.addClassCleanup(s.close)
+        cls.mav_port = free_udp_port()
         cfg = write_cfg(cls.tmp, 'gs.toml', [f'127.0.0.1:{cls.relay.port}'],
-                        [s.getsockname()[1] for s in cls.stats_socks])
+                        [s.getsockname()[1] for s in cls.stats_socks], mav_port=cls.mav_port)
         with open(cfg) as f: cls.cfg_text = f.read()
         cls.err_path = os.path.join(cls.tmp, 'stderr')
         with open(cls.err_path, 'w') as ef:
@@ -221,6 +222,52 @@ class RelayOnlyDaemon(unittest.TestCase):
         self.assertTrue(self.udp(8400, 'status').startswith('ok '))
         self.assertTrue(self.udp(8400, 'start').startswith('err '))
         self.assertEqual(self.udp(8400, 'abort'), 'ok nothing running')
+
+
+    def send(self, port, msg):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.sendto(msg if isinstance(msg, bytes) else msg.encode(), ('127.0.0.1', port)); s.close()
+
+    def test_rec_port(self):
+        self.send(8401, 'vtx_rec on')
+        self.wait_for(lambda: 'maburgs: VTX record wish -> on' in self.err(), 2)
+        self.send(8401, 'refresh no-such-reason')
+        self.wait_for(lambda: 'maburgs: unknown refresh reason from the player: no-such-reason'
+                      in self.err(), 2)
+
+    def test_mavlink_endpoint_learns_its_peer(self):
+        self.assertFalse(self.last_stats()['link']['mav']['peer'])
+        self.send(self.mav_port, b'\xfd' + b'\x00' * 11)
+        self.wait_for(lambda: self.last_stats()['link']['mav']['peer'], 3)
+
+    def test_msp_live_toggle(self):
+        was = self.udp(8402, 'get msp.enable')
+        self.assertIn(was, ('ok true', 'ok false'))
+        on_line, off_line = 'maburgs: MSP OSD -> udp', 'maburgs: MSP OSD off'
+        flip = 'false' if was == 'ok true' else 'true'
+        n_on, n_off = self.err().count(on_line), self.err().count(off_line)
+        self.assertEqual(self.udp(8402, f'set msp.enable = {flip}'), 'ok')
+        self.assertEqual(self.udp(8402, f'set msp.enable = {was[3:]}'), 'ok')
+        self.wait_for(lambda: self.err().count(on_line) == n_on + 1
+                      and self.err().count(off_line) == n_off + 1, 2)
+        self.assertIsNone(self.proc.poll())
+
+    def test_sigusr1_dumps_a_stats_line(self):
+        n = self.err().count('stats: state=')
+        for _ in range(3):
+            self.proc.send_signal(signal.SIGUSR1); time.sleep(0.1)
+        # The 1 Hz cadence alone gives at most one line in this window.
+        self.wait_for(lambda: self.err().count('stats: state=') >= n + 3, 0.6)
+
+    def test_ports_in_one_burst(self):
+        socks = []
+        for port, msg in ((8400, 'status'), (8402, 'get link.nack.enable')):
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(2)
+            s.sendto(msg.encode(), ('127.0.0.1', port)); socks.append(s)
+        self.send(8401, 'vtx_rec off')
+        for s in socks:
+            self.assertTrue(s.recv(4096).decode().startswith('ok')); s.close()
+        self.wait_for(lambda: 'maburgs: VTX record wish -> off' in self.err(), 2)
 
 
 class NoUsbStartup(unittest.TestCase):
