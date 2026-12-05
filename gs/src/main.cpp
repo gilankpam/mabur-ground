@@ -26,9 +26,11 @@
 #include "au_doorbell.h"
 #include "au_log.h"
 #include "au_ring.h"
+#include "au_ring_sink.h"
 #include "body_queue.h"
 #include "cal_control.h"
 #include "rec_control.h"
+#include "rx_path.h"
 #include "cal_log.h"
 #include "cal_picker.h"
 #include "cal_session.h"
@@ -2261,36 +2263,19 @@ int main(int argc, char** argv) {
   }
 
   const int n_cards = src_opt.cards;
-  maburgs::Aggregator agg(cfg.uep_layers(),
-                          static_cast<uint32_t>(cfg.fec.seq_horizon), n_cards,
-                          static_cast<uint32_t>(cfg.link.arrival_guard_syms));
   AuFileOut file_out;
   if (!out_aus_path.empty() && !file_out.open(out_aus_path.c_str())) {
     std::fprintf(stderr, "error: cannot write %s\n", out_aus_path.c_str());
     return 2;
   }
-  maburgs::AuRingWriter au_ring;
-  maburgs::AuDoorbell au_bell;
-  bool au_on = false;
-  if (cfg.au_ring.enable) {
-    const maburgs::AuRingGeom geom{
-        static_cast<uint32_t>(cfg.au_ring.slot_kb) * 1024u,
-        static_cast<uint32_t>(cfg.au_ring.slot_count)};
-    au_on = au_ring.open(cfg.au_ring.path, geom);
-    if (au_on && !au_bell.open(cfg.au_ring.socket, au_ring.geom()))
-      std::fprintf(stderr, "warning: au_ring doorbell %s unusable\n",
-                   cfg.au_ring.socket.c_str());
-    if (!au_on)
-      std::fprintf(stderr, "warning: au_ring %s unusable; disabled\n",
-                   cfg.au_ring.path.c_str());
-  }
+  maburgs::AuRingSink ring;
+  ring.open(cfg.au_ring);
 
   // Same video tail as run_radio (fragments -> FrameStream -> AU records),
   // so a replay exercises the real assembly rather than a dry-run-only
   // shortcut. --out-aus captures each reassembled AU as an LP record for
   // the e2e's NAL-exact comparison (tests/integration/verify_aus.py). No
   // session negotiation here: the input file IS the drone's own output.
-  uint8_t dry_nslices = 1;  // ring v4, as run_radio's cur_au_nslices
   uint8_t dry_sid = 0;      // as run_radio's cur_au_sid
   // Clock of the body being fed: FrameStream's gap timeouts and the
   // requester's stamps.
@@ -2299,47 +2284,37 @@ int main(int argc, char** argv) {
   // replay clock, so the summary says whether this replay would have asked
   // the drone for an IDR.
   maburgs::RefreshRequester dry_refresh;
-  maburgs::FrameStream fstream(
-      {static_cast<uint64_t>(cfg.video.frame_gap_timeout_ms),
-       cfg.video.frame_lookahead},
+  maburgs::RxPath rx(
+      cfg, n_cards, {.session_gate = false, .adaptive_gap = false, .arrival_meta = false},
       {[&](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t nslices) {
-         dry_nslices = nslices;
          dry_sid = sid;
-         if (au_on) au_ring.begin(h, sid, nslices);
+         ring.begin(h, sid, nslices);
          file_out.begin(h, sid);
        },
        [&](const uint8_t* d, size_t n) {
-         if (au_on) {
-           au_ring.append(d, n);
-           if (dry_nslices >= 2) au_bell.notify(au_ring.published());  // as run_radio
-         }
+         ring.data(d, n);
          file_out.append(d, n);
        },
        [&](bool c, const maburgs::AuLatMeta& lat) {
          dry_refresh.note_au(dry_sid, c, lat.slice.salvaged, lat.vcl_nal, lat.skipped_before, replay_ms);
-         if (au_on) {
-           const uint64_t rec = au_ring.finish(c, lat);
-           if (rec != UINT64_MAX) au_bell.notify(rec);
-         }
+         ring.end(c, lat);
          file_out.finish(c);
        },
        [&](const uint8_t* d, size_t n) {  // frame_tail, as run_radio
-         if (au_on) au_ring.append_unaligned(d, n);
+         ring.tail(d, n);
          file_out.append(d, n);
-       }});
-  agg.set_frag_sink([&](const mabur::DecodedFrag& f) {
-    fstream.push_fragment(f.stream_id, f.frag.data(), f.frag.size(), replay_ms);
-  });
+       }},
+      {[&] { return replay_ms; }, [&] { return replay_ms * 1000; }});
   uint64_t rc_frames = 0;
-  agg.set_rc_sink([&](uint8_t, const std::vector<uint8_t>&, uint64_t) { ++rc_frames; });
+  rx.agg().set_rc_sink([&](uint8_t, const std::vector<uint8_t>&, uint64_t) { ++rc_frames; });
 
   uint64_t last_ms = 0;
   while (auto m = src.next()) {
     replay_ms = m->mono_us / 1000;
-    agg.on_rx_body(*m);
+    rx.on_rx_body(*m);
     const uint64_t now_ms = m->mono_us / 1000;
-    fstream.poll(now_ms);
-    if (au_on) au_bell.poll();
+    rx.poll(now_ms);
+    ring.poll();
     last_ms = now_ms;
   }
   // Let FrameStream time out whatever is still half-assembled (its gap timeout
@@ -2347,21 +2322,21 @@ int main(int argc, char** argv) {
   // follows, so an AU ended by this flush reaches the requester on the
   // flush's clock.
   replay_ms = last_ms + static_cast<uint64_t>(cfg.video.frame_gap_timeout_ms) + 1;
-  fstream.poll(replay_ms);
+  rx.poll(replay_ms);
 
-  if (au_on)
+  if (ring.on())
     std::fprintf(stderr, "au_ring: published=%llu dropped_oversize=%llu\n",
-                 static_cast<unsigned long long>(au_ring.published()),
-                 static_cast<unsigned long long>(au_ring.dropped_oversize()));
+                 static_cast<unsigned long long>(ring.ring().published()),
+                 static_cast<unsigned long long>(ring.ring().dropped_oversize()));
 
   std::fprintf(stderr, "frames=%llu dropped=%llu malformed=%llu rc=%llu bad_card=%llu\n",
                static_cast<unsigned long long>(src.frames_read()),
                static_cast<unsigned long long>(src.dropped()),
                static_cast<unsigned long long>(src.malformed()),
                static_cast<unsigned long long>(rc_frames),
-               static_cast<unsigned long long>(agg.bad_card_msgs()));
+               static_cast<unsigned long long>(rx.agg().bad_card_msgs()));
   for (int c = 0; c < n_cards; ++c) {
-    const auto& t = agg.card(c);
+    const auto& t = rx.agg().card(c);
     std::fprintf(stderr,
                  "card %d: frames=%llu crc_fail=%llu video=%llu seq %llu/%llu "
                  "rssiA=%.1f rssiB=%.1f snr=%.1f\n",
@@ -2373,7 +2348,7 @@ int main(int argc, char** argv) {
                  t.rssi_b_ema, t.snr_ema);
   }
   for (int s = 0; s < 2; ++s) {
-    const auto st = agg.decoder().stats(s);
+    const auto st = rx.agg().decoder().stats(s);
     std::fprintf(stderr,
                  "stream %d: bodies=%llu corrupt=%llu sub_fail=%llu "
                  "salvaged=%llu salvage_only=%llu rec=%llu abn=%llu pkts=%llu "
@@ -2387,15 +2362,15 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(st.syms_abandoned),
                  static_cast<unsigned long long>(st.packets_out),
                  maburgs::delivery_pct(
-                     maburgs::residual_counts(agg.decoder(), s, false)));
+                     maburgs::residual_counts(rx.agg().decoder(), s, false)));
   }
   std::fprintf(stderr,
                "frames_out: clean=%llu truncated=%llu dropped=%llu bad_frag=%llu "
                "refresh_requests=%llu\n",
-               static_cast<unsigned long long>(fstream.frames_clean()),
-               static_cast<unsigned long long>(fstream.frames_truncated()),
-               static_cast<unsigned long long>(fstream.frames_dropped()),
-               static_cast<unsigned long long>(fstream.bad_fragments()),
+               static_cast<unsigned long long>(rx.frames().frames_clean()),
+               static_cast<unsigned long long>(rx.frames().frames_truncated()),
+               static_cast<unsigned long long>(rx.frames().frames_dropped()),
+               static_cast<unsigned long long>(rx.frames().bad_fragments()),
                static_cast<unsigned long long>(dry_refresh.counters().requests));
   if (!out_aus_path.empty())
     std::fprintf(stderr, "aus_out=%llu (file)\n",
