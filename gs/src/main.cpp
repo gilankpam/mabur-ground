@@ -87,6 +87,7 @@
 #include "stats_sink.h"
 #include "transition_edge.h"
 #include "tx_selector.h"
+#include "gs_host.h"
 #include "udp_sink.h"
 #include "vrx_cfg.h"
 #include "vrx_controller.h"
@@ -217,6 +218,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
 static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
                      bool no_usb) {
 #endif
+  maburgs::GsHost host;
   // Computed once: cfg.link.key never changes over the life of this
   // process, and the sideport exports it every tick (sin.key_fp below).
   const std::string key_fp = mabur::key_fingerprint(cfg.link.key);
@@ -755,13 +757,33 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // fragments the decoder emits; whole access units leave maburgs through
   // the shm AU ring (PR C: the RTP packetizer/UDP path is gone — maburplay
   // is the consumer, ausniff the external gate).
+  host.video.begin_frame = [&](const mabur::framewire::FrameHdr& h, uint8_t sid,
+                               uint8_t nslices) {
+    ring.begin(h, sid, nslices);
+    if (au_log) au_log->begin();
+  };
+  host.video.frame_data = [&](const uint8_t* d, size_t n) {
+    ring.data(d, n);
+    if (au_log) au_log->payload(d, n);
+  };
+  host.video.end_frame = [&](bool c, const maburgs::AuLatMeta& lat) {
+    const uint64_t rec = ring.end(c, lat);
+    if (rec != UINT64_MAX && au_log)
+      au_log->row(mono_us(), ring.ring().last_record());
+  };
+  host.video.frame_tail = [&](const uint8_t* d, size_t n) {
+    // frame_tail: a passthrough remainder that may end mid-NAL. In the
+    // record (len), never published as valid_len, no doorbell: the
+    // player must never feed a partial NAL (ring v4 writer contract).
+    ring.tail(d, n);
+    if (au_log) au_log->payload(d, n);
+  };
   maburgs::RxPath rx(
       cfg, n_cards, {},
       {[&](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t nslices) {
          cur_au_pts = h.pts_us;
          cur_au_sid = sid;
-         ring.begin(h, sid, nslices);
-         if (au_log) au_log->begin();
+         host.video.begin_frame(h, sid, nslices);
          rcf_slot.on_au_first(mono_ms());
          // One probe expectation per video access unit, base and enh alike
          // (probe per AU): the probe body rides the AU's send
@@ -770,8 +792,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
          lha.on_au_begin(sid, h.frame_id, static_cast<double>(mono_ms()));
        },
        [&](const uint8_t* d, size_t n) {
-         ring.data(d, n);
-         if (au_log) au_log->payload(d, n);
+         host.video.frame_data(d, n);
        },
        [&](bool c, const maburgs::AuLatMeta& lat) {
          // In-flight scout thread's AU-boundary alignment wait: every AU
@@ -780,9 +801,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
          // its dwell on, not a specific outcome.
          chan.note_au_end();
          refresh.note_au(cur_au_sid, c, lat.slice.salvaged, lat.vcl_nal, lat.skipped_before, mono_ms());
-         const uint64_t rec = ring.end(c, lat);
-         if (rec != UINT64_MAX && au_log)
-           au_log->row(mono_us(), ring.ring().last_record());
+         host.video.end_frame(c, lat);
          // Every video AU is trailed by a probe while one is commanded
          // (probe per AU), so a base completion releases
          // nothing by itself either: the release is the probe's arrival,
@@ -837,11 +856,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
          }
        },
        [&](const uint8_t* d, size_t n) {
-         // frame_tail: a passthrough remainder that may end mid-NAL. In the
-         // record (len), never published as valid_len, no doorbell: the
-         // player must never feed a partial NAL (ring v4 writer contract).
-         ring.tail(d, n);
-         if (au_log) au_log->payload(d, n);
+         host.video.frame_tail(d, n);
        }},
       {[] { return mono_ms(); }, [] { return mono_us(); }});
   maburgs::Aggregator& agg = rx.agg();
@@ -972,6 +987,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
                  static_cast<unsigned>(from_seq), static_cast<unsigned>(to_seq),
                  old_dir.c_str(), debug.dir().c_str());
   };
+  host.drone_restarted = rotate_session;
   // MAVLink tunnel (mav_tunnel.h): always built, the rc sink feeds it the
   // drone's T_MAV_UP frames (and T_MAV heard back) whether or not the endpoint is open. Its live
   // frames leave like an RCF: offered to the slotter, never during a
@@ -1045,7 +1061,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       if (auto t = mabur::rc::parse_telem(f.data(), f.size())) {
         const uint16_t prev_seq = latest_telem.t ? latest_telem.t->tlm_seq : 0;
         if (drone_restart.on_telem(t->tlm_seq, static_cast<double>(us) / 1000.0))
-          rotate_session(prev_seq, t->tlm_seq);
+          host.drone_restarted(prev_seq, t->tlm_seq);
         latest_telem.t = t;
         latest_telem.rx_ms = us / 1000;
         // LINKED telem = our first RCF verified and the drone is moving:
