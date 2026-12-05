@@ -84,6 +84,8 @@ set_tests_properties(test_dvr_mux PROPERTIES
 
 add_mtest(test_gs_config test_gs_config.cpp LIBS mabur_gs_core)
 add_mtest(test_au_ring_sink test_au_ring_sink.cpp LIBS mabur_gs_core pthread)
+add_mtest(test_rx_path test_rx_path.cpp LIBS mabur_gs_core)
+target_compile_definitions(test_rx_path PRIVATE MABUR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_mtest(test_card_scan test_card_scan.cpp LIBS mabur_gs_core)
 add_mtest(test_gap_timeout_policy test_gap_timeout_policy.cpp LIBS mabur_gs_core)
 add_mtest(test_pts_anchor test_pts_anchor.cpp LIBS mabur_gs_core)
