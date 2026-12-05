@@ -19,12 +19,18 @@ def qos_frame(seq, dot_seq):
 def load_frames(path):
     # maburd --dry-run --out file: u32-LE length, then [radiotap | dot11 | body];
     # returns each record with the radiotap header (LE u16 length at offset 2) stripped.
-    out, b, i = [], open(path, 'rb').read(), 0
+    # Malformed records are skipped as gs/src/frame_file_source.cpp does; a
+    # zero length or a short read ends the file.
+    with open(path, 'rb') as f: b = f.read()
+    out, i = [], 0
     while i + 4 <= len(b):
         n = struct.unpack_from('<I', b, i)[0]; i += 4
         rec = b[i:i + n]; i += n
-        if n < 4 or len(rec) < n: break
-        out.append(rec[struct.unpack_from('<H', rec, 2)[0]:])
+        if n == 0 or len(rec) < n: break
+        if n < 4: continue
+        rl = struct.unpack_from('<H', rec, 2)[0]
+        if rl + 1 > n: continue
+        out.append(rec[rl:])
     return out
 
 class FakeRelay:

@@ -79,7 +79,11 @@ next to the USB cards: in the Aggregator, in the TX selector, a possible
 hop lead. **A relay-only GS (no USB card) is supported**: `main.cpp`'s
 "no supported radio found" exit only fires when the USB scan is empty
 **and** `radio.relays` is empty too — an `n_usb = 0` roster is valid
-(`cards: no USB radio; running relay-only (N relay)`). A relay-only roster's
+(`cards: no USB radio; running relay-only (N relay)`). `maburgs --no-usb`
+skips the USB scan altogether (no libusb call) and runs on `radio.relays`
+only; with an explicit `[[radio.cards]]` list it refuses to start
+(`error: --no-usb needs radio.cards empty`, exit 2). The host e2e
+`gs_relay_e2e` runs the real daemon this way against a fake relay. A relay-only roster's
 boot scan stays search-only (no energy reads to rank with); see
 "Interference + hop on a relay" below for what it gets instead.
 
