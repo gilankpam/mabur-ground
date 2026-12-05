@@ -151,6 +151,9 @@ class VrxController {
   // Last accepted ack's agreed_channel (0 before any accept). Set BEFORE
   // peer_caps_ so a caller reading both on one tick sees a consistent pair.
   uint8_t agreed_channel() const { return agreed_channel_; }
+  // A confirmed hop moved the drone: the DISC_ACK behind agreed_channel()
+  // predates it, and a move edge replayed after the hop must not read it.
+  void note_drone_channel(uint8_t ch) { agreed_channel_ = ch; }
   // Channel-move edge (link pairing): the drone
   // retunes only after our first RCF verifies, so the GS follows it to the
   // agreed channel when a Telem says LINKED (the drone emits one on the old
