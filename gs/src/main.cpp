@@ -44,6 +44,7 @@
 #include "frame_file_source.h"
 #include "frame_stream.h"
 #include "gs_config_apply.h"
+#include "gs_host.h"
 #include "gap_timeout_policy.h"
 #include "hop_burst_gate.h"   // cal_cmd_clear
 #include "mabur/cal_mav.h"
@@ -87,7 +88,6 @@
 #include "stats_sink.h"
 #include "transition_edge.h"
 #include "tx_selector.h"
-#include "gs_host.h"
 #include "udp_sink.h"
 #include "vrx_cfg.h"
 #include "vrx_controller.h"
@@ -219,6 +219,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
                      bool no_usb) {
 #endif
   maburgs::GsHost host;
+  maburgs::GsLogs logs;
   // Computed once: cfg.link.key never changes over the life of this
   // process, and the sideport exports it every tick (sin.key_fp below).
   const std::string key_fp = mabur::key_fingerprint(cfg.link.key);
@@ -623,20 +624,20 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // The channel/hop unit (gs/src/channel_core.h): everything that used to
   // be the "auto channel set, per tick" + in-flight hop blocks here.
   struct ScanLogSink final : maburgs::ChannelSink {
-    std::optional<maburgs::ScanLog>* sl;
-    explicit ScanLogSink(std::optional<maburgs::ScanLog>* l) : sl(l) {}
-    void dwell(double t, int card, const maburgs::ScoutDwell& d) override { if (*sl) (*sl)->dwell(t, card, d); }
+    const maburgs::GsLogs* logs;
+    explicit ScanLogSink(const maburgs::GsLogs* l) : logs(l) {}
+    void dwell(double t, int card, const maburgs::ScoutDwell& d) override { if (logs->scan) logs->scan->dwell(t, card, d); }
     void pick(double t, std::optional<uint8_t> p, uint64_t rounds, const std::vector<maburgs::RankEntry>& all, int mr) override {
-      if (*sl) (*sl)->pick(t, p, rounds, all, mr);
+      if (logs->scan) logs->scan->pick(t, p, rounds, all, mr);
     }
-    void move(const maburgs::MoveEvent& e) override { if (*sl) (*sl)->move(e); }
+    void move(const maburgs::MoveEvent& e) override { if (logs->scan) logs->scan->move(e); }
     void verdict(double t, const maburgs::VerdictOut& o, const std::vector<maburgs::VerdictCardIn>& c, const maburgs::VerdictLinkIn& l) override {
-      if (*sl) (*sl)->verdict(t, o, c, l);
+      if (logs->scan) logs->scan->verdict(t, o, c, l);
     }
-    void hop(const maburgs::HopEvent& e) override { if (*sl) (*sl)->hop(e); }
+    void hop(const maburgs::HopEvent& e) override { if (logs->scan) logs->scan->hop(e); }
     void log(const std::string& line) override { std::fprintf(stderr, "%s\n", line.c_str()); }
   };
-  ScanLogSink chan_sink(&scan_log);
+  ScanLogSink chan_sink(&logs);
   std::vector<maburgs::LinkCard*> card_ptrs;
   for (auto& fe : fronts) card_ptrs.push_back(fe.get());
   maburgs::ChannelCoreCfg ccfg;
@@ -911,10 +912,14 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
           " dwell_ms=" + std::to_string(scfg.dwell_ms) +
           " min_rounds=" + std::to_string(scfg.min_rounds) + " cards=" + std::to_string(n_cards);
       scan_log.emplace(*log_writer, debug.dir(), h);
+      logs.scan = &*scan_log;
     }
     ctl_log.emplace(*log_writer, debug.dir(), ctl_header(vrx.ladder()));
+    logs.ctl = &*ctl_log;
     probe_log.emplace(*log_writer, debug.dir(), probe_bpb);
+    logs.probe = &*probe_log;
     fec_log.emplace(*log_writer, debug.dir());
+    logs.fec = &*fec_log;
     // Gated on ring.on() too (not just debug.ok()): with au_ring.enable=false
     // there are never any rows to write, and an emplace here would leave
     // au.log containing only its "# aulog 5" header -- reads as "the
@@ -928,6 +933,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // stream slots from running out across toggles, and a re-enable opens a
   // new session directory, so the old writer's drain never meets the new.
   auto close_debug_logs = [&] {
+    logs = {};
     ctl_log.reset();
     probe_log.reset();
     fec_log.reset();
@@ -948,7 +954,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   double last_rung_log_ms = 0;
   // R-line snapshot of every rung with any data.
   auto emit_rung_lines = [&](double t_ms) {
-    if (!ctl_log) return;
+    if (!logs.ctl) return;
     const maburgs::RungStore& st = vrx.ctl().rungs();
     for (int i = 0; i < static_cast<int>(st.size()); ++i) {
       const maburgs::RungStat& rs = st.stat(i);
@@ -957,9 +963,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
           rs.last_sample_ms < 0 ? -1.0 : (t_ms - rs.last_sample_ms) / 1000.0;
       const double sd = rs.evm_n ? std::sqrt(rs.evm_var_db2)
                                  : std::numeric_limits<double>::quiet_NaN();
-      ctl_log->rung(t_ms, i, rs.u.v, rs.resid.v, rs.u3.v, rs.s3_resid.v,
-                     rs.evm_db, sd, rs.u.n, age_s, rs.probe_u.v,
-                     rs.probe_u.n);
+      logs.ctl->rung(t_ms, i, rs.u.v, rs.resid.v, rs.u3.v, rs.s3_resid.v,
+                      rs.evm_db, sd, rs.u.n, age_s, rs.probe_u.v,
+                      rs.probe_u.n);
     }
   };
   // Drone restart = new flight: rotate the debug-log session in place so
@@ -1156,7 +1162,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   };
   hooks.replace_ladder = [&](const maburgs::Config& c) {
     chan.replace_ladder(c.link.ladder_cfg, static_cast<double>(mono_ms()));
-    if (ctl_log) ctl_log->header(ctl_header(vrx.ladder()));
+    if (logs.ctl) logs.ctl->header(ctl_header(vrx.ladder()));
     // The new controller starts with no probe edge and no penalty: re-arm
     // their change-detect so the swap writes no phantom P/N line. Its rung
     // restore is a real event and is logged (after the new header).
@@ -1246,7 +1252,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       }
       if (fe.ready() && !caps_logged[static_cast<size_t>(i)]) {
         const maburgs::CardCaps c = fe.caps();
-        if (scan_log) scan_log->caps(now_ms, i, c);
+        if (logs.scan) logs.scan->caps(now_ms, i, c);
         caps_logged[static_cast<size_t>(i)] = true;
         std::fprintf(stderr,
                      "maburgs radio card %d: %s %s %dx%d fast_retune=%d "
@@ -1600,12 +1606,12 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     if (in_session) refresh.poll(drained_ms);
     vrx.set_idr_epoch(refresh.epoch());
     for (const auto& e : refresh.take_events()) {
-      if (!fec_log) continue;
+      if (!logs.fec) continue;
       if (e.kind == 'I')
-        fec_log->request(static_cast<double>(e.t_ms),
-                         maburgs::RefreshRequester::reason_name(e.reason), e.epoch);
+        logs.fec->request(static_cast<double>(e.t_ms),
+                          maburgs::RefreshRequester::reason_name(e.reason), e.epoch);
       else
-        fec_log->heal(static_cast<double>(e.t_ms), e.heal_ms, e.retries);
+        logs.fec->heal(static_cast<double>(e.t_ms), e.heal_ms, e.retries);
     }
 
     // Ladder input: every window + the LinkHealth build, gs/src/link_health.cpp.
@@ -1621,18 +1627,18 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       const auto& fop = vrx.cur_op();
       for (int sid = 0; sid < 2; ++sid)
         for (const auto& e : agg.decoder().take_episodes(sid))
-          if (fec_log)
-            fec_log->row(now_ms, sid, fop.mcs, fop.bw,
-                         sid == 0 ? fop.overhead_base : fop.overhead_enh, e);
+          if (logs.fec)
+            logs.fec->row(now_ms, sid, fop.mcs, fop.bw,
+                          sid == 0 ? fop.overhead_base : fop.overhead_enh, e);
     }
-    if (probe_log)
+    if (logs.probe)
       for (const auto& f : lha.probe_finalized()) {
         mabur::rc::PhyMode pmode;
         uint8_t pmcs = 0, pbw = 20;
         mabur::rc::decode_profile(f.profile, pmode, pmcs, pbw);
-        probe_log->row(f.t_ms, f.seq, pmcs, pbw, f.enh_fid, f.blocks_ok,
-                       f.card_mask, f.snr_db[0], f.snr_db[1], f.evm_db[0],
-                       f.evm_db[1], f.first_ms);
+        logs.probe->row(f.t_ms, f.seq, pmcs, pbw, f.enh_fid, f.blocks_ok,
+                        f.card_mask, f.snr_db[0], f.snr_db[1], f.evm_db[0],
+                        f.evm_db[1], f.first_ms);
       }
 
     if (auto out = vrx.step(now_ms, health)) {
@@ -1707,10 +1713,10 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       std::fprintf(stderr, "ctl: rung %d->%d reason=%s u=%.2f pre=%.3f\n",
                    e.from, e.to, maburgs::to_string(e.reason), e.u,
                    health.pre_fec_loss);
-      if (ctl_log)
-        ctl_log->event(e.t_ms, e.from, e.to, maburgs::to_string(e.reason),
+      if (logs.ctl)
+        logs.ctl->event(e.t_ms, e.from, e.to, maburgs::to_string(e.reason),
                         e.u, e.snr_db, e.evm_db);
-      if (ctl_log) emit_rung_lines(now_ms);  // store state at the decision
+      if (logs.ctl) emit_rung_lines(now_ms);  // store state at the decision
     }
     // Probe gate EDGE records (ctllog 10): same t_ms-change detect pattern as
     // the rung-transition line above. Off edges are not logged -- the gate
@@ -1721,13 +1727,13 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     // read on flightreport as a phantom rung -1.
     if (const auto& pe = vrx.ctl().last_probe_edge(); pe.t_ms != last_probe_t_ms) {
       last_probe_t_ms = pe.t_ms;
-      if (ctl_log && pe.state != maburgs::ProbeGateState::Off && pe.rung >= 0)
-        ctl_log->probe(pe.t_ms, pe.rung, maburgs::to_string(pe.state), pe.snr_db,
+      if (logs.ctl && pe.state != maburgs::ProbeGateState::Off && pe.rung >= 0)
+        logs.ctl->probe(pe.t_ms, pe.rung, maburgs::to_string(pe.state), pe.snr_db,
                         pe.u, static_cast<int>(pe.prev_dur_ms), pe.evm_db);
     }
     if (const auto& n = vrx.ctl().last_penalty(); n.t_ms != last_penalty_t_ms) {
       last_penalty_t_ms = n.t_ms;
-      if (ctl_log) ctl_log->penalty(n.t_ms, n.rung, n.k, n.until_ms);
+      if (logs.ctl) logs.ctl->penalty(n.t_ms, n.rung, n.k, n.until_ms);
     }
 
     // SIGUSR1 is consumed ONCE and shared: both blocks below honour it, so a
@@ -1740,7 +1746,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     // the instrument the ladder is tuned from and wants to run as fast as
     // 50 ms, while the stderr line is human-readable and lands in /tmp, which
     // is tmpfs — running that at 20 Hz would fill RAM for no one's benefit.
-    if (ctl_log &&
+    if (logs.ctl &&
         (dump_now || now_ms_u - last_ctl_sample_ms >= static_cast<uint64_t>(
                                                           cfg.debug_log.ctl_period_ms))) {
       last_ctl_sample_ms = now_ms_u;
@@ -1752,16 +1758,16 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       // (NaN unless the gate actually has a verdict) and the window's block
       // count, so a post-mortem can tell "clean probe" from "no probe data".
       const auto pg = vrx.ctl().probe_gate(now_ms);
-      ctl_log->sample(now_ms, c.measured_rung(), c.util(), health.rf_snr_db,
-                       lha.residual().value_or(0.0), c.util3(),
-                       health.s3_residual_loss, health.rf_evm_db,
-                       lha.residual_cur().value_or(0.0), c.fade_drssi(),
-                       c.fade_dsnr(), health.rf_rssi_dbm, pg.rung,
-                       (pg.state == maburgs::ProbeGateState::Clean ||
-                        pg.state == maburgs::ProbeGateState::Lossy)
-                           ? pg.u
-                           : std::numeric_limits<double>::quiet_NaN(),
-                       lha.probe_expected_in_window(now_ms));
+      logs.ctl->sample(now_ms, c.measured_rung(), c.util(), health.rf_snr_db,
+                        lha.residual().value_or(0.0), c.util3(),
+                        health.s3_residual_loss, health.rf_evm_db,
+                        lha.residual_cur().value_or(0.0), c.fade_drssi(),
+                        c.fade_dsnr(), health.rf_rssi_dbm, pg.rung,
+                        (pg.state == maburgs::ProbeGateState::Clean ||
+                         pg.state == maburgs::ProbeGateState::Lossy)
+                            ? pg.u
+                            : std::numeric_limits<double>::quiet_NaN(),
+                        lha.probe_expected_in_window(now_ms));
       // R lines keep their own, much slower period — they are a store
       // snapshot, not a dwell sample, and must not follow the S cadence.
       if (now_ms - last_rung_log_ms >= cfg.debug_log.rung_period_s * 1000.0) {
