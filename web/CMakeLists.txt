@@ -71,7 +71,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     ${GROUND_DIR}/gs/src/hop_ranker.cpp ${GROUND_DIR}/gs/src/hop_verdict.cpp
     ${GROUND_DIR}/gs/src/inflight_scout.cpp ${GROUND_DIR}/gs/src/pair_pick.cpp
     ${GROUND_DIR}/gs/src/radio_frontend.cpp ${GROUND_DIR}/gs/src/card_scan_usb.cpp
-    ${GROUND_DIR}/gs/src/remote_card.cpp ${GROUND_DIR}/gs/src/window_sampler.cpp)
+    ${GROUND_DIR}/gs/src/remote_card.cpp ${GROUND_DIR}/gs/src/window_sampler.cpp
+    ${GROUND_DIR}/gs/src/width_param.cpp)
   target_include_directories(webgs_core PUBLIC src ${MABUR_DIR}/common/include
     ${GROUND_DIR}/gs/src ${GROUND_DIR}/gs/player/src ${GROUND_DIR}/third_party ${MABUR_DIR}/third_party ${DEVOURER_DIR}/src)
   target_compile_options(webgs_core PRIVATE -O3)

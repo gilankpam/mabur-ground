@@ -702,9 +702,11 @@ The drone's parameter table (`common/include/mabur/config_params.h`
 table's section kickers in the order Camera, Encoder, Recorder, Power,
 Flight controller, Radio (`SECTION_KICKER` in `vtxparams.js`), rows in
 table order, laid out like the Config form (the windowed sidebar's ruled
-groups, the immersive panel's cards). Two rows are left off the tab
-(`HIDDEN`), both still in the drone's table and settable over MAVLink:
-RADIO_WALL_MARGN, not an operator setting for this page, and
+groups, the immersive panel's cards). Three rows are left off the tab
+(`HIDDEN`), all still in the drone's table and settable over MAVLink:
+RADIO_WALL_MARGN, not an operator setting for this page;
+RADIO_WIDTH, which the page sets itself to its width (the ladder's
+derived width) whenever the drone reports a different one; and
 RADIO_PWR_MODE, because the web GS runs no automatic wall measurement, so
 a switch to `offset` here would fly walls nobody measured. While REC_ENABLE reads Off, the recorder's
 own rows (REC_BITRATE, REC_FPS, REC_SIZE: `REC_SETTINGS`) are hidden too;
