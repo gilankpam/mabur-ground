@@ -26,6 +26,9 @@ class WidthReconciler {
  public:
   // The text to set RADIO_WIDTH to now ("20"/"40"), or nullopt.
   std::optional<std::string> tick(const WidthReconcileIn& in);
+  // The caller's ParamClient::set refused the text tick() returned: forget
+  // the send so a later tick retries.
+  void note_send_refused();
   // True while unlinked, when the drone's width equals `want`, or when
   // `want` is held (the drone refused it; no further attempts).
   bool settled(const WidthReconcileIn& in) const;
@@ -35,6 +38,7 @@ class WidthReconciler {
  private:
   uint32_t nonce_ = 0;
   std::optional<uint8_t> sent_, held_, newly_held_;
+  bool seen_in_flight_ = false;  // the row left Idle since sent_ was set
 };
 
 }  // namespace maburgs

@@ -44,6 +44,8 @@ TEST(failed_target_is_held_until_new_session_or_target) {
   WidthReconciler r;
   auto in = base();
   CHECK(r.tick(in).has_value());
+  in.row_st = ParamRowState::Sending;
+  CHECK(!r.tick(in));
   in.row_st = ParamRowState::Failed;
   CHECK(!r.tick(in));
   auto h = r.take_newly_held();
@@ -73,6 +75,47 @@ TEST(hand_set_after_settle_is_reverted) {
   in.drone_width = 20;
   CHECK(!r.tick(in));
   in.drone_width = 40;
+  auto s = r.tick(in);
+  REQUIRE(s.has_value());
+  CHECK(*s == "20");
+}
+TEST(stale_failed_row_does_not_hold_a_fresh_target) {
+  WidthReconciler r;
+  auto in = base();
+  in.row_st = ParamRowState::Failed;  // left over from an earlier set
+  CHECK(r.tick(in).has_value());
+  CHECK(!r.tick(in));
+  CHECK(!r.take_newly_held());
+  CHECK(!r.settled(in));
+  in.row_st = ParamRowState::Sending;
+  CHECK(!r.tick(in));
+  in.row_st = ParamRowState::Failed;
+  CHECK(!r.tick(in));
+  CHECK(r.take_newly_held() == 20);
+}
+
+TEST(stale_failed_row_after_new_session_does_not_hold) {
+  WidthReconciler r;
+  auto in = base();
+  CHECK(r.tick(in).has_value());
+  in.row_st = ParamRowState::Sending;
+  r.tick(in);
+  in.row_st = ParamRowState::Failed;
+  r.tick(in);
+  CHECK(r.take_newly_held() == 20);
+  in.vtx_nonce = 8;  // row still Failed
+  auto s = r.tick(in);
+  REQUIRE(s.has_value());
+  CHECK(*s == "20");
+  CHECK(!r.tick(in));
+  CHECK(!r.take_newly_held());
+}
+
+TEST(refused_send_is_retried) {
+  WidthReconciler r;
+  auto in = base();
+  CHECK(r.tick(in).has_value());
+  r.note_send_refused();
   auto s = r.tick(in);
   REQUIRE(s.has_value());
   CHECK(*s == "20");
