@@ -7,6 +7,39 @@ show: keep them short, `- ` bullets, no blank line inside the block. Use
 `###` headings inside a section. Releases before this file:
 https://github.com/gilankpam/mabur-ground/releases
 
+## v0.4.0
+
+A minor release: the GS keeps the drone's radio width on its ladder's.
+Pairs with drone v0.4.x.
+
+### Highlights
+
+- **Drone width follows the ladder.** The GS sets the drone's new
+  `RADIO_WIDTH` parameter to its own width (40 if any rung or the pin is
+  40, else 20), at link-up and on every ladder change. With an all-20
+  ladder the drone now flies 20 MHz too. (#19)
+  - A width the drone refuses (its channel set can't do 40) is held and not
+    retried until the drone re-links or the ladder moves.
+  - Auto walls wait until the drone's width matches, so they calibrate once.
+  - `RADIO_WIDTH` is managed by the GS: `vtx set` refuses it and the web
+    GS's VTX tab hides it.
+  - The sideport gains `link.drone_width`. A drone that stays on another
+    width for 5 s is logged once (an older drone always is).
+- **Pinned channel holds.** With the GS pinned to a channel the drone
+  wasn't on, the link dropped every second or so: a stale pre-hop
+  acknowledgement sent the GS back to the old channel. A confirmed hop now
+  wins. (#18)
+
+### Upgrading
+
+- Drone first: Firmware › Drone (v0.4.0). Then GS: Firmware › Ground
+  station › Check online (Stable).
+
+**Changes**
+- GS sets the drone's radio width from the ladder
+- Fix: pinned channel no longer drops the link
+- Needs drone v0.4.0
+
 ## v0.3.1
 
 A patch release: **record on arm**. Pairs with drone v0.3.x; the drone needs
