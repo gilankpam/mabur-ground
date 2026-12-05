@@ -83,9 +83,9 @@ hop lead. **A relay-only GS (no USB card) is supported**: `main.cpp`'s
 skips the USB scan altogether (no libusb call) and runs on `radio.relays`
 only; with an explicit `[[radio.cards]]` list it refuses to start
 (`error: --no-usb needs radio.cards empty`, exit 2). The host e2e
-`gs_relay_e2e` runs the real daemon this way against a fake relay. A relay-only roster's
-boot scan stays search-only (no energy reads to rank with); see
-"Interference + hop on a relay" below for what it gets instead.
+`gs_relay_e2e` runs the real daemon this way against a fake relay. A
+relay-only roster's boot scan stays search-only (no energy reads to rank
+with); see "Interference + hop on a relay" below for what it gets instead.
 
 **Config.** `[radio] relays = ["10.83.11.1:8310"]` in `maburgs.toml`
 (default `[]`). Each entry is `ipv4:port` — a numeric dotted IPv4 address

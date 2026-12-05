@@ -6,9 +6,11 @@ argv: maburgs binary, maburd binary, MABUR_DIR.
 """
 import json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time, unittest
 
-MABURGS, MABURD, MABUR_DIR = sys.argv[1:4] if len(sys.argv) >= 4 else (
-    'build/gs/maburgs', 'build/mabur/drone/maburd', 'third_party/mabur')
-del sys.argv[1:4]
+if len(sys.argv) >= 4:
+    MABURGS, MABURD, MABUR_DIR = sys.argv[1:4]
+    del sys.argv[1:4]
+else:
+    MABURGS, MABURD, MABUR_DIR = 'build/gs/maburgs', 'build/mabur/drone/maburd', 'third_party/mabur'
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 sys.path.insert(0, os.path.join(ROOT, 'tests', 'integration'))
 sys.path.insert(0, os.path.join(MABUR_DIR, 'tests', 'integration'))
@@ -82,6 +84,7 @@ class RelayOnlyDaemon(unittest.TestCase):
             cls.stats_socks.append(s); cls.addClassCleanup(s.close)
         cfg = write_cfg(cls.tmp, 'gs.toml', [f'127.0.0.1:{cls.relay.port}'],
                         [s.getsockname()[1] for s in cls.stats_socks])
+        with open(cfg) as f: cls.cfg_text = f.read()
         cls.err_path = os.path.join(cls.tmp, 'stderr')
         with open(cls.err_path, 'w') as ef:
             cls.proc = subprocess.Popen([MABURGS, '-c', cfg, '--no-usb'], stderr=ef,
@@ -152,7 +155,7 @@ class RelayOnlyDaemon(unittest.TestCase):
         self.assertFalse([d for d in fds if d.startswith('/dev/bus/usb')], fds)
 
     def test_relay_owned_and_tuned(self):
-        self.assertEqual(self.relay.tuned, (136, 2))
+        self.wait_for(lambda: self.relay.tuned == (136, 2), 5)
 
     def test_transmits_while_searching(self):
         self.wait_for(lambda: TX in self.relay.types(), 5)
@@ -168,6 +171,13 @@ class RelayOnlyDaemon(unittest.TestCase):
         a = self.last_stats(); time.sleep(1.0); b = self.last_stats()
         self.assertGreater(b['cards'][0]['frames'], a['cards'][0]['frames'])
         self.assertEqual(self.frames_out(b), 0)
+        # The zero above only means something if video bodies reached the
+        # session gate: a stream is listed once it has bodies, and the gap
+        # timeout adapts away from its configured floor as frames arrive.
+        self.assertTrue(b['link']['streams'], b['link'])
+        floor = int(re.search(r'^frame_gap_timeout_ms\s*=\s*(\d+)', self.cfg_text, re.M).group(1))
+        self.assertNotEqual(b['link']['video']['gap_ms'][0], floor)
+        self.assertNotRegex(self.err(), r'au_ring \S+ unusable; disabled')
 
     def test_survives_garbage_frames(self):
         time.sleep(1.0); self.assertIsNone(self.proc.poll())
