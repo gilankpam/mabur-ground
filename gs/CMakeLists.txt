@@ -11,6 +11,7 @@ add_library(mabur_gs_core STATIC
   src/channel_core.cpp
   src/cal_picker.cpp
   src/window_sampler.cpp
+  src/au_ring_sink.cpp
   src/config.cpp
   src/gs_config_apply.cpp
   src/card_scan.cpp
