@@ -1,7 +1,9 @@
 #pragma once
 // What the link logic asks of the process it runs in: the video sink, the
-// session rotate, the debug logs it writes rows into, its log lines and the
-// per-process switches (GsOpts). The daemon fills these in before the loop starts.
+// session rotate, the debug logs it writes rows into, its log lines, the
+// MAVLink and MSP outputs, the control-port polls, the host's counters and
+// the per-process switches (GsOpts). The daemon fills these in before the
+// loop starts.
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -30,6 +32,13 @@ struct GsOpts {
   bool hop_debug = false;  // per-body lines while a hop is in flight (MABUR_HOP_DEBUG)
 };
 
+// The host's own counters the link logic reports (the stderr stats line, the
+// sideport): the AU ring, the receive queue and the MAVLink endpoint.
+struct HostCounters {
+  uint64_t ring_published = 0, ring_dropped_oversize = 0, ring_bytes = 0, q_drop = 0;
+  bool mav_peer = false;
+};
+
 // What the link logic asks of the process it runs in. All run on the core thread.
 struct GsHost {
   FrameStream::Callbacks video;
@@ -40,5 +49,6 @@ struct GsHost {
   std::function<void()> poll_cal;                           // the calibration control port
   std::function<void()> poll_mav;                           // the MAVLink endpoint
   std::function<void(uint64_t now_ms)> poll_ctl;            // record, live config, refresh requests
+  std::function<HostCounters()> counters;
 };
 }  // namespace maburgs

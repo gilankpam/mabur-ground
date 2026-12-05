@@ -776,6 +776,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     const uint64_t rec = ring.end(c, lat);
     if (rec != UINT64_MAX && au_log)
       au_log->row(mono_us(), ring.ring().last_record());
+    if (stats) stats->on_frame(mono_ms());
   };
   host.video.frame_tail = [&](const uint8_t* d, size_t n) {
     // frame_tail: a passthrough remainder that may end mid-NAL. In the
@@ -821,7 +822,6 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
              host.log(maburgs::strf("auc mono=%llu complete=%d",
                                     static_cast<unsigned long long>(mono_us()), c ? 1 : 0));
          }
-         if (stats) stats->on_frame(mono_ms());
          // Head-segment latency: t_first_us is the radio's mono stamp on
          // the AU's first body and t_complete_us (via mono_us() below,
          // the "now" at this closure) shares its timebase -- steady_clock
@@ -1249,11 +1249,21 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     vrx.set_snr_off(rec_ctl.snr_off(now_ms));
     for (const std::string& r : rec_ctl.take_refresh()) player_refresh(r, now_ms);
   };
+  host.counters = [&] {
+    return maburgs::HostCounters{ring.ring().published(), ring.ring().dropped_oversize(),
+                                 ring.ring().bytes_published(), queue.dropped(),
+                                 mav_ep.has_peer()};
+  };
 
   while (!g_stop.load()) {
+    // SIGUSR1 is consumed ONCE and shared: both blocks below honour it, so a
+    // dump still produces an off-cadence S line AND a stderr line the way it
+    // did when the two were one block.
+    const bool dump_now = g_dump.exchange(false);
     const uint64_t now_ms_u = mono_ms();
     const double now_ms = static_cast<double>(now_ms_u);
 
+    // ---- host: card lifecycle and the receive drain ----
     // Card lifecycle: (re)open dead front-ends with 2 s backoff.
     for (int i = 0; i < n_cards; ++i) {
       auto& fe = *fronts[static_cast<size_t>(i)];
@@ -1284,6 +1294,11 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
         }
         retry_at_ms[static_cast<size_t>(i)] = now_ms_u + 2000;
       }
+    }
+    for (int i = 0; i < n_cards; ++i) fronts[static_cast<size_t>(i)]->tick(now_ms_u);
+    // Link logic that runs before the drain's clock re-read: a card's caps, once.
+    for (int i = 0; i < n_cards; ++i) {
+      auto& fe = *fronts[static_cast<size_t>(i)];
       if (fe.ready() && !caps_logged[static_cast<size_t>(i)]) {
         const maburgs::CardCaps c = fe.caps();
         if (logs.scan) logs.scan->caps(now_ms, i, c);
@@ -1297,13 +1312,13 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
                                fe.can_scout() ? 1 : 0));
       }
     }
-    for (int i = 0; i < n_cards; ++i) fronts[static_cast<size_t>(i)]->tick(now_ms_u);
 
     // Drain (blocks <=10 ms: this IS the control tick cadence).
     batch.clear();
     queue.drain(batch, 10);
     rx.set_batch_drain_us(mono_us());
     for (const auto& m : batch) {
+      // Link logic that runs before the drain's clock re-read: per body.
       // Calibration sweep frames (cal_wire.h) are a distinct body type, not
       // video, and must be recognized BEFORE agg.on_rx_body() routes the
       // body -- nothing downstream of on_rx_body() (the decoder, the RC
@@ -1393,15 +1408,17 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
         }
       }
     }
+#ifdef MABUR_LOSS_SIM
+    if (loss_ctl.ok()) loss_ctl.poll(agg.loss_sim());
+#endif
     // Re-read the clock: the drain above blocked up to 10 ms, and bodies
     // processed in it carry stamps newer than now_ms_u. Timeout/hold math
     // must run on a clock >= every stamp it has seen (the decoder and
     // reorder buffer also guard against stale clocks internally).
     const uint64_t drained_ms = mono_ms();
+
+    // ---- link tick: reaches the process only through host and logs ----
     rx.update_gap(drained_ms);
-#ifdef MABUR_LOSS_SIM
-    if (loss_ctl.ok()) loss_ctl.poll(agg.loss_sim());
-#endif
     // Software NACK: base-layer selective repeat. Direct send, mid-burst --
     // never the RcfSlotter (bench: slotted
     // fill p50 44 ms, past the gap timeout). By design the retransmit fixes
@@ -1615,7 +1632,6 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
                              fw ? "frame wire" : "off (no session)"));
     }
     rx.poll(drained_ms);
-    ring.poll();
     // Demand refresh, after every arming source of this tick (the AUs
     // finished in the drain and the poll above, the player's reports) so
     // this tick's RCF already carries the new epoch. Events are taken every
@@ -1757,11 +1773,6 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       if (logs.ctl) logs.ctl->penalty(n.t_ms, n.rung, n.k, n.until_ms);
     }
 
-    // SIGUSR1 is consumed ONCE and shared: both blocks below honour it, so a
-    // dump still produces an off-cadence S line AND a stderr line the way it
-    // did when the two were one block.
-    const bool dump_now = g_dump.exchange(false);
-
     // Adaptive-link log, on its OWN cadence (debug_log.ctl_period_ms, default
     // 1000). Split from the stderr block below: the ctl log is
     // the instrument the ladder is tuned from and wants to run as fast as
@@ -1802,15 +1813,16 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       last_stats_ms = now_ms_u;
       if (msp_sink) msp_sink->tick(now_ms_u);  // expire stale repair rows
       const auto& op = vrx.cur_op();
+      const auto hc = host.counters();
       std::string stats_line;
       stats_line += maburgs::strf(
                                   "stats: state=%d tx_card=%d op=mcs%d/%d/ov%.2f "
                                   "ring=%llu ring_drop=%llu q_drop=%llu",
                                   static_cast<int>(vrx.link_state()), sel.selected(), op.mcs,
                                   op.bw, op.overhead_base,
-                                  static_cast<unsigned long long>(ring.ring().published()),
-                                  static_cast<unsigned long long>(ring.ring().dropped_oversize()),
-                                  static_cast<unsigned long long>(queue.dropped()));
+                                  static_cast<unsigned long long>(hc.ring_published),
+                                  static_cast<unsigned long long>(hc.ring_dropped_oversize),
+                                  static_cast<unsigned long long>(hc.q_drop));
       for (int i = 0; i < n_cards; ++i) {
         const auto& t = agg.card(i);
         stats_line += maburgs::strf(" c%d[%s f=%llu cf=%llu snr=%.1f a=%.1f b=%.1f]",
@@ -1865,6 +1877,8 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       host.log(stats_line);
     }
 
+    // ---- host: doorbell and stats export ----
+    ring.poll();
     // The sideport snapshot is built only when the exporter will emit: the
     // loop wakes on every RX batch (~300/s at video rates) and the build is
     // ~200 us of reads on the core thread, which delays the next drain --
@@ -1990,10 +2004,11 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       sin.slices_filled = fstream.slices_filled();
       sin.slices_after_hole = fstream.slices_after_hole();
       for (uint8_t r = 0; r < maburgs::kSliceFbCount; ++r) sin.slice_fallback[r] = fstream.slice_fallback(r);
-      sin.ring_published = ring.ring().published();
-      sin.ring_dropped_oversize = ring.ring().dropped_oversize();
-      sin.ring_bytes = ring.ring().bytes_published();
-      sin.q_drop = queue.dropped();
+      const auto hc = host.counters();
+      sin.ring_published = hc.ring_published;
+      sin.ring_dropped_oversize = hc.ring_dropped_oversize;
+      sin.ring_bytes = hc.ring_bytes;
+      sin.q_drop = hc.q_drop;
       sin.telem = latest_telem.t;
       sin.telem_rx_ms = latest_telem.rx_ms;
       sin.rcf_slot = {rcf_slot.released_au(), rcf_slot.released_timeout(),
@@ -2002,7 +2017,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       if (cfg.mavlink.enable) {
         sin.mav.enabled = true;
         sin.mav.t = mav_tunnel.stats();
-        sin.mav.peer = mav_ep.has_peer();
+        sin.mav.peer = hc.mav_peer;
       }
       sin.cal = maburgs::cal_sideport(cal_session);
       sin.walls = maburgs::walls_sideport(auto_walls.walls(), cal_session);
