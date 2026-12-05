@@ -863,6 +863,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
          host.video.frame_tail(d, n);
        }},
       {[] { return mono_ms(); }, [] { return mono_us(); }});
+  rx.set_log(host.log, opts.gaplog);
   maburgs::Aggregator& agg = rx.agg();
   maburgs::FrameStream& fstream = rx.frames();
 
@@ -2272,6 +2273,8 @@ int main(int argc, char** argv) {
          file_out.append(d, n);
        }},
       {[&] { return replay_ms; }, [&] { return replay_ms * 1000; }});
+  rx.set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); },
+             std::getenv("MABUR_GAPLOG") != nullptr);
   uint64_t rc_frames = 0;
   rx.agg().set_rc_sink([&](uint8_t, const std::vector<uint8_t>&, uint64_t) { ++rc_frames; });
 

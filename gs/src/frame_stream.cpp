@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "mabur/hevc_params.h"
+#include "strf.h"
 
 namespace maburgs {
 
@@ -18,14 +19,14 @@ void FrameStream::push_fragment(uint8_t sid, const uint8_t* pkt, size_t len,
     if (last_stall_log_ms_ == 0 ||
         now_ms - last_stall_log_ms_ >= 5000) {  // one line per onset, not per frame
       last_stall_log_ms_ = now_ms;
-      std::fprintf(stderr,
+      log_(strf(
                    "maburgs: frame stall: no emit for %llu ms with frames "
                    "arriving (next_emit=%llu last_id64=%llu discont_seen=%d) "
-                   "-> reset\n",
+                   "-> reset",
                    static_cast<unsigned long long>(now_ms - stall_arm_ms_),
                    static_cast<unsigned long long>(next_emit_id64_),
                    static_cast<unsigned long long>(last_id64_),
-                   discont_seen_since_emit_ ? 1 : 0);
+                   discont_seen_since_emit_ ? 1 : 0));
     }
     ++stall_resets_;
     reset();

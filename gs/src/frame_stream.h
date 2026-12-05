@@ -1,9 +1,11 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <map>
 #include <optional>
+#include <string>
 #include <vector>
 #include "au_ring.h"
 #include "mabur/frame_wire.h"
@@ -132,6 +134,8 @@ class FrameStream {
   // otherwise. Consumed by the NACK tail trigger.
   std::optional<TailView> tail_view(uint8_t sid) const;
 
+  void set_log(std::function<void(const std::string&)> fn) { log_ = std::move(fn); }
+
  private:
   struct Slot {
     uint8_t sid = 0;
@@ -183,6 +187,10 @@ class FrameStream {
     return std::max(gap_ms_[sid], std::min(span, span_cap_ms_));
   }
 
+  // Default: the line plus a newline to stderr (web build, existing callers).
+  std::function<void(const std::string&)> log_ = [](const std::string& l) {
+    std::fprintf(stderr, "%s\n", l.c_str());
+  };
   FrameStreamCfg cfg_;
   uint64_t gap_ms_[2] = {0, 0};  // seeded from cfg in the ctor
   uint32_t us_per_sym_[2] = {0, 0};

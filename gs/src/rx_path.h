@@ -56,6 +56,10 @@ class RxPath {
     if (frame_wire_) frames_.poll(now_ms);
   }
 
+  void set_log(std::function<void(const std::string&)> log, bool gaplog) {
+    frames_.set_log(log);
+    if (gaplog) agg_.set_gaplog(log);
+  }
   Aggregator& agg() { return agg_; }
   FrameStream& frames() { return frames_; }
   const GapTimeoutPolicy& gap_policy() const { return gap_; }

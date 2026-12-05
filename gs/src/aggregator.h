@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "mabur/node.h"
@@ -122,6 +123,9 @@ class Aggregator {
   void set_msp_sink(MspSink s) { msp_sink_ = std::move(s); }
   void set_probe_sink(ProbeSink s) { probe_sink_ = std::move(s); }
 
+  // MABUR_GAPLOG lines, one per call, no newline. Null (the default) is off.
+  void set_gaplog(std::function<void(const std::string&)> fn) { gaplog_ = std::move(fn); }
+
   void on_rx_body(const mabur::node::RxBody& m);
 
   const CardTrack& card(int id) const { return cards_[static_cast<size_t>(id)]; }
@@ -139,6 +143,7 @@ class Aggregator {
 #endif
 
  private:
+  std::function<void(const std::string&)> gaplog_;
   mabur::UepDecoder dec_;
 #ifdef MABUR_LOSS_SIM
   LossSim loss_sim_;

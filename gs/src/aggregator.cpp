@@ -2,9 +2,8 @@
 
 #include "mabur/rc_proto.h"
 #include "mabur/sbi.h"
+#include "strf.h"
 
-#include <cstdio>
-#include <cstdlib>
 
 namespace maburgs {
 namespace {
@@ -105,12 +104,11 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
                        mabur::rc::T_DISC);
   if (is_self) {
     ++c.self_frames;
-    static const bool gaplog_self = std::getenv("MABUR_GAPLOG") != nullptr;
-    if (gaplog_self)
-      std::fprintf(stderr,
+    if (gaplog_)
+      gaplog_(strf(
                    "self card=%u seq=%u mono=%llu tsfl=%u len=%zu mcs=%u "
                    "physt=%d rssi=%d/%d snr=%d/%d rc=%d dprev_tsf=%u "
-                   "dprev_mono=%llu prev_agg=%u\n",
+                   "dprev_mono=%llu prev_agg=%u",
                    static_cast<unsigned>(m.card_id),
                    static_cast<unsigned>(m.mac_seq),
                    static_cast<unsigned long long>(m.mono_us), m.tsfl,
@@ -118,7 +116,7 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
                    m.phy_valid ? 1 : 0, m.rssi[0], m.rssi[1], m.snr[0],
                    m.snr[1], rc_t, m.tsfl - c.gap_prev_tsfl,
                    static_cast<unsigned long long>(m.mono_us - c.gap_prev_mono_us),
-                   static_cast<unsigned>(c.gap_prev_agg_pos));
+                   static_cast<unsigned>(c.gap_prev_agg_pos)));
     ++c.rc_frames;
     if (rc_sink_) rc_sink_(m.card_id, m.body, m.mono_us);
     return;
@@ -144,17 +142,16 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
 
   if (!m.crc_ok) {
     ++c.crc_fail;
-    static const bool gaplog_cf = std::getenv("MABUR_GAPLOG") != nullptr;
-    if (gaplog_cf)
-      std::fprintf(stderr,
+    if (gaplog_)
+      gaplog_(strf(
                    "crcfail card=%u seq=%u mono=%llu tsfl=%u len=%zu mcs=%u "
-                   "physt=%d rssi=%d/%d snr=%d/%d sid=%d\n",
+                   "physt=%d rssi=%d/%d snr=%d/%d sid=%d",
                    static_cast<unsigned>(m.card_id),
                    static_cast<unsigned>(m.mac_seq),
                    static_cast<unsigned long long>(m.mono_us), m.tsfl,
                    m.body.size(), static_cast<unsigned>(m.mcs),
                    m.phy_valid ? 1 : 0, m.rssi[0], m.rssi[1], m.snr[0],
-                   m.snr[1], stream_id);
+                   m.snr[1], stream_id));
   } else {
     // Per-card delivery from 12-bit hw-seq gaps. The drone's VIDEO counter
     // numbers every injected decoder-bound body. last_seq is a MAX-seq
@@ -177,25 +174,24 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
     // missing seqs exactly — docs/findings/2026-09-02-gs-uplink-self-blanking.md).
     // Self-originated frames were diverted above and never reach here.
     const bool decoder_bound_seq = true;
-    static const bool gaplog = std::getenv("MABUR_GAPLOG") != nullptr;
-    if (gaplog && !decoder_bound_seq) {
-      std::fprintf(stderr, "nonvid card=%u seq=%u mono=%llu len=%zu sid=%d rc=%d\n",
+    if (gaplog_ && !decoder_bound_seq) {
+      gaplog_(strf("nonvid card=%u seq=%u mono=%llu len=%zu sid=%d rc=%d",
                    static_cast<unsigned>(m.card_id),
                    static_cast<unsigned>(m.mac_seq),
                    static_cast<unsigned long long>(m.mono_us), m.body.size(),
-                   stream_id, rc_t);
+                   stream_id, rc_t));
     }
     if (decoder_bound_seq) {
       c.agg_pos = m.phy_valid ? 0 : c.agg_pos + 1;
       if (c.has_seq) {
         const uint16_t adv =
             static_cast<uint16_t>((m.mac_seq - c.last_seq) & 0x0FFF);
-        if (gaplog && adv >= 2048) {
-          std::fprintf(stderr, "late card=%u seq=%u behind=%u mono=%llu len=%zu\n",
+        if (gaplog_ && adv >= 2048) {
+          gaplog_(strf("late card=%u seq=%u behind=%u mono=%llu len=%zu",
                        static_cast<unsigned>(m.card_id),
                        static_cast<unsigned>(m.mac_seq),
                        static_cast<unsigned>(4096 - adv),
-                       static_cast<unsigned long long>(m.mono_us), m.body.size());
+                       static_cast<unsigned long long>(m.mono_us), m.body.size()));
         }
         if (adv == 0) {
           c.seq_expected += 1;  // duplicate/retry: count as one delivered frame
@@ -204,11 +200,11 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
           // MABUR_GAPLOG=1: one stderr line per per-card seq gap. dtsf =
           // chip-TSF advance across the gap (air-time actually consumed),
           // dhost = host mono advance; n = missing seqs. Diagnostic only.
-          if (gaplog && adv > 1 && adv <= kMaxSeqGap) {
-            std::fprintf(stderr,
+          if (gaplog_ && adv > 1 && adv <= kMaxSeqGap) {
+            gaplog_(strf(
                          "gap card=%u seq=%u..%u n=%u dtsf=%u dhost=%llu "
                          "mono=%llu prev_len=%zu len=%zu sid=%d prev_agg=%u "
-                         "after_physt=%d prev_mcs=%u mcs=%u prev_sid=%d\n",
+                         "after_physt=%d prev_mcs=%u mcs=%u prev_sid=%d",
                          static_cast<unsigned>(m.card_id),
                          static_cast<unsigned>(c.gap_prev_seq),
                          static_cast<unsigned>(m.mac_seq),
@@ -220,7 +216,7 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
                          static_cast<unsigned>(c.gap_prev_agg_pos),
                          m.phy_valid ? 1 : 0,
                          static_cast<unsigned>(c.gap_prev_mcs),
-                         static_cast<unsigned>(m.mcs), c.gap_prev_sid);
+                         static_cast<unsigned>(m.mcs), c.gap_prev_sid));
           }
           c.last_seq = m.mac_seq;
         }
