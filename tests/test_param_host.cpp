@@ -153,6 +153,36 @@ TEST(vtx_set_sends_and_answers_ok_then_the_ack_lands_in_the_block) {
   CHECK(lines[1] == "vtx ENC_BITRATE_MAX accepted");
 }
 
+TEST(vtx_set_radio_width_is_refused) {
+  Rig r;
+  link_and_complete_list(r, 0xA1, 1000);
+  const size_t before = r.sent.size();
+  const auto reply = r.h.handle_verb("vtx", "set RADIO_WIDTH 40", 2000);
+  REQUIRE(reply.has_value());
+  CHECK(*reply == "err RADIO_WIDTH is managed by the GS");
+  CHECK(r.sent.size() == before);
+  CHECK(r.h.take_log_lines().empty());
+}
+
+TEST(set_managed_sends_and_logs) {
+  Rig r;
+  link_and_complete_list(r, 0xA1, 1000);
+  (void)r.h.take_log_lines();
+  const size_t before = r.sent.size();
+  std::string why;
+  CHECK(r.h.set_managed(mabur::cfgparam::kRadioWidthRow, "40", 2000, &why));
+  REQUIRE(r.sent.size() == before + 1);
+  const auto msgs = parse(r.sent.back());
+  REQUIRE(msgs.size() == 1);
+  CHECK(msgs[0].msgid == MAVLINK_MSG_ID_PARAM_EXT_SET);
+  const auto lines = r.h.take_log_lines();
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] == "vtx set RADIO_WIDTH 40");
+  // A second set while one is in flight is the client's refusal.
+  CHECK(!r.h.set_managed(mabur::cfgparam::kRadioWidthRow, "20", 2001, &why));
+  CHECK(!why.empty());
+}
+
 TEST(vtx_set_refusals_are_the_clients_reasons) {
   Rig r;
   auto reply = r.h.handle_verb("vtx", "set ENC_BITRATE_MAX 12000", 1000);

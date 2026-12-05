@@ -764,8 +764,8 @@ open from it:
 ## Out of scope
 
 A runtime auto/pin switch. Width negotiation over DISC (the GS derives
-its receiver width from `[link]`; the drone keeps its own `radio.width =
-40`, independently). Relay channel capability — the operator rule that
+its receiver width from `[link]`; the GS sets the drone's width to its
+derived width over `RADIO_WIDTH`). Relay channel capability — the operator rule that
 every member must be CPE-tunable stays a documented rule,
 `docs/cpe510-relay.md` "ath9k quirks" (the current CPE image tunes the
 whole 36–177 grid, 144 included; an older image cannot tune 144, and the

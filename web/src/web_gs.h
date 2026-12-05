@@ -64,6 +64,7 @@
 #include "relay_stats.h"
 #include "rtt_estimator.h"
 #include "uplink_delivery.h"
+#include "width_param.h"
 #include "spotter_follow.h"
 #include "stats_exporter.h"
 #include "vrx_controller.h"
@@ -328,6 +329,7 @@ class WebGs {
   std::unique_ptr<maburgs::ParamClient> params_;
   bool param_linked_ = false;
   uint32_t param_vtx_seen_ = 0;
+  maburgs::WidthReconciler width_rec_;  // keeps the drone's RADIO_WIDTH on the page width
   // Software NACK (fec-nack): Gs only, and only with [link.nack] enable --
   // null otherwise, so a spotter has no tracker at all. The same poll block
   // as maburgs main.cpp, sent directly (never the slotter) through send_().

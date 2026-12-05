@@ -38,6 +38,10 @@ class ParamHost {
   // "vtx set <ID> <text>" -> "ok" | "err <why>"; any other verb -> nullopt.
   std::optional<std::string> handle_verb(const std::string& verb, const std::string& rest,
                                          uint64_t now_ms);
+  // The GS's own set of a row it owns (RADIO_WIDTH): the same client set and
+  // log line as the verb, minus the refusal. False with `why` when the
+  // client refuses.
+  bool set_managed(size_t row, const std::string& text, uint64_t now_ms, std::string* why);
   StatsVtxIn sideport(uint64_t now_ms) const;
   const ParamClient& client() const;
   // Row `id`'s held value as text (format_text); nullopt for an id not in

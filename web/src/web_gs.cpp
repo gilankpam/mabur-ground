@@ -10,10 +10,12 @@
 
 #include "json.hpp"
 #include "mabur/channel_set.h"
+#include "mabur/config_params.h"
 #include "mabur/profile.h"
 #include "mabur/sbi.h"
 #include "mabur/sw_wire.h"
 #include "vrx_cfg.h"
+#include "width_param.h"
 
 namespace webgs {
 
@@ -493,6 +495,37 @@ void WebGs::tick(uint64_t now_us) {
       param_vtx_seen_ = nonce;
     }
     params_->tick(now_ms_u);
+    // The drone's width follows the page's (Gs: the ladder/pin's derived
+    // width), over RADIO_WIDTH. now_ms_u is the clock params_ gets in
+    // on_packet and tick, so row.result_ms compares against it.
+    maburgs::WidthReconcileIn win;
+    win.linked = mav_linked;
+    win.vtx_nonce = mav_linked ? nonce : 0;
+    // The page width: fixed at construction, checked equal to derived_width in Gs mode.
+    win.want = static_cast<uint8_t>(spotter_op_.bw);  // the receiver width the page runs
+    win.drone_width = vrx_->peer_width();
+    const auto& pst = params_->state();
+    win.list = pst.list;
+    win.table_mismatch = pst.table_mismatch;
+    win.pending_row = pst.pending_row;
+    const auto& wrow = pst.rows[mabur::cfgparam::kRadioWidthRow];
+    win.row_st = wrow.st;
+    win.cal_running = false;  // the web GS runs no calibration
+    win.now_ms = now_ms_u;
+    win.row_result_ms = wrow.result_ms;
+    auto log = [this](const std::string& l) { if (io_.on_log) io_.on_log(l); };
+    if (auto text = width_rec_.tick(win)) {
+      std::string why;
+      if (!params_->set(mabur::cfgparam::kRadioWidthRow, *text, now_ms_u, &why)) {
+        width_rec_.note_send_refused();
+        log("webgs: drone width set " + *text + " refused: " + why);
+      }
+    }
+    if (auto held = width_rec_.take_newly_held())
+      log("webgs: drone width " + std::to_string(*held) + " held: " + wrow.status);
+    if (width_rec_.take_mismatch_warning(win))
+      log("webgs: drone width " + std::to_string(win.drone_width) + " MHz differs from the GS's " +
+          std::to_string(win.want) + " MHz for 5 s");
     mav_->flush();
   }
   maburgs::LinkHealthInputs in;

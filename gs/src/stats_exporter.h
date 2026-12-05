@@ -370,6 +370,9 @@ struct StatsInput {
   // The live receiver width in MHz (ChannelCore::width_mhz()): derived
   // from the link ladder / static pin, not a config key of its own.
   int width = 20;
+  // The width the drone reports in Telem (VrxController::peer_width); 0 =
+  // unknown.
+  int drone_width = 0;
   // Boot-time scan's state (auto channel select):
   // "off" | "scouting" | "moving" | "frozen".
   std::string scan_state = "off";

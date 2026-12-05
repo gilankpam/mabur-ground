@@ -115,7 +115,7 @@ std::vector<std::string> AutoWallsDriver::tick(CalSession& s, const AutoWallsTic
   if (walls_.dismissals() != dismissed_before)
     out.push_back(
         "CAL auto: link lost before the run could start; toggle TX power or restart maburgs to measure");
-  if (due) {
+  if (due && in.width_settled) {
     std::string err;
     if (s.start(rd_(), win.needed, now_ms, &err, CalRunOpts{false, true, true})) {
       walls_.note_started(win.needed);

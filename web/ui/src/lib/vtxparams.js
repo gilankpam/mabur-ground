@@ -237,7 +237,9 @@ const SECTION_ORDER = Object.keys(SECTION_KICKER);
 // MAVLink from elsewhere), but not an operator setting for this page.
 // RADIO_PWR_MODE: the web GS runs no automatic wall measurement, so a
 // switch to offset here would fly walls nobody measured.
-export const HIDDEN = new Set(['RADIO_WALL_MARGN', 'RADIO_PWR_MODE']);
+// RADIO_WIDTH: the GS sets it from its ladder/page width, so a hand edit
+// here would be overwritten.
+export const HIDDEN = new Set(['RADIO_WALL_MARGN', 'RADIO_PWR_MODE', 'RADIO_WIDTH']);
 
 // Each row's label: what the setting is, not its MAVLink id or config key.
 export const LABELS = {

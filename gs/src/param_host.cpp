@@ -109,10 +109,20 @@ std::optional<std::string> ParamHost::handle_verb(const std::string& verb, const
   if (id.empty() || text.empty()) return kUsage;
   const int row = find_row_by_id(id);
   if (row < 0) return "err no such parameter";
+  // The GS sets the drone's width itself from the ladder; a hand-set would
+  // be undone at the next reconcile.
+  if (static_cast<size_t>(row) == mabur::cfgparam::kRadioWidthRow)
+    return "err RADIO_WIDTH is managed by the GS";
   std::string why;
-  if (!client_.set(static_cast<size_t>(row), text, now_ms, &why)) return "err " + why;
-  log_.push_back("vtx set " + id + " " + text);
+  if (!set_managed(static_cast<size_t>(row), text, now_ms, &why)) return "err " + why;
   return "ok";
+}
+
+bool ParamHost::set_managed(size_t row, const std::string& text, uint64_t now_ms,
+                            std::string* why) {
+  if (!client_.set(row, text, now_ms, why)) return false;
+  log_.push_back(std::string("vtx set ") + mabur::cfgparam::kTable[row].id + " " + text);
+  return true;
 }
 
 StatsVtxIn ParamHost::sideport(uint64_t now_ms) const {

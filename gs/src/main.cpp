@@ -66,6 +66,7 @@
 #include "mabur/uep_encoder.h"
 #include "msp_sink.h"
 #include "param_host.h"
+#include "width_param.h"
 #include "pts_anchor.h"
 #include "probe_log.h"
 #include "fec_log.h"
@@ -1050,6 +1051,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
   // config port.
   maburgs::ParamHost params([&](const uint8_t* p, size_t n) { mav_tunnel.push_outbound(p, n); });
   param_host = &params;
+  maburgs::WidthReconciler width_rec;
   // `observe <ms>`: the goggles' channel picker holding its measure lease
   // on the channel core; every other verb is the parameter client's.
   cfg_ctl.extra_verb = [&](const std::string& v, const std::string& r) -> std::optional<std::string> {
@@ -1498,12 +1500,45 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
       params.tick(mav_linked, mav_linked ? mav_ctx.vtx_nonce : 0, drained_ms);
       for (const std::string& line : params.take_log_lines())
         std::fprintf(stderr, "maburgs: %s\n", line.c_str());
+      // The drone's width follows the live receiver width (what a ladder or
+      // pin set flipped), over RADIO_WIDTH. Same steady ms clock as the
+      // client's result_ms (on_packet gets the frame's steady stamp / 1000).
+      maburgs::WidthReconcileIn win_in;
+      win_in.linked = mav_linked;
+      win_in.vtx_nonce = mav_linked ? mav_ctx.vtx_nonce : 0;
+      win_in.want = chan.width_mhz();
+      win_in.drone_width = vrx.peer_width();
+      win_in.list = params.client().state().list;
+      win_in.table_mismatch = params.client().state().table_mismatch;
+      win_in.pending_row = params.client().state().pending_row;
+      const auto& wrow = params.client().state().rows[mabur::cfgparam::kRadioWidthRow];
+      win_in.row_st = wrow.st;
+      win_in.cal_running = cal_session.running();
+      win_in.now_ms = drained_ms;
+      win_in.row_result_ms = wrow.result_ms;
+      if (auto text = width_rec.tick(win_in)) {
+        std::string why;
+        if (!params.set_managed(mabur::cfgparam::kRadioWidthRow, *text, drained_ms, &why)) {
+          width_rec.note_send_refused();
+          std::fprintf(stderr, "maburgs: drone width set %s refused: %s\n", text->c_str(),
+                       why.c_str());
+        }
+      }
+      if (auto held = width_rec.take_newly_held())
+        std::fprintf(stderr, "maburgs: drone width %u held: %s\n", static_cast<unsigned>(*held),
+                     wrow.status.c_str());
+      if (width_rec.take_mismatch_warning(win_in))
+        std::fprintf(stderr, "maburgs: drone width %u MHz differs from the GS's %u MHz for 5 s\n",
+                     static_cast<unsigned>(win_in.drone_width), static_cast<unsigned>(win_in.want));
+      for (const std::string& line : params.take_log_lines())
+        std::fprintf(stderr, "maburgs: %s\n", line.c_str());
       // After params.tick: on a re-rendezvous under a new nonce that tick is
       // what drops the previous drone session's rows, so the parameter
       // state read here is this session's. A run started here sends its
       // first SweepCmd on the next tick's due_mav.
       maburgs::AutoWallsTickIn awin;
       awin.in_session = mav_linked;
+      awin.width_settled = width_rec.settled(win_in);
       awin.cal_capable = vrx.peer_caps_known() && (vrx.peer_caps() & mabur::rc::CAP_CALIBRATE);
       awin.pick_open = chan.pick_open();
       awin.video = vrx.video_flowing(static_cast<double>(drained_ms));
@@ -1848,6 +1883,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path) {
       const maburgs::ChannelSnapshot chs = chan.snapshot(sel.selected());
       sin.channel = chs.channel;
       sin.width = chan.width_mhz();
+      sin.drone_width = vrx.peer_width();
       // scan.state / rounds / the latched pick and the in-flight hop
       // snapshot: ChannelCore::snapshot(tx) (gs/src/channel_core.cpp).
       sin.scan_state = chs.scan_state;

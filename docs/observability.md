@@ -39,6 +39,7 @@ player's GS OSD (:8302), `tools/flightreport.py` (over `flight.jsonl`).
   searching, down, or a relay whose retune is not yet confirmed still
   reads the old width until it catches up (`docs/gs-live-config.md`
   "Width flip").
+- `drone_width` — the width the drone reports in Telem (`VrxController::peer_width`), 0 while unknown. The GS sets the drone's `RADIO_WIDTH` until it equals `width` (`docs/gs-live-config.md` "Width flip"); maburgs logs `maburgs: vtx set RADIO_WIDTH <w>` when it sends, `maburgs: drone width set <w> refused: <why>` when the parameter client refuses the send, and `maburgs: drone width <w> held: <status>` once when the drone refuses that width and the GS stops trying; `maburgs: drone width <D> MHz differs from the GS's <W> MHz for 5 s` once per stretch when the drone's width stays off `width` for over 5 s while linked (the web GS logs the same with a `webgs:` prefix).
 - `op = {mcs, bw, sgi, vht, overhead_base, overhead_enh, snr_req}` — the
   GS-commanded op point.
 - `ctl` — the ladder controller's rung, util, probation/counters and last
