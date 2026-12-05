@@ -420,6 +420,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // app reaches the drone's parameter component through. A bind failure is
   // a warning, not fatal: the video link does not depend on it.
   maburgs::MavEndpoint mav_ep;
+  host.mav_to_peer = [&](const uint8_t* b, size_t n) { mav_ep.send_to_peer(b, n); };
   if (!cfg.mavlink.enable)
     std::fprintf(stderr, "maburgs: mavlink endpoint disabled\n");
   else if (mav_ep.open(cfg.mavlink.bind, cfg.mavlink.port))
@@ -1032,7 +1033,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       // calibration replies among them also reach the session, whatever
       // its state (it ignores what does not fit).
       [&](const uint8_t* b, size_t n) {
-        mav_ep.send_to_peer(b, n);
+        host.mav_to_peer(b, n);
         maburgs::feed_cal_packet(cal_session, b, n, mav_rx_ms);
         if (param_host) param_host->on_packet(b, n, mav_rx_ms);
         drone_ident.on_packet(b, n);
@@ -1105,21 +1106,30 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // objects it calls are freed.
   std::unique_ptr<maburgs::UdpSink> msp_udp;
   std::unique_ptr<maburgs::MspSink> msp_sink;
-  auto start_msp = [&](const maburgs::MspCfg& m) {
-    const int bp = m.symbol_size + static_cast<int>(mabur::sw::kSwHeaderLen);
-    msp_udp = std::make_unique<maburgs::UdpSink>(m.out_host, m.out_port);
-    maburgs::MspSink::EmitFn emit = [&](const uint8_t* d, size_t n) { msp_udp->send(d, n); };
-    std::fprintf(stderr,
-                 "maburgs: MSP OSD -> udp %s:%d symbol_size=%d window=%d block_payload=%d\n",
-                 m.out_host.c_str(), m.out_port, m.symbol_size, m.window, bp);
+  host.msp_out = [&](const uint8_t* d, size_t n) {
+    if (msp_udp) msp_udp->send(d, n);
+  };
+  auto msp_start = [&](const maburgs::MspCfg& m) {
+    maburgs::MspSink::EmitFn emit = host.msp_out;
     msp_sink = std::make_unique<maburgs::MspSink>(m.symbol_size, m.window, emit);
     agg.set_msp_sink([&](const uint8_t* b, size_t n, uint64_t us) {
       msp_sink->on_body(b, n, us / 1000);
     });
   };
-  auto stop_msp = [&] {
+  auto msp_stop = [&] {
     agg.set_msp_sink({});
     msp_sink.reset();
+  };
+  auto start_msp = [&](const maburgs::MspCfg& m) {
+    const int bp = m.symbol_size + static_cast<int>(mabur::sw::kSwHeaderLen);
+    msp_udp = std::make_unique<maburgs::UdpSink>(m.out_host, m.out_port);
+    std::fprintf(stderr,
+                 "maburgs: MSP OSD -> udp %s:%d symbol_size=%d window=%d block_payload=%d\n",
+                 m.out_host.c_str(), m.out_port, m.symbol_size, m.window, bp);
+    msp_start(m);
+  };
+  auto stop_msp = [&] {
+    msp_stop();
     msp_udp.reset();
     std::fprintf(stderr, "maburgs: MSP OSD off\n");
   };
@@ -1219,6 +1229,26 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
                                      [](const std::string& line) {
                                        std::fprintf(stderr, "%s\n", line.c_str());
                                      });
+
+  uint8_t cal_width = 0;
+  host.poll_cal = [&] { cal_ctl.poll(cal_session, cal_defaults, cal_width); };
+  host.poll_mav = [&] { mav_ep.poll(mav_tunnel); };
+  auto player_refresh = [&](const std::string& r, uint64_t now_ms) {
+    const auto reason = maburgs::RefreshRequester::reason_from(r);
+    if (!reason) {
+      host.log(maburgs::strf("maburgs: unknown refresh reason from the player: %s", r.c_str()));
+      return;
+    }
+    host.log(maburgs::strf("maburgs: refresh request from the player: %s", r.c_str()));
+    refresh.request(*reason, now_ms);
+  };
+  host.poll_ctl = [&](uint64_t now_ms) {
+    rec_ctl.poll(now_ms);
+    cfg_ctl.poll(cfg_apply);
+    vrx.set_rec_wish(rec_ctl.wire());
+    vrx.set_snr_off(rec_ctl.snr_off(now_ms));
+    for (const std::string& r : rec_ctl.take_refresh()) player_refresh(r, now_ms);
+  };
 
   while (!g_stop.load()) {
     const uint64_t now_ms_u = mono_ms();
@@ -1431,13 +1461,13 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
             ? std::nullopt
             : std::optional<bool>(mav_linked && (vrx.peer_caps() & mabur::rc::CAP_CALIBRATE)),
         vrx.session_ctx());
-    const uint8_t cal_width =
+    cal_width =
         maburgs::cal_effective_width(chan.width_mhz(), mav_linked, vrx.peer_width());
     if (cal_width != cal_defaults_width) {
       cal_defaults_width = cal_width;
       cal_defaults = maburgs::default_sweeps(cal_width, vrx.ladder());
     }
-    cal_ctl.poll(cal_session, cal_defaults, cal_width);
+    host.poll_cal();
     // Whatever the session offers goes out as is, never gated on
     // radio_silent(): the session offers only when the air is the GS's.
     // The one hold is a SweepCmd while a scout dwell begun just before the
@@ -1531,24 +1561,12 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
                                           cal_width, cfg.radio.channels);
       for (const std::string& line : auto_walls.tick(cal_session, awin, drained_ms))
         host.log(maburgs::strf("maburgs: %s", line.c_str()));
-      mav_ep.poll(mav_tunnel);
+      host.poll_mav();
       mav_tick_ms = drained_ms;
       mav_tick_card = sel.selected();
       mav_tunnel.flush();
     }
-    rec_ctl.poll(drained_ms);
-    cfg_ctl.poll(cfg_apply);
-    vrx.set_rec_wish(rec_ctl.wire());
-    vrx.set_snr_off(rec_ctl.snr_off(drained_ms));
-    for (const std::string& r : rec_ctl.take_refresh()) {
-      const auto reason = maburgs::RefreshRequester::reason_from(r);
-      if (!reason) {
-        host.log(maburgs::strf("maburgs: unknown refresh reason from the player: %s", r.c_str()));
-        continue;
-      }
-      host.log(maburgs::strf("maburgs: refresh request from the player: %s", r.c_str()));
-      refresh.request(*reason, drained_ms);
-    }
+    host.poll_ctl(drained_ms);
 
     // The video tail runs exactly while a session does: on any change, drop
     // FRAG-seq continuity and half-assembled frames -- the new session's seqs
