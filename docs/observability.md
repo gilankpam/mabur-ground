@@ -31,6 +31,7 @@ player's GS OSD (:8302), `tools/flightreport.py` (over `flight.jsonl`).
 
 - `channel`, `state` (`session` | `beaconing` | `key_mismatch` | `version_mismatch`), `drone_rc_version` (the drone's RC version while `version_mismatch`, `null` in every other state), `drone_ident` (`{version, board, chip}` from the drone's IDENT answer, asked for at every session; `null` until one arrives), `key_fp`,
   `tx_card` — pairing is [`docs/link-pairing.md`](https://github.com/gilankpam/mabur/blob/master/docs/link-pairing.md).
+- `drone_width` — the width the drone reports in Telem (`VrxController::peer_width`), 0 while unknown. The GS sets the drone's `RADIO_WIDTH` until it equals `width` (`docs/gs-live-config.md` "Width flip"); maburgs logs `maburgs: vtx set RADIO_WIDTH <w>` when it sends, `maburgs: drone width set <w> refused: <why>` when the parameter client refuses the send, and `maburgs: drone width <w> held: <status>` once when the drone refuses that width and the GS stops trying.
 - `width` — the live receiver width in MHz (20 or 40), `ChannelCore`'s own
   `width_mhz()`: what the link ladder (any 40 MHz rung) or the static pin
   (`static_bw`) derives. It is the target the cards are retuned to: a live

@@ -543,6 +543,31 @@ TEST(auto_walls_driver_says_nothing_for_a_drone_that_could_not_trigger) {
   }
 }
 
+TEST(auto_walls_wait_for_width_then_start) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  AutoWallsTickIn in = ready();
+  in.width_settled = false;
+  CHECK(d.tick(s, in, 1000).empty());
+  CHECK(!d.walls().active());
+  CHECK(s.state() == State::Idle);
+  const auto lines = d.tick(s, ready(), 1010);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0] == "CAL auto: asking the drone for 2 walls");
+}
+
+TEST(auto_walls_wait_for_width_does_not_eat_the_trigger) {
+  CalSession s(CalSessionCfg{});
+  s.set_peer(true, true);
+  AutoWallsDriver d;
+  AutoWallsTickIn in = ready();
+  in.width_settled = false;
+  for (uint64_t t = 1000; t < 1030; t += 10) CHECK(d.tick(s, in, t).empty());
+  CHECK(d.tick(s, ready(), 1030).size() == 1);
+  CHECK(d.walls().active());
+}
+
 TEST(auto_walls_driver_keeps_a_trigger_through_a_calibration_lapse) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);

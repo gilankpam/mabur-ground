@@ -207,6 +207,7 @@ bool StatsExporter::poll(uint64_t now_ms, const StatsInput& in) {
   json& link = j["link"];
   link["channel"] = in.channel;
   link["width"] = in.width;
+  link["drone_width"] = in.drone_width;
   link["state"] = in.key_mismatch       ? "key_mismatch"
                   : in.version_mismatch ? "version_mismatch"
                   : in.in_session       ? "session"

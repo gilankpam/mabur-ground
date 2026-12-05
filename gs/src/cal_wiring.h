@@ -81,6 +81,9 @@ struct AutoWallsTickIn {
   std::optional<std::string> chip;      // the drone's IDENT chip; nullopt: no answer yet
   bool ident_gave_up = false;           // DroneIdent::gave_up(): no IDENT answer will come
   std::vector<mabur::cal::SweepSpec> needed;
+  // The drone's width equals the GS's (or is held): a run waits for it so
+  // its walls are asked at the width the link will fly.
+  bool width_settled = true;
 };
 
 // Runs AutoWalls against the session once per core tick: starts a run when

@@ -188,6 +188,20 @@ in-flight scout records its dwells at it, and the boot scout follows once
 its card is retuned. The sideport's `link.width` tracks
 the live derived width throughout (`docs/observability.md`).
 
+The drone follows over the `RADIO_WIDTH` parameter. Each core tick
+`WidthReconciler` (`gs/src/width_param.h`) compares the width the drone
+reports in Telem (`link.drone_width`) with the live receiver width and,
+when they differ, sets `RADIO_WIDTH` once the session's parameter list is
+complete, no other set is in flight and no calibration runs. A set the
+drone accepts but whose Telem width has not moved yet is not repeated; a
+fresh drone session (a new `vtx_nonce`) starts the comparison over. A
+width the drone refuses (the set ends `failed`, `unsupported` or
+`timeout`) is held: no further attempts at that width until the GS width
+changes or the drone re-links, and the log says so. The `vtx set
+RADIO_WIDTH` verb is refused (`err RADIO_WIDTH is managed by the GS`). The
+automatic wall run waits until the drone's width equals the GS's or is
+held, so its walls are asked at the width the link will fly.
+
 ## maburplay — `kPlayerLiveKeys` (`gs/player/src/player_config_apply.cpp`)
 
 | Key | Type | Apply rule | Notes |
