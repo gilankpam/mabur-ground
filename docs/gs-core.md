@@ -217,9 +217,12 @@ list because the core calls them through `GsLogs`.
 - `test_gs_core_e2e` (`tests/test_gs_core_e2e.cpp`): the real core, unthreaded on
   a fake clock, over two fake cards, against the drone's real `RcAgent`. The
   test is the host. Covers link-up, AU delivery, record and refresh,
-  calibration to done, version mismatch, a dead card, live sets, log swaps
-  between ticks and from inside `poll_ctl`, a drone restart inside and past
-  `link_lost_ms`, and the unlinked core.
+  calibration to done, version mismatch (the update lane, the channel search
+  stopping on the found drone), a dead card, live sets, log swaps between
+  ticks and from inside `poll_ctl`, a drone restart inside and past
+  `link_lost_ms`, the unlinked core, the probe expectation per AU, and the
+  NACK: tagged requests under unrepairable loss, the counter over a
+  same-nonce re-link and a new nonce, none with the switch off.
 - `gs_relay_e2e` (`tests/integration/test_gs_relay_e2e.py`): the real
   `maburgs` loop against a fake relay with `--no-usb`.
 - `test_gs_core_boundary` (`tests/integration/check_core_boundary.sh`): the
