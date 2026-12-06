@@ -263,8 +263,16 @@ LogRows log_rows(const std::string& path, uint64_t cutoff_ms) {
 // --- the rig ---------------------------------------------------------------
 
 struct Rig {
+  // The roster: n_cards_arg fake cards (1 or 2); pinned_arg false leaves
+  // radio.channel auto.
+  const int n_cards_arg;
+  const bool pinned_arg;
   FakeClock clk;
-  maburgs::Config cfg = gs_config();
+  maburgs::Config cfg = [this] {
+    maburgs::Config c = gs_config();
+    if (!pinned_arg) c.radio.pin.reset();
+    return c;
+  }();
   const uint8_t width = maburgs::derived_width(cfg.link);
   std::array<FakeCard, 2> cards;
   int cards_set = [this] {
@@ -286,14 +294,18 @@ struct Rig {
   maburgs::GsHost host = make_host();
   maburgs::GsLogs logs;
   uint32_t rz_nonce_arg;
-  explicit Rig(uint32_t rz_nonce = 0) : rz_nonce_arg(rz_nonce) {}
+  explicit Rig(uint32_t rz_nonce = 0, int n_cards = 2, bool pinned = true)
+      : n_cards_arg(n_cards), pinned_arg(pinned), rz_nonce_arg(rz_nonce) {}
   maburgs::GsOpts opts = [this] {
     maburgs::GsOpts o;
     o.threaded = false;
     o.rz_nonce = rz_nonce_arg;
     return o;
   }();
-  maburgs::GsCore core{cfg, 136, 2, {&cards[0], &cards[1]}, host, logs, opts};
+  maburgs::GsCore core{cfg, 136, n_cards_arg,
+                       n_cards_arg == 1 ? std::vector<maburgs::LinkCard*>{&cards[0]}
+                                        : std::vector<maburgs::LinkCard*>{&cards[0], &cards[1]},
+                       host, logs, opts};
 
   // The drone.
   mabur::Config dcfg = drone_cfg();
@@ -497,7 +509,7 @@ struct Rig {
   }
   void deliver(const mabur::node::RxBody& m) {
     if (gs_deaf) return;
-    for (int c = 0; c < 2; ++c) {
+    for (int c = 0; c < n_cards_arg; ++c) {
       if (c == mute_card) continue;
       mabur::node::RxBody copy = m;
       copy.card_id = static_cast<uint8_t>(c);
@@ -537,7 +549,7 @@ struct Rig {
     const size_t sent_before = sent_total();
     core.tick(clk.now_ms(), dump_next);
     dump_next = false;
-    for (int c = 0; c < 2; ++c) {
+    for (int c = 0; c < n_cards_arg; ++c) {
       auto& sent = card(c).sent;
       for (; forwarded[static_cast<size_t>(c)] < sent.size(); ++forwarded[static_cast<size_t>(c)])
         if (c != mute_card) to_drone(sent[forwarded[static_cast<size_t>(c)]], clk.now_ms());
@@ -1034,6 +1046,49 @@ TEST(nack_counter_continues_over_a_same_nonce_relink_and_restarts_on_a_new_nonce
   rc::TagCtx ctx = r.core.vrx_controller().session_ctx();
   ctx.seq32 = 1;
   CHECK(rc::verify_control(f->data(), f->size(), r.cfg.link.key, ctx));
+}
+
+// The scout's send gate (ChannelCore::may_send) drops a control frame in
+// GsCore's one send path before anything counts it: one card, auto, so the
+// boot scout owns the card while the pick is open, and a session opened
+// from an ack makes RCFs due to that card. They are built and dropped: no
+// RCF on the card, nothing in tx_counts(), and no RTT stamp, so a Telem
+// echoing one yields no RTT sample.
+TEST(a_frame_the_scout_gate_drops_is_neither_counted_nor_rtt_stamped) {
+  Rig r(/*rz_nonce=*/7, /*n_cards=*/1, /*pinned=*/false);
+  r.no_drone = true;
+  r.run_ms(100);
+  // The core's DISCs are stamped but never reach the scouting card, so the
+  // ack answers whichever stamped DISC seq is current, as a drone's would.
+  for (uint16_t seq = 1; seq <= 200; ++seq) {
+    rc::DiscAck ack;
+    ack.vrx_nonce = 7;
+    ack.vtx_nonce = 1;
+    ack.channel = 136;
+    ack.seq = seq;
+    r.to_gs.push_back(rc::pack_disc_ack(ack, r.cfg.link.key));
+  }
+  r.step();
+  REQUIRE(r.stats().in_session);
+  const uint16_t seq0 = r.core.vrx_controller().rcf_seq();
+  r.run_ms(300);
+  r.dump_next = true;  // a stats line now, with the scout gate's count
+  r.step();
+  REQUIRE(r.stats().in_session);
+  CHECK(r.core.vrx_controller().rcf_seq() != seq0);   // RCFs were built...
+  CHECK(r.sent_of_type(rc::T_RCF) == 0);              // ...and none reached the card
+  CHECK(r.core.tx_counts().rcf == 0);
+  CHECK(r.core.tx_counts().sends == r.sent_total());
+  CHECK(r.has_line("scoutgate="));
+  rc::Telem tm;
+  tm.tlm_seq = 1;
+  tm.flags = 0x08;  // rcf_seq_echo valid
+  tm.rcf_seq_echo = r.core.vrx_controller().rcf_seq();
+  tm.rcf_age_ms = 0;
+  r.to_gs.push_back(rc::pack_telem(tm));
+  r.step();
+  REQUIRE(r.core.telem().has_value());
+  CHECK(!r.core.rtt().has_rtt());
 }
 
 MTEST_MAIN

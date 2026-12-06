@@ -226,7 +226,9 @@ list because the core calls them through `GsLogs`.
   ticks and from inside `poll_ctl`, a drone restart inside and past
   `link_lost_ms`, the unlinked core, the probe expectation per AU, and the
   NACK: tagged requests under unrepairable loss, the counter over a
-  same-nonce re-link and a new nonce, none with the switch off.
+  same-nonce re-link and a new nonce, none with the switch off; and, on a
+  one-card auto roster, a frame the scout's send gate drops left uncounted
+  and without an RTT stamp.
 - `test_web_gs` (`tests/test_web_gs.cpp`): the browser host on a fake card --
   every host callback set, page requests while unlinked, what the page reads.
 - `gs_relay_e2e` (`tests/integration/test_gs_relay_e2e.py`): the real
