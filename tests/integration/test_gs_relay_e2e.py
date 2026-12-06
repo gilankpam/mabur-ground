@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""The real maburgs loop (no --dry-run) against a fake mabur-relay, with
+--no-usb so it never opens a USB device on the host.
+
+argv: maburgs binary, maburd binary, MABUR_DIR.
+"""
+import json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time, unittest
+
+if len(sys.argv) >= 4:
+    MABURGS, MABURD, MABUR_DIR = sys.argv[1:4]
+    del sys.argv[1:4]
+else:
+    MABURGS, MABURD, MABUR_DIR = 'build/gs/maburgs', 'build/mabur/drone/maburd', 'third_party/mabur'
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
+sys.path.insert(0, os.path.join(ROOT, 'tests', 'integration'))
+sys.path.insert(0, os.path.join(MABUR_DIR, 'tests', 'integration'))
+from fake_relay import HELLO, TX, FakeRelay, load_frames
+
+# The one 40 MHz rung web/tests/test_relay_e2e.py's OVERLAY flies: 136 is
+# HT40- only, so the receiver width must derive 40.
+RUNG = '[[link.ladder]]\nmcs = 0\nbw = 40\noverhead_base = 0.5\noverhead_enh = 0.25\n\n'
+
+
+def sub1(text, pat, new):
+    out, n = re.subn(pat, new, text, flags=re.M)
+    assert n == 1, f'{pat!r} matched {n} times in the bundle config'
+    return out
+
+
+def free_udp_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(('127.0.0.1', 0)); p = s.getsockname()[1]; s.close()
+    return p
+
+
+def write_cfg(tmp, name, relays, stats_ports=None, cards=False):
+    with open(os.path.join(ROOT, 'gs', 'bundle', 'maburgs.default.toml')) as f:
+        t = f.read()
+    t = sub1(t, r'^channels\s*=.*$', 'channels = [136]')
+    t = sub1(t, r'^relays\s*=.*$', 'relays = [%s]' % ', '.join(f'"{r}"' for r in relays))
+    t = sub1(t, r'^key_file\s*=.*$', f'key_file = "{tmp}/no-such.key"')
+    t = sub1(t, r'(?:^\[\[link\.ladder\]\]\n(?:(?!\[).*\n)*)+', RUNG)
+    stats_ports = stats_ports or (free_udp_port(), free_udp_port())
+    t = sub1(t, r'^port = 8300\b.*$', f'port = {stats_ports[0]}')
+    t = sub1(t, r'^port = 8302\b.*$', f'port = {stats_ports[1]}')
+    t = sub1(t, r'^path\s*=\s*"/dev/shm/mabur-au".*$', f'path = "{tmp}/au"')
+    t = sub1(t, r'^socket\s*=\s*"/run/mabur-au.sock".*$', f'socket = "{tmp}/au.sock"')
+    t = sub1(t, r'^port\s*=\s*14550\b.*$', f'port = {free_udp_port()}')
+    t = sub1(t, r'^dir\s*=\s*"/media/dvr/log".*$', f'dir = "{tmp}"')
+    if cards:
+        for k in (r'\[\[radio\.cards\]\]', 'usb_vid', 'usb_pid', 'index'):
+            t = sub1(t, rf'^#({k})', r'\1')
+    p = os.path.join(tmp, name)
+    with open(p, 'w') as f: f.write(t)
+    return p
+
+
+def make_frames(tmp):
+    # As tests/integration/run_gs_e2e.sh builds frames.bin: the fixture
+    # through maburd --dry-run with one RCF delivered after frame 1.
+    from mabur_rc import pack_rcf, encode_profile
+    w = pack_rcf(1, encode_profile(4, 20), 25, 25)
+    with open(os.path.join(tmp, 'rc.bin'), 'wb') as f:
+        f.write(struct.pack('<II', 1, len(w))); f.write(w)
+    subprocess.run([MABURD, '-c', os.path.join(MABUR_DIR, 'bundle', 'mabur.default.toml'),
+                    '--dry-run', '--in', os.path.join(ROOT, 'tests', 'fixtures', 'frame_stream.bin'),
+                    '--out', os.path.join(tmp, 'frames.bin'), '--rc-in', os.path.join(tmp, 'rc.bin')],
+                   check=True, capture_output=True, timeout=30)
+    return load_frames(os.path.join(tmp, 'frames.bin'))
+
+
+class RelayOnlyDaemon(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, True)
+        # The real drone frames plus one truncated 802.11 header.
+        cls.relay = FakeRelay(frames=make_frames(cls.tmp) + [b'\x88\x00' + b'\x00' * 8])
+        cls.addClassCleanup(setattr, cls.relay, 'stop', True)
+        cls.stats_socks = []
+        for _ in range(2):
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.bind(('127.0.0.1', 0)); s.setblocking(False)
+            cls.stats_socks.append(s); cls.addClassCleanup(s.close)
+        cfg = write_cfg(cls.tmp, 'gs.toml', [f'127.0.0.1:{cls.relay.port}'],
+                        [s.getsockname()[1] for s in cls.stats_socks])
+        with open(cfg) as f: cls.cfg_text = f.read()
+        cls.err_path = os.path.join(cls.tmp, 'stderr')
+        with open(cls.err_path, 'w') as ef:
+            cls.proc = subprocess.Popen([MABURGS, '-c', cfg, '--no-usb'], stderr=ef,
+                                        stdout=subprocess.DEVNULL)
+        cls.addClassCleanup(lambda: cls.proc.poll() is None and cls.proc.kill())
+        t0 = time.time()
+        while HELLO not in cls.relay.types() and time.time() - t0 < 5:
+            assert cls.proc.poll() is None, 'maburgs exited:\n' + cls.err()
+            time.sleep(0.05)
+        assert HELLO in cls.relay.types(), 'no HELLO at the relay in 5 s:\n' + cls.err()
+        # The first stats datagram comes from the loop, after every control
+        # port has been opened (or warned about).
+        cls.last_stats()
+        for m in ('port 8400 unusable', 'port 8402 unusable', 'control port 8401 unusable'):
+            assert m not in cls.err(), f'{m} (another maburgs running?):\n' + cls.err()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.send_signal(signal.SIGTERM)
+        rc = cls.proc.wait(timeout=3)
+        assert rc == 0, f'maburgs exit {rc} on SIGTERM:\n' + cls.err()
+
+    @classmethod
+    def err(cls):
+        with open(cls.err_path) as f: return f.read()
+
+    @classmethod
+    def last_stats(cls, timeout=3):
+        # Newest JSON datagram on the first stats socket, waiting for one.
+        s, last, t0 = cls.stats_socks[0], None, time.time()
+        while last is None and time.time() - t0 < timeout:
+            try:
+                while True: last = s.recv(65536)
+            except BlockingIOError:
+                if last is None: time.sleep(0.05)
+        assert last is not None, 'no stats datagram:\n' + cls.err()
+        return json.loads(last)
+
+    @staticmethod
+    def frames_out(st):
+        # The sideport fields StatsExporter writes from StatsInput::frames_clean / frames_truncated.
+        return st['link']['video']['clean'] + st['link']['video']['truncated']
+
+    def wait_for(self, cond, secs):
+        t0 = time.time()
+        while not cond():
+            self.assertLess(time.time() - t0, secs, 'timed out:\n' + self.err())
+            time.sleep(0.05)
+
+    def udp(self, port, msg):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(2)
+        try:
+            s.sendto(msg.encode(), ('127.0.0.1', port))
+            return s.recv(4096).decode().strip()
+        finally:
+            s.close()
+
+    def test_boots_relay_only(self):
+        self.assertIn('cards: no USB radio; running relay-only (1 relay)', self.err())
+        self.assertIn(f'cards: card 0 = relay 127.0.0.1:{self.relay.port}', self.err())
+        self.assertIsNone(self.proc.poll())
+
+    def test_never_touches_usb(self):
+        self.assertNotIn('cards: scanning USB', self.err())
+        self.assertNotRegex(self.err(), r'cards: card \d+ = [0-9a-f]{4}:[0-9a-f]{4} at usb')
+        fd_dir = f'/proc/{self.proc.pid}/fd'
+        fds = [os.readlink(os.path.join(fd_dir, n)) for n in os.listdir(fd_dir)]
+        self.assertFalse([d for d in fds if d.startswith('/dev/bus/usb')], fds)
+
+    def test_relay_owned_and_tuned(self):
+        self.wait_for(lambda: self.relay.tuned == (136, 2), 5)
+
+    def test_transmits_while_searching(self):
+        self.wait_for(lambda: TX in self.relay.types(), 5)
+
+    def test_stats_sideport(self):
+        st = self.last_stats()
+        self.assertEqual(st['v'], 1)
+        self.assertEqual(len(st['cards']), 1)
+        self.assertEqual(st['link']['state'], 'beaconing')
+        self.assertEqual(st['link']['channel'], 136)
+
+    def test_counts_relay_frames_but_emits_no_video(self):
+        a = self.last_stats(); time.sleep(1.0); b = self.last_stats()
+        self.assertGreater(b['cards'][0]['frames'], a['cards'][0]['frames'])
+        self.assertEqual(self.frames_out(b), 0)
+        # The zero above only means something if video bodies reached the
+        # session gate: a stream is listed once it has bodies, and the gap
+        # timeout adapts away from its configured floor as frames arrive.
+        self.assertTrue(b['link']['streams'], b['link'])
+        floor = int(re.search(r'^frame_gap_timeout_ms\s*=\s*(\d+)', self.cfg_text, re.M).group(1))
+        self.assertNotEqual(b['link']['video']['gap_ms'][0], floor)
+        self.assertNotRegex(self.err(), r'au_ring \S+ unusable; disabled')
+
+    def test_survives_garbage_frames(self):
+        time.sleep(1.0); self.assertIsNone(self.proc.poll())
+
+    def test_live_config_get_set(self):
+        self.assertEqual(self.udp(8402, 'get link.nack.enable'), 'ok true')
+        self.assertEqual(self.udp(8402, 'set link.nack.enable = false'), 'ok')
+        self.assertEqual(self.udp(8402, 'get link.nack.enable'), 'ok false')
+
+    def test_cal_control_while_unlinked(self):
+        self.assertTrue(self.udp(8400, 'status').startswith('ok '))
+        self.assertTrue(self.udp(8400, 'start').startswith('err '))
+        self.assertEqual(self.udp(8400, 'abort'), 'ok nothing running')
+
+
+class NoUsbStartup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def run_gs(self, cfg):
+        return subprocess.run([MABURGS, '-c', cfg, '--no-usb'], capture_output=True,
+                              text=True, timeout=2)
+
+    def test_no_relays_exits_1(self):
+        p = self.run_gs(write_cfg(self.tmp, 'gs.toml', []))
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn('error: no supported radio found on USB and no radio.relays', p.stderr)
+        self.assertNotIn('cards: scanning USB', p.stderr)
+
+    def test_explicit_cards_exits_2(self):
+        p = self.run_gs(write_cfg(self.tmp, 'gs.toml', [], cards=True))
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn('error: --no-usb needs radio.cards empty', p.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

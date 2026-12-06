@@ -4,7 +4,8 @@ import socket, struct, subprocess, sys, threading, time, unittest, json
 import tempfile, os, atexit
 
 WEBGS = sys.argv.pop(1) if len(sys.argv) > 1 else 'build/web/webgs'
-FRAME, HELLO, TUNE, STATUS, TX = 1, 2, 3, 4, 5
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tests', 'integration'))
+from fake_relay import FRAME, HELLO, TUNE, STATUS, TX, hdr, status, qos_frame, FakeRelay
 
 def overlay(text):
     f = tempfile.NamedTemporaryFile('w', suffix='.toml', delete=False)
@@ -29,55 +30,6 @@ LINK20 = ('\n[link]\nstatic_mcs = -1\nstatic_bw = 20\nmax_mcs = 7\n'
 OVERLAY_GS20 = overlay('[radio]\nchannels = [165]\nchannel = 165\n' + LINK20)
 OVERLAY_SP20 = overlay('[radio]\nchannels = [165]\nchannel = "auto"\n' + LINK20)
 
-def hdr(t): return struct.pack('<HBB', 0x524D, 4, t)
-def status(state, ch, sec, you_own, tune_id=0):
-    # v4 STATUS is 51 bytes: the v3 47-byte layout (header + tune_id/state/
-    # channel/sec/owner/you_own + 9 zeroed u32 counters) plus tx_scan_drop
-    # (u32) appended at offset 47. No SURVEY feed needed for this test.
-    return hdr(STATUS) + struct.pack('<HBBBBB', tune_id, state, ch, sec, 1, you_own) + b'\0' * 40
-def qos_frame(seq, dot_seq):
-    d = bytes([0x88, 0, 0, 0]) + b'\xff' * 6 + bytes([0x57, 0x42, 0x75, 0x05, 0xd6, 0x00]) * 2
-    d += struct.pack('<H', dot_seq << 4) + b'\0\0' + bytes(range(40))
-    return hdr(FRAME) + struct.pack('<IBBBBbbbbI', seq, 136, 2, 0x04, 4, -40, -42, -95, -95, seq) + d
-
-class FakeRelay:
-    def __init__(self, own=True, answer=True, tune_fail=False):
-        self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.s.bind(('127.0.0.1', 0)); self.port = self.s.getsockname()[1]
-        self.own, self.answer, self.stop = own, answer, False
-        self.tune_fail = tune_fail
-        self.stolen = False   # another client took ownership mid-session
-        self.got, self.peer, self.tuned = [], None, None
-        threading.Thread(target=self.run, daemon=True).start()
-    def steal(self):
-        # Another UDP subscriber takes ownership: the relay stays tuned on
-        # our channel (state 0), but you_own flips to 0 for us.
-        self.own = False
-        self.stolen = True
-    def run(self):
-        self.s.settimeout(0.05); seq = 0
-        while not self.stop:
-            try:
-                b, a = self.s.recvfrom(4096); self.peer = a; self.got.append(b)
-                t = b[3]
-                if t == TUNE: self.tuned = (b[6], b[7])
-                if self.answer and t in (HELLO, TUNE):
-                    if self.tune_fail:
-                        # State 2 (mid-retune/refused) on a channel other
-                        # than what was requested: we own the relay but it
-                        # never reaches our channel/sec.
-                        self.s.sendto(status(2, 100, 0, 1), a)
-                    elif self.stolen:
-                        ch, sec = self.tuned or (0, 0)
-                        self.s.sendto(status(0, ch, sec, 0), a)
-                    else:
-                        ch, sec = self.tuned or (0, 0)
-                        self.s.sendto(status(0 if self.own else 3, ch, sec, 1 if self.own else 0), a)
-            except socket.timeout: pass
-            if self.peer and self.answer and self.own:
-                for _ in range(20):
-                    self.s.sendto(qos_frame(seq, seq & 0xFFF), self.peer); seq += 1
-    def types(self): return [b[3] for b in self.got]
 
 # w=None (the default) omits --w, so the CLI derives the width from the
 # overlay's [link] (maburgs::derived_width) instead of asserting one that
