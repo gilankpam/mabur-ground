@@ -88,10 +88,10 @@ Doc rules:
 | auto channel selection over a shared channel set, remembered channel, boot hop, pinned mode, which knob drives which piece (search/measure/relocate/verdict/hop), scan.log | `docs/channel-select.md` |
 | in-flight channel hop, verdict, dwells, hop_restore | `docs/inflight-channel-hop.md` |
 | the GS link logic (`GsCore`), the host contract (`GsHost`/`GsLogs`/`GsOpts`, the loop order, the clocks, threads), writing a host | `docs/gs-core.md` |
-| the shared channel/hop wiring (`ChannelCore`), its seams into `GsCore` and the web GS (both drive it), the test fakes | `gs/src/channel_core.h` (header comment) + `docs/channel-select.md` "Where the code lives" |
+| the shared channel/hop wiring (`ChannelCore`), its seams into `GsCore` (its one driver; the web GS hosts `GsCore`), the test fakes | `gs/src/channel_core.h` (header comment) + `docs/channel-select.md` "Where the code lives" |
 | live GS settings (set/get on 8402/8403), writing the GS TOMLs from a running daemon, gsparam.py | `docs/gs-live-config.md` |
 | the goggles settings menu (buttons, rows, what each row sets, `[input.<button>]`, `[menu]`) | `docs/gs-menu.md` |
-| the browser GS / spotter (web/), WebUSB+WASM build, LinkHealthAssembler sharing, channel set form, CHANNEL line, spotter follower | `docs/web-gs.md` |
+| the browser GS / spotter (web/): `WebGs` as a host of `GsCore`, the replay and its control trace, WebUSB+WASM build, channel set form, CHANNEL line, spotter follower | `docs/web-gs.md` |
 | the Orange Pi Zero 2W GS (H618): the v4l2req decoder (V4l2ReqBackend, libav v4l2request → Cedrus), MABUR_PLAYER_DECODER, build stage 7, what the board cannot do | `docs/opi-zero2w.md` |
 | the CPE510 relay card (mabur-relay protocol v4, maburgs RemoteCard + radio.relays, web GS relay mode, relay TX, interference sweep/hop on a relay) | `docs/cpe510-relay.md` |
 | ladder rungs, promote/demote, s3 probes, fade, attribution, RCF drain, the drone's encoder verbs + IDR pacing, the disarmed low-power mode | `../mabur/docs/link-adaptation.md` |

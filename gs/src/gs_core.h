@@ -289,7 +289,7 @@ class GsCore {
   std::vector<bool> snr_ok;
   // Ladder input: every window/tracker feeding
   // LinkHealth lives in LinkHealthAssembler (gs/src/link_health.h), shared
-  // with the web GS. The hop verdict's own s1 loss window is ChannelCore's.
+  // with the web spotter. The hop verdict's own s1 loss window is ChannelCore's.
   maburgs::LinkHealthAssembler lha{
       maburgs::LinkHealthCfg{n_cards, probe_bpb, probe_block_payload, snr_ok}};
 

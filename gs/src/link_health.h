@@ -1,9 +1,9 @@
 #pragma once
 // LinkHealthAssembler — the ladder's per-tick input (LinkHealth), assembled
 // from the Aggregator's decoder counters, its per-card RF pools and the
-// probe stream. Shared by GsCore's control loop and
-// the web GS so the web GS feeds the SAME windows the same way and its ladder behaves
-// exactly like maburgs's.
+// probe stream. Shared by GsCore's control loop (which the web GS hosts)
+// and the web spotter, so every front end reads the SAME windows the same
+// way and the web GS's ladder behaves exactly like maburgs's.
 //
 // Call order per core-loop iteration, as GsCore does it:
 //   tick(now_ms, agg, inputs)  -- after the drain + fstream.poll

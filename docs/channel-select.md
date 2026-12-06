@@ -190,8 +190,8 @@ sideport). The decision units are
 `ChannelPlan`, `BootPick`, `ChannelScout`, `HopVerdict`, `HopRanker`,
 `HopController` and `InflightScout`; a calibration run's pick reaches
 the core through `CalPicker` (`gs/src/cal_picker.h`, scored by
-`gs/src/cal_round_pick.h`). The browser GS drives the same
-`ChannelCore` (`web/src/web_gs.cpp`; `docs/web-gs.md`). Design:
+`gs/src/cal_round_pick.h`). The browser GS runs the same `ChannelCore`
+inside the `GsCore` it hosts (`web/src/web_gs.cpp`; `docs/web-gs.md`). Design:
 `docs/superpowers/specs/2026-10-04-web-gs-channel-core-design.md`
 (gitignored, local only; this page and `docs/inflight-channel-hop.md` are
 the durable record).
@@ -245,7 +245,7 @@ fa + foreign`), where `tx_frames_during_observe` is the control-frame
 counter delta over the observe span (`ChannelScout::set_tx_frames()`, fed
 `ctrl_sent_total_`, incremented once per successful control send across
 every card) and `k` (`leak_per_frame`) is a **compiled constant**, `1.0`
-(`gs/src/gs_core.cpp`, and `web/src/web_gs.cpp` for the browser GS), not a
+(`gs/src/gs_core.cpp`, which the browser GS hosts too), not a
 config key. The leak is uniform across candidates, so it biases only the
 stay-or-move comparison, and `pick_margin_pct` absorbs the residual. `k` is
 provisional: bench row 7 could not fit it ("Open items").
@@ -328,8 +328,8 @@ reach it.
 - **A version mismatch stops the search too.** A drone at another RC
   version is found the same way, and the plan counts it as linked
   (`ChannelTickIn::version_mismatch`), so the cards stay on its channel
-  instead of scanning on and the OSD's `UPD?` is steady (the web GS feeds
-  the same input). No RCFs go out and no hop runs; the state ends on the
+  instead of scanning on and the OSD's `UPD?` is steady (the web GS hosts
+  the same core). No RCFs go out and no hop runs; the state ends on the
   first verified same-version ack, or falls back to BEACONING after three
   keep-alive periods with no verified other-version ack, and the search
   resumes `search_after_ms` later as after any loss.

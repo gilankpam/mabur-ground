@@ -212,8 +212,11 @@ across cards excludes it:
   the player counts a relay card as heard on RSSI alone.
 
 The aggregator still folds whatever SNR arrives; nothing exports or decides
-on it for a `!snr_ok` card. The web GS still displays `RelayClient`'s
-derived figure through its own assembler.
+on it for a `!snr_ok` card. The web GS in GS mode hosts the same core, so on
+a relay its SNR reads null as on `maburgs`, and so does its RSSI: the page
+shows the link labels, which come from one `snr_ok` card or from none. A
+web spotter's assembler has no per-card `snr_ok` list, so a spotter on a
+relay still shows `RelayClient`'s derived figure as its SNR.
 
 **Several relays.** `relays` is a list and the code builds one `RemoteCard`
 per entry, but the CPE firmware fixes every unit at `10.83.11.1` with its
@@ -482,8 +485,9 @@ name once the user allows local network access — see `docs/web-gs.md`,
 
 - **Multi-relay on hardware**: needs a second CPE and per-device addressing
   in `mabur-openwrt` (every unit ships at `10.83.11.1` with its own DHCP).
-- **Web GS showing the relay's SNR as "RSSI above floor"** (its own
-  assembler).
+- **Web GS on a relay shows neither SNR nor RSSI in GS mode** (the link
+  labels need an `snr_ok` card; the relay's own RSSI is not shown apart from
+  them), while a spotter shows the relay's SNR as "RSSI above floor".
 - **wss for phones at capped rungs** (the mbedTLS test server hung in the
   handshake against OpenSSL clients — solve first).
 - `RemoteCard::tick()` should log `tune failed` (RelayClient::tune_failed /

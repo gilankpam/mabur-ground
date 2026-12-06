@@ -1,7 +1,8 @@
 #pragma once
 // Spotter: the browser GS's passive mode. It receives the link another GS
-// flies and transmits nothing: there is no send path by construction
-// (Io::send is never read) and no rendezvous, ladder or slotter exists.
+// flies and transmits nothing: there is no send path by construction (it
+// holds no GsCore and never calls a card's send_control) and no rendezvous,
+// ladder or slotter exists.
 //
 // The receive path is maburgs's own RxPath (gs/src/rx_path.h): Aggregator
 // (FEC) -> FrameStream -> Io::on_au, without the session gate (there is no
