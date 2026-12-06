@@ -1085,7 +1085,7 @@ w60}}` as JSON. Segments:
 |---|---|---|
 | Control RTT (EWMA / min) | `RttEstimator`: RCF seq echoed back in `Telem`, clock-sync-free | GS |
 | USB lateness p99/max | host arrival time − chip TSF, above the window's own minimum (`UsbLate`, `gs/src/usb_late.h`, read by `web_main.cpp`) | both (USB radio) |
-| FEC/assembly | first body seen for the AU → AU complete, both timestamps on the core clock (`AuLatMeta`, `gs/src/au_ring.h`, stamped by `FrameStream`) | both |
+| FEC/assembly | first body seen for the AU → AU complete. The start is the first body's arrival stamp (`AuLatMeta::t_first_us`, `gs/src/au_ring.h`, stamped by `FrameStream`). The end differs by mode: GS mode reads the clock when the core emits the AU, so time the bodies wait in the receive queue during a slow loop pass counts here, as in `maburgs`; Spotter takes the newest body arrival stamp, which leaves that wait out | both |
 | Hand-off | AU complete (core/worker thread) → page receives it, both sides aligned to `performance.timeOrigin` | both |
 | Decode | `VideoDecoder` chunk submit → decoded output callback | both |
 | Present | decoded output → the first `requestAnimationFrame` after `drawImage`. This is an **estimate**, not `requestVideoFrameCallback`'s presentation time, because MSE/DRM-level present timestamps are not exposed to a WebCodecs canvas path. A hidden tab suspends rAF, so its callback only runs once the tab is visible again. A callback that fires >1000 ms after its `drawImage` is therefore dropped rather than counted (`isStalePresentSample()`, `web/ui/src/lib/logic.mjs`) | both |
