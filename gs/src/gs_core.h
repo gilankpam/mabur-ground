@@ -94,6 +94,17 @@ class GsCore {
   void set_snr_off(int16_t off);
   void player_refresh(const std::string& r, uint64_t now_ms);
   std::optional<std::string> extra_verb(const std::string& v, const std::string& r);
+  void param_refresh(uint64_t now_ms);  // a new parameter list round, held rows kept
+
+  // What a host reads back; core thread only.
+  const maburgs::VrxController& vrx_controller() const { return vrx; }
+  const maburgs::ParamHost& parameters() const { return params; }
+  const maburgs::RttEstimator& rtt() const { return rtt_est; }
+  const maburgs::LinkHealth& link_health() const { return last_health; }  // the ladder input of the last tick
+  const std::optional<mabur::rc::Telem>& telem() const { return latest_telem.t; }  // the last one parsed
+  uint64_t telem_rx_ms() const { return latest_telem.rx_ms; }
+  struct TxCounts { uint64_t sends = 0, rcf = 0, nack = 0; };
+  TxCounts tx_counts() const { return tx_; }  // control frames past the scout gate
 
   // Live config: the link half of each GsApplyHooks entry.
   std::optional<std::string> set_pin(uint8_t ch);
@@ -133,6 +144,8 @@ class GsCore {
   };
 
   void send_control_frame(const maburgs::SlotFrame& f);
+  maburgs::LinkHealth last_health;
+  TxCounts tx_;
   void rx_begin_frame(const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t nslices);
   void rx_frame_data(const uint8_t* d, size_t n);
   void rx_end_frame(bool c, const maburgs::AuLatMeta& lat);

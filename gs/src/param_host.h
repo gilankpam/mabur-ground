@@ -35,6 +35,8 @@ class ParamHost {
   // on its own), then ticks it.
   void tick(bool in_session, uint32_t vtx_nonce, uint64_t now_ms);
   void on_packet(const uint8_t* p, size_t n, uint64_t now_ms);
+  // A new list round, held rows kept (ParamClient::refresh).
+  void refresh(uint64_t now_ms);
   // "vtx set <ID> <text>" -> "ok" | "err <why>"; any other verb -> nullopt.
   std::optional<std::string> handle_verb(const std::string& verb, const std::string& rest,
                                          uint64_t now_ms);
