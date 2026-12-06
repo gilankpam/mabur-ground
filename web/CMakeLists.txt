@@ -134,7 +134,7 @@ else()
   target_include_directories(mabur_web_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${PROJECT_SOURCE_DIR}/gs/player/src
     PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
-  target_link_libraries(mabur_web_core PUBLIC mabur_gs_core mabur_common)
+  target_link_libraries(mabur_web_core PUBLIC mabur_gs_host mabur_common)
 
   # webgs CLI: replay (the web_au_parity gate) + live (maburgs's
   # RadioFrontend over libusb + devourer, the same loop the WASM build runs,
