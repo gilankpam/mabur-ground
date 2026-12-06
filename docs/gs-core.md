@@ -209,7 +209,8 @@ for each dwell's observation window (tens of milliseconds per burst).
 `gs/core_sources.cmake` sets `MABUR_GS_CORE_SOURCES`, the portable core's
 source list as absolute paths, so any build tree can `include()` it. In
 this tree `mabur_gs_core` is built from that list alone, and a host that
-wants only the core links only it. `mabur_gs_host` holds the daemon's
+wants only the core links only it; the web GS's WASM page build, a tree of
+its own, compiles the same list. `mabur_gs_host` holds the daemon's
 parts (the AU ring and its doorbell and log, the UDP sink, the debug
 session, the card scan, the live-config applier, the file source, the
 update client and the stats exporter and sink) and links `mabur_gs_core`

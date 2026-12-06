@@ -33,9 +33,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_compile_options(-pthread -fwasm-exceptions)
   add_link_options(-fwasm-exceptions)
   add_subdirectory(${DEVOURER_DIR} ${CMAKE_BINARY_DIR}/devourer EXCLUDE_FROM_ALL)
-  # Receive + control subset. NEVER fec_worker / sw_encoder / uep_encoder
+  # The page builds the portable GS core from its shared source list, plus
+  # the receive + control subset of mabur common and the radio files the page
+  # drives. NEVER fec_worker / sw_encoder / uep_encoder
   # (pthread_setaffinity_np). Undefined mabur symbol at link -> add the
-  # common/src or gs/src file that defines it here.
+  # common/src file that defines it here.
+  include(${GROUND_DIR}/gs/core_sources.cmake)
   add_library(webgs_core STATIC
     src/web_gs.cpp src/spotter.cpp src/osd_screen.cpp src/spotter_follow.cpp src/web_phase.cpp
     ${GROUND_DIR}/gs/player/src/phase_lock.cpp
@@ -53,27 +56,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     ${MABUR_DIR}/common/src/probe_wire.cpp ${MABUR_DIR}/common/src/msp_dp.cpp
     ${MABUR_DIR}/common/src/siphash.cpp ${MABUR_DIR}/common/src/link_key.cpp
     ${MABUR_DIR}/common/src/nack_tracker.cpp ${MABUR_DIR}/common/src/ota_mav.cpp
-    ${GROUND_DIR}/gs/src/aggregator.cpp ${GROUND_DIR}/gs/src/frame_stream.cpp
-    ${GROUND_DIR}/gs/src/rx_path.cpp
-    ${GROUND_DIR}/gs/src/slice_assembler.cpp
-    ${GROUND_DIR}/gs/src/frame_file_source.cpp ${GROUND_DIR}/gs/src/config.cpp
-    ${GROUND_DIR}/gs/src/link_health.cpp ${GROUND_DIR}/gs/src/probe_track.cpp
-    ${GROUND_DIR}/gs/src/ladder_residual.cpp ${GROUND_DIR}/gs/src/vrx_controller.cpp
-    ${GROUND_DIR}/gs/src/rendezvous.cpp ${GROUND_DIR}/gs/src/ladder_controller.cpp
-    ${GROUND_DIR}/gs/src/rung_store.cpp ${GROUND_DIR}/gs/src/rcf_slot.cpp
-    ${GROUND_DIR}/gs/src/rtt_estimator.cpp ${GROUND_DIR}/gs/src/dot11.cpp
-    ${GROUND_DIR}/gs/src/uplink_delivery.cpp
-    ${GROUND_DIR}/gs/src/mav_tunnel.cpp ${GROUND_DIR}/gs/src/param_client.cpp
-    ${GROUND_DIR}/gs/src/msp_sink.cpp
+    ${MABUR_DIR}/common/src/cal_mav.cpp
+    ${MABUR_GS_CORE_SOURCES}
+    ${GROUND_DIR}/gs/src/dot11.cpp
     ${GROUND_DIR}/gs/src/relay_wire.cpp ${GROUND_DIR}/gs/src/relay_client.cpp
-    ${GROUND_DIR}/gs/src/channel_core.cpp ${GROUND_DIR}/gs/src/channel_plan.cpp
-    ${GROUND_DIR}/gs/src/channel_scout.cpp ${GROUND_DIR}/gs/src/channel_ranker.cpp
-    ${GROUND_DIR}/gs/src/boot_pick.cpp ${GROUND_DIR}/gs/src/hop_controller.cpp
-    ${GROUND_DIR}/gs/src/hop_ranker.cpp ${GROUND_DIR}/gs/src/hop_verdict.cpp
-    ${GROUND_DIR}/gs/src/inflight_scout.cpp ${GROUND_DIR}/gs/src/pair_pick.cpp
     ${GROUND_DIR}/gs/src/radio_frontend.cpp ${GROUND_DIR}/gs/src/card_scan_usb.cpp
-    ${GROUND_DIR}/gs/src/remote_card.cpp ${GROUND_DIR}/gs/src/window_sampler.cpp
-    ${GROUND_DIR}/gs/src/width_param.cpp)
+    ${GROUND_DIR}/gs/src/remote_card.cpp ${GROUND_DIR}/gs/src/frame_file_source.cpp)
   target_include_directories(webgs_core PUBLIC src ${MABUR_DIR}/common/include
     ${GROUND_DIR}/gs/src ${GROUND_DIR}/gs/player/src ${GROUND_DIR}/third_party ${MABUR_DIR}/third_party ${DEVOURER_DIR}/src)
   target_compile_options(webgs_core PRIVATE -O3)
@@ -135,13 +123,14 @@ else()
   target_include_directories(mabur_web_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${PROJECT_SOURCE_DIR}/gs/player/src
     PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
-  target_link_libraries(mabur_web_core PUBLIC mabur_gs_host mabur_common)
+  target_link_libraries(mabur_web_core PUBLIC mabur_gs_core mabur_common)
 
   # webgs CLI: replay (the web_au_parity gate) + live (maburgs's
   # RadioFrontend over libusb + devourer, the same loop the WASM build runs,
   # or --relay: RemoteCard over UDP to a CPE510 mabur-relay).
+  # mabur_gs_host only for the replay's FrameFileSource.
   add_executable(webgs src/web_main.cpp)
-  target_link_libraries(webgs PRIVATE mabur_web_core mabur_gs_radio mabur_gs_dot11 mabur_gs_relay devourer pthread)
+  target_link_libraries(webgs PRIVATE mabur_web_core mabur_gs_host mabur_gs_radio mabur_gs_dot11 mabur_gs_relay devourer pthread)
   target_include_directories(webgs PRIVATE ${DEVOURER_DIR}/src ${PROJECT_SOURCE_DIR}/gs/src)
   target_compile_definitions(webgs PRIVATE WEBGS_LIVE=1
     MABUR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

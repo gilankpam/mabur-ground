@@ -1584,8 +1584,10 @@ policy), without its session gate, plus the follower. Both implement
 `web/src/engine.h`'s `Engine`, the four calls the glue's loop makes:
 `begin_pass` before draining the RX queue (the cards' ticks, then, in GS
 mode, `GsCore::begin_pass`), `on_rx` per body with the batch's drain stamp,
-`tick` after, and `stats`. `web/CMakeLists.txt`'s `webgs_core` links only the
-receive + control subset of `mabur_common`, never `fec_worker` /
+`tick` after, and `stats`. The host build's `mabur_web_core` links
+`mabur_gs_core`; the WASM page build (`web/CMakeLists.txt`'s `webgs_core`)
+compiles the same `gs/core_sources.cmake` list, the page's radio files and
+only the receive + control subset of `mabur_common`, never `fec_worker` /
 `sw_encoder` / `uep_encoder`, which call `pthread_setaffinity_np` and do not
 build under Emscripten. The dot11 frame-building/parsing pure functions
 (`build_control_frame`, foreign-SA drop, CRC-fail pass-through) live in
