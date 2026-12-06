@@ -63,7 +63,7 @@ class VrxController {
   std::optional<Out> step(double now_ms, const LinkHealth& health);
   const OpPoint& cur_op() const;
   // The ladder controller itself, for the sideport link.ctl block and
-  // the "ctl: rung a->b" transition line in main.cpp. Exists even in pin
+  // the "ctl: rung a->b" transition line in gs_core.cpp. Exists even in pin
   // mode (constructed unconditionally) but is never ticked/updated there.
   const LadderController& ctl() const { return ctrl_; }
   VrxState link_state() const;

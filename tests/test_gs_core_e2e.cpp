@@ -1,0 +1,849 @@
+// The ground station's link logic as it flies -- the real GsCore, unthreaded
+// on a fake clock, over two fake cards -- against the drone's real RcAgent.
+// The test is the host: it owns the clock, the cards and the air between
+// the two ends, and drives the core's pass the way the daemon's loop does
+// (begin_pass, the drain through on_rx, tick). Link state is read only
+// through what a host sees: fill_stats, the GsHost captures and the cards.
+//
+// The drone side transcribes maburd where the core depends on it: the RX
+// gate (our version, or a frozen DISC / T_MAV of any version; T_NACK
+// dropped), agent.tick every 100 ms, a Telem built with make_telem the way
+// agent_thread.cpp's send_telem fills it, and -- for the calibration tests
+// -- the wall path of the MAV thread and TX writer (tests/test_cal_e2e.cpp
+// transcribes the whole of it).
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "body_gen.h"
+#include "cal_control.h"
+#include "cal_sweep.h"
+#include "config.h"
+#include "ctl_log.h"
+#include "fake_link_card.h"
+#include "fec_log.h"
+#include "gs_core.h"
+#include "gs_host.h"
+#include "log_writer.h"
+#include "mabur/cal_mav.h"
+#include "mabur/link_key.h"
+#include "mabur/mav.h"
+#include "mabur/rc_proto.h"
+#include "mav_component.h"
+#include "mtest.h"
+#include "probe_log.h"
+#include "rc_agent.h"
+#include "rc_at_version.h"
+#include "refresh_requester.h"
+#include "scan_log.h"
+#include "telemetry.h"
+
+namespace {
+
+namespace rc = mabur::rc;
+namespace cal = mabur::cal;
+using mabur::RcAgent;
+using State = maburgs::CalSession::State;
+
+struct LoopActuator : mabur::Actuator {
+  std::vector<std::vector<uint8_t>> controls;
+  std::vector<bool> record_calls;
+  void apply_op(const mabur::AppliedOp&) override {}
+  void send_control(const std::vector<uint8_t>& b) override { controls.push_back(b); }
+  bool set_bitrate_kbps(int) override { return true; }
+  bool set_roi_qp(int) override { return true; }
+  bool set_fps(int) override { return true; }
+  void request_idr() override {}
+  void retune(uint8_t, const char*) override {}
+  bool set_record(bool on) override {
+    record_calls.push_back(on);
+    return true;
+  }
+};
+
+// tests/test_link_auth_e2e.cpp's drone, on the default key.
+mabur::Config drone_cfg() {
+  mabur::Config cfg;
+  cfg.link.key = mabur::kDefaultLinkKey;
+  cfg.link.failsafe_ms = 1000;
+  cfg.link.rendezvous_ms = 30000;
+  cfg.link.tick_ms = 100;
+  cfg.link.move_confirm_ms = 2000;
+  cfg.encoder.airtime_budget = 0.65;
+  cfg.encoder.bitrate_min_kbps = 1000;
+  cfg.encoder.bitrate_max_kbps = 20000;
+  cfg.encoder.roi_threshold_kbps = 3000;
+  cfg.encoder.roi_qp_low = 8;
+  cfg.encoder.roi_qp_normal = 0;
+  cfg.radio.channels = {136, 149, 161};
+  cfg.venc.core.fps = 60;
+  cfg.msp.enable = true;
+  cfg.low_power.enable = true;
+  cfg.low_power.bitrate_kbps = 1000;
+  cfg.low_power.fps = 15;
+  cfg.low_power.stale_ms = 2000;
+  return cfg;
+}
+
+maburgs::Config gs_config() {
+  maburgs::Config c = maburgs::load_config(MABUR_SOURCE_DIR "/gs/bundle/maburgs.default.toml");
+  c.link.key = mabur::kDefaultLinkKey;  // the bundle's key file may exist on the host
+  c.radio.channels = {136, 149, 161};
+  c.radio.pin = 136;
+  return c;
+}
+
+// As tests/test_drone_ota_e2e.cpp builds it: a ground app's HEARTBEAT.
+std::vector<uint8_t> heartbeat() {
+  mavlink_message_t msg;
+  mavlink_msg_heartbeat_pack(255, 190, &msg, MAV_TYPE_GCS, MAV_AUTOPILOT_INVALID, 0, 0,
+                             MAV_STATE_ACTIVE);
+  uint8_t buf[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t n = mavlink_msg_to_send_buffer(buf, &msg);
+  return std::vector<uint8_t>(buf, buf + n);
+}
+
+// What the host's video sink saw (tests/test_rx_path.cpp's Rec).
+struct Rec {
+  int begins = 0;
+  std::vector<std::vector<uint8_t>> aus;
+  std::vector<bool> complete;
+  int n_complete() const {
+    int n = 0;
+    for (bool c : complete) n += c ? 1 : 0;
+    return n;
+  }
+};
+
+// --- the calibration drone's seams (tests/test_cal_e2e.cpp) ---------------
+
+constexpr std::array<int8_t, 8> kTrueWalls = {63, 63, 63, 63, 44, 26, 24, 20};
+constexpr int kAnchor = 53;
+
+struct SimPower : mabur::CalSweep::PowerCtl {
+  int override_idx = -1;
+  bool diffs_zeroed = false;
+  bool set_index_override(int idx) override {
+    override_idx = idx;
+    return true;
+  }
+  bool zero_rate_diffs() override {
+    diffs_zeroed = true;
+    return true;
+  }
+  int read_anchor_idx() override { return override_idx >= 0 ? override_idx : kAnchor; }
+};
+
+struct FakeWallCtl : mabur::CalSweep::WallCtl {
+  cal::AckResult check_result = cal::AckResult::Accepted;
+  cal::WallResult result = cal::WallResult::Ok;
+  uint32_t measure_ms = 0;
+  uint64_t t0 = 0;
+  bool quiet = false;
+  int steps = 0, starts = 0, finishes = 0, cancels = 0;
+  uint8_t ch = 0, width = 0;
+  std::vector<std::pair<uint8_t, uint8_t>> measured;
+  cal::AckResult check(uint8_t, uint8_t, bool) override { return check_result; }
+  void start(uint8_t channel, uint8_t bw, uint64_t now_ms) override {
+    ++starts;
+    t0 = now_ms;
+    ch = channel;
+    width = bw;
+    steps = 0;
+    quiet = true;
+    measured.emplace_back(channel, bw);
+  }
+  bool step(uint64_t now_ms) override { return ++steps < 3 || now_ms < t0 + measure_ms; }
+  cal::SweepDone finish() override {
+    ++finishes;
+    quiet = false;
+    cal::SweepDone d;
+    d.wall_result = result;
+    d.channel = ch;
+    d.bw = width;
+    if (result == cal::WallResult::Ok) {
+      d.walls = kTrueWalls;
+      d.floor_evm_x10 = -306;
+      d.anchor = kAnchor;
+    }
+    return d;
+  }
+  void cancel() override {
+    if (quiet) ++cancels;
+    quiet = false;
+  }
+};
+
+// A wall run never reaches the capacity actuator.
+struct NoCapacityCtl : mabur::CalSweep::CapacityCtl {
+  bool set_point(uint8_t, uint8_t) override {
+    CHECK(!"a wall run set a capacity point");
+    return false;
+  }
+  mabur::BlastResult blast(const uint8_t*, size_t, uint32_t) override {
+    CHECK(!"a wall run blasted");
+    return {};
+  }
+};
+
+struct CalDrone {
+  mabur::CalSweep sweep{mabur::CalSweepCfg{}};
+  SimPower pwr;
+  NoCapacityCtl cap;
+};
+
+// The debug logs a host opens on one writer, in the build tree's scratch
+// directory.
+struct ScratchLogs {
+  std::string dir;
+  maburgs::LogWriter writer;
+  maburgs::CtlLog ctl;
+  maburgs::ProbeLog probe;
+  maburgs::FecLog fec;
+  maburgs::ScanLog scan;
+  static std::string fresh_dir(const char* root) {
+    ::mkdir(root, 0777);
+    const std::string d = std::string(root) + "/gs_core_e2e";
+    ::mkdir(d.c_str(), 0777);
+    for (const char* f : {"ctl.log", "probe.log", "fec.log", "scan.log"})
+      ::unlink((d + "/" + f).c_str());
+    return d;
+  }
+  ScratchLogs(const char* root, const std::string& ctl_header)
+      : dir(fresh_dir(root)),
+        ctl(writer, dir, ctl_header),
+        probe(writer, dir, 4),
+        fec(writer, dir),
+        scan(writer, dir, "channels=136,149,161 mode=pinned") {}
+  maburgs::GsLogs pointers() {
+    maburgs::GsLogs l;
+    l.ctl = &ctl;
+    l.probe = &probe;
+    l.fec = &fec;
+    l.scan = &scan;
+    return l;
+  }
+};
+
+// A debug log's rows: lines whose first field is one record letter (the
+// marker line names the format instead), the second field their t_ms.
+struct LogRows {
+  std::vector<char> kinds;
+  int n = 0, late = 0;  // late: rows stamped at or after the cut-off
+  int n_of(char k) const { return static_cast<int>(std::count(kinds.begin(), kinds.end(), k)); }
+};
+LogRows log_rows(const std::string& path, uint64_t cutoff_ms) {
+  LogRows r;
+  std::ifstream f(path);
+  std::string kind;
+  double t_ms = 0;
+  for (std::string line; std::getline(f, line);) {
+    std::istringstream in(line);
+    if (!(in >> kind >> t_ms) || kind.size() != 1) continue;
+    ++r.n;
+    r.kinds.push_back(kind[0]);
+    if (t_ms >= static_cast<double>(cutoff_ms)) ++r.late;
+  }
+  return r;
+}
+
+// --- the rig ---------------------------------------------------------------
+
+struct Rig {
+  FakeClock clk;
+  maburgs::Config cfg = gs_config();
+  const uint8_t width = maburgs::derived_width(cfg.link);
+  std::array<FakeCard, 2> cards;
+  int cards_set = [this] {
+    for (auto& c : cards) {
+      c.ch = 136;
+      c.width_mhz = width;
+      c.clk = &clk;
+    }
+    return 0;
+  }();
+
+  // Host captures.
+  std::vector<std::string> lines;
+  Rec rec;
+  std::vector<std::vector<uint8_t>> to_peer;
+  int msp_out = 0, drone_restarts = 0;
+  std::vector<uint8_t> stored_channels;
+
+  maburgs::GsHost host = make_host();
+  maburgs::GsLogs logs;
+  maburgs::GsOpts opts = [] {
+    maburgs::GsOpts o;
+    o.threaded = false;
+    return o;
+  }();
+  maburgs::GsCore core{cfg, 136, 2, {&cards[0], &cards[1]}, host, logs, opts};
+
+  // The drone.
+  mabur::Config dcfg = drone_cfg();
+  LoopActuator act;
+  std::unique_ptr<RcAgent> agent = std::make_unique<RcAgent>(dcfg, act);
+  // The first drone has flown a while: its Telem sequence is past the
+  // restart detector's tolerance, so a restart (from 0) is a step back.
+  uint16_t tlm_seq = 500;
+  uint32_t mav_up_counter = 0;
+  uint64_t next_agent_tick = 0, next_telem = 0;
+  std::vector<RcAgent::MavCheck> drone_mav_checks;
+  std::unique_ptr<CalDrone> cal_drone;
+  FakeWallCtl wall;
+
+  // Knobs.
+  uint8_t version = rc::RC_VERSION;  // both directions rewritten to it when not ours
+  bool no_drone = false;
+  int host_reports_dead = -1;  // step() reports this card dead before begin_pass
+  int mute_card = -1;          // the air reaches the GS on the other card only
+  bool dump_next = false;      // the next tick runs with dump_now
+
+  // The air.
+  std::deque<std::vector<uint8_t>> to_gs;      // drone frames, delivered next pass
+  std::deque<mabur::node::RxBody> video;       // stamped bodies, delivered when due
+  std::array<size_t, 2> forwarded{};           // bodies of cards[i].sent already aired
+  uint16_t mac_seq = 0;
+  int sends_while_radio_silent = 0;
+  int fed_aus = 0;  // AUs in the last feed_video
+  // The next feed is a restarted drone's first video: maburd flags every
+  // frame of its first second kFlagDiscont (FramePipeline::mark_discontinuity).
+  bool video_discont = false;
+
+  maburgs::GsHost make_host() {
+    maburgs::GsHost h;
+    h.log = [this](const std::string& l) { lines.push_back(l); };
+    h.video.begin_frame = [this](const mabur::framewire::FrameHdr&, uint8_t, uint8_t) {
+      ++rec.begins;
+      rec.aus.emplace_back();
+    };
+    h.video.frame_data = [this](const uint8_t* d, size_t n) {
+      if (!rec.aus.empty()) rec.aus.back().insert(rec.aus.back().end(), d, d + n);
+    };
+    h.video.end_frame = [this](bool c, const maburgs::AuLatMeta&) { rec.complete.push_back(c); };
+    h.video.frame_tail = [](const uint8_t*, size_t) {};
+    h.drone_restarted = [this](uint16_t, uint16_t) { ++drone_restarts; };
+    h.mav_to_peer = [this](const uint8_t* b, size_t n) { to_peer.emplace_back(b, b + n); };
+    h.msp_out = [this](const uint8_t*, size_t) { ++msp_out; };
+    h.poll_cal = [] {};
+    h.poll_mav = [] {};
+    h.poll_ctl = [](uint64_t) {};
+    h.counters = [] { return maburgs::HostCounters{}; };
+    h.now_ms = [this] { return clk.now_ms(); };
+    h.now_us = [this] { return clk.now_us(); };
+    h.sleep_ms = [this](int ms) { clk.sleep(ms); };
+    h.random_u32 = [] { return 4242u; };
+    h.store_channel = [this](uint8_t ch) {
+      stored_channels.push_back(ch);
+      return true;
+    };
+    return h;
+  }
+
+  FakeCard& card(int i) { return cards[static_cast<size_t>(i)]; }
+
+  void with_cal_drone() { cal_drone = std::make_unique<CalDrone>(); }
+
+  // A new maburd process: a new RcAgent draws a new vtx_nonce, the Telem
+  // sequence and the T_MAV_UP counter start over.
+  void replace_drone() {
+    act.controls.clear();
+    agent = std::make_unique<RcAgent>(dcfg, act);
+    tlm_seq = 0;
+    mav_up_counter = 0;
+    video_discont = true;
+    next_agent_tick = next_telem = clk.now_ms();
+  }
+
+  // --- drone -> GS ---
+
+  // Whatever the drone puts on the air; nothing airs while a wall
+  // measurement holds the radio.
+  void drone_air(const std::vector<uint8_t>& f) {
+    if (wall.quiet) return;
+    to_gs.push_back(f);
+  }
+  // Drone frames at the version knob, as an older drone sends them.
+  void drone_air_at_version(const std::vector<uint8_t>& f, const rc::TagCtx* mav_ctx = nullptr) {
+    if (version == rc::RC_VERSION) return drone_air(f);
+    if (rc::frozen_type(f.data(), f.size()) == rc::T_DISC_ACK)
+      return drone_air(rc_test::ack_at_version(f, version, cfg.link.key));
+    if (mav_ctx) return drone_air(rc_test::mav_at_version(f, version, cfg.link.key, *mav_ctx));
+    drone_air(rc_test::untagged_at_version(f, version));
+  }
+  void drain_act() {
+    for (auto& c : act.controls) drone_air_at_version(c);
+    act.controls.clear();
+  }
+  void send_mav_up(const std::vector<uint8_t>& payload, rc::TagCtx ctx) {
+    rc::Mav m;
+    m.type = rc::T_MAV_UP;
+    m.counter = mav_up_counter++;
+    m.payload = payload;
+    ctx.seq32 = m.counter;
+    drone_air_at_version(rc::pack_mav(m, cfg.link.key, ctx), &ctx);
+  }
+  void send_cal(const cal::CalMsg& msg) {
+    const auto ctx = agent->uplink_ctx(true);
+    if (!ctx) return;
+    send_mav_up(cal::encode(msg, mabur::MavComponent::sys_id(), mabur::MavComponent::comp_id(),
+                            mabur::mav::kChanDroneRx),
+                *ctx);
+  }
+  // A reply to the update-only pair's GS, as maburd's MAV thread sends one.
+  void drone_reply_on_update_lane(const std::vector<uint8_t>& packet) {
+    const auto ctx = agent->update_ctx();
+    REQUIRE(ctx.has_value());
+    send_mav_up(packet, *ctx);
+  }
+
+  // --- GS -> drone: maburd's RX gate, then the agent or the MAV thread ---
+
+  void to_drone(std::vector<uint8_t> b, uint64_t now) {
+    if (no_drone) return;
+    if (version != rc::RC_VERSION) {
+      const int t = rc::frame_type(b.data(), b.size());
+      if (t == rc::T_DISC) b = rc_test::disc_at_version(b, version, cfg.link.key);
+      else if (t == rc::T_MAV)
+        b = rc_test::mav_at_version(b, version, cfg.link.key, agent->update_ctx().value_or(rc::TagCtx{}));
+      else b = rc_test::untagged_at_version(b, version);
+    }
+    const int rc_type = rc::frame_type(b.data(), b.size());
+    const int frozen = rc_type >= 0 ? rc_type : rc::frozen_type(b.data(), b.size());
+    if (!(rc_type >= 0 || frozen == rc::T_DISC || frozen == rc::T_MAV)) return;
+    if (rc_type == rc::T_NACK) return;
+    if (frozen == rc::T_MAV) return drone_mav(b, now);
+    agent->on_rc_frame(b.data(), b.size(), now);
+    drain_act();
+  }
+
+  void drone_mav(const std::vector<uint8_t>& b, uint64_t now) {
+    rc::Mav m;
+    const bool run_open = cal_drone && cal_drone->sweep.active();
+    const auto v = agent->check_mav(b.data(), b.size(), &m, run_open);
+    drone_mav_checks.push_back(v);
+    if (!cal_drone || (v != RcAgent::MavCheck::kOk && v != RcAgent::MavCheck::kOkLatched)) return;
+    if (!cal::all_packets_are_cal(m.payload.data(), m.payload.size())) return;
+    for (auto& msg : cal::decode_all(m.payload.data(), m.payload.size())) {
+      if (const auto* c = std::get_if<cal::SweepCmd>(&msg)) {
+        cal_drone->sweep.on_cmd(*c, now, cal_drone->pwr, wall);
+        if (auto a = cal_drone->sweep.take_ack()) send_cal(*a);
+        (void)cal_drone->sweep.take_refused();
+      } else if (const auto* ab = std::get_if<cal::Abort>(&msg)) {
+        cal_drone->sweep.on_abort(*ab, now, cal_drone->pwr, wall);
+      }
+    }
+  }
+
+  void drone_step(uint64_t now) {
+    if (no_drone) return;
+    if (now >= next_agent_tick) {
+      agent->tick(now, mabur::RadioHealth{});
+      drain_act();
+      next_agent_tick = now + 100;
+    }
+    if (agent->state() == RcAgent::State::LINKED && now >= next_telem) {
+      next_telem = now + 100;
+      mabur::TelemInputs ti;
+      ti.state = static_cast<int>(agent->state());
+      ti.rcf_age_ms = agent->have_feedback() ? now - agent->last_feedback_ms()
+                                             : static_cast<uint64_t>(UINT16_MAX) + 1;
+      if (const auto fseq = agent->last_feedback_seq()) {
+        ti.rcf_seq_echo = *fseq;
+        ti.rcf_seq_echo_valid = true;
+      }
+      ti.rcf_rx = agent->rcf_accepted();
+      ti.chip_caps = rc::CAP_FRAME_WIRE | rc::CAP_TELEMETRY | rc::CAP_CALIBRATE | rc::CAP_MAVLINK;
+      ti.width = width;
+      drone_air_at_version(rc::pack_telem(mabur::make_telem(tlm_seq++, ti)));
+    }
+    if (cal_drone && cal_drone->sweep.active()) {
+      cal_drone->sweep.pump(now, cal_drone->pwr, cal_drone->cap, wall);
+      if (auto d = cal_drone->sweep.take_done()) send_cal(*d);
+    }
+  }
+
+  // --- the host pass ---
+
+  mabur::node::RxBody rx_body(std::vector<uint8_t> body, int card_id, uint16_t seq) {
+    mabur::node::RxBody m;
+    m.card_id = static_cast<uint8_t>(card_id);
+    m.mono_us = clk.now_us();
+    m.rssi[0] = m.rssi[1] = 60;
+    m.snr[0] = m.snr[1] = 40;
+    m.phy_valid = true;
+    m.crc_ok = true;
+    m.mac_seq = seq;
+    m.rx_channel = card(card_id).channel();
+    m.body = std::move(body);
+    return m;
+  }
+  void deliver(const mabur::node::RxBody& m) {
+    for (int c = 0; c < 2; ++c) {
+      if (c == mute_card) continue;
+      mabur::node::RxBody copy = m;
+      copy.card_id = static_cast<uint8_t>(c);
+      copy.rx_channel = card(c).channel();
+      core.on_rx(copy, clk.now_us());
+    }
+  }
+
+  size_t sent_total() const { return cards[0].sent.size() + cards[1].sent.size(); }
+  int sent_of_type_on(int card_i, int type) const {
+    int n = 0;
+    for (const auto& b : cards[static_cast<size_t>(card_i)].sent)
+      n += rc::frame_type(b.data(), b.size()) == type ? 1 : 0;
+    return n;
+  }
+  int sent_of_type(int type) const { return sent_of_type_on(0, type) + sent_of_type_on(1, type); }
+
+  // One 10 ms host pass.
+  void step() {
+    const uint64_t now = clk.now_ms();
+    if (host_reports_dead >= 0) core.on_card_died(host_reports_dead);
+    core.begin_pass(now);
+    while (!to_gs.empty()) {
+      deliver(rx_body(std::move(to_gs.front()), 0, mac_seq++));
+      to_gs.pop_front();
+    }
+    while (!video.empty() && video.front().mono_us <= clk.now_us()) {
+      deliver(video.front());
+      video.pop_front();
+    }
+    // Read after the drain: a SweepDone heard in it ends the silence, and
+    // the session's closing message rightly leaves in this same tick.
+    const bool silent = core.calibration().radio_silent(clk.now_ms());
+    const size_t sent_before = sent_total();
+    core.tick(clk.now_ms(), dump_next);
+    dump_next = false;
+    for (int c = 0; c < 2; ++c) {
+      auto& sent = card(c).sent;
+      for (; forwarded[static_cast<size_t>(c)] < sent.size(); ++forwarded[static_cast<size_t>(c)])
+        if (c != mute_card) to_drone(sent[forwarded[static_cast<size_t>(c)]], clk.now_ms());
+    }
+    drone_step(clk.now_ms());
+    if (silent) sends_while_radio_silent += static_cast<int>(sent_total() - sent_before);
+    clk.ms += 10;
+  }
+
+  void run_ms(uint64_t ms) {
+    const uint64_t end = clk.now_ms() + ms;
+    while (clk.now_ms() < end) step();
+  }
+  void run_until(const std::function<bool()>& done, uint64_t limit_ms) {
+    const uint64_t end = clk.now_ms() + limit_ms;
+    while (clk.now_ms() < end && !done()) step();
+  }
+
+  maburgs::StatsInput stats() {
+    maburgs::StatsInput s;
+    core.fill_stats(s, clk.now_ms());
+    return s;
+  }
+  void link_up() {
+    run_until([&] { return stats().in_session; }, 5000);
+    REQUIRE(stats().in_session);
+  }
+  size_t lines_but_stats() const {
+    size_t n = 0;
+    for (const auto& l : lines) n += l.rfind("stats: ", 0) == 0 ? 0 : 1;
+    return n;
+  }
+  // The index of the first line at or after `from` that contains `s`;
+  // lines.size() when there is none.
+  size_t line_at(const std::string& s, size_t from) const {
+    for (size_t i = from; i < lines.size(); ++i)
+      if (lines[i].find(s) != std::string::npos) return i;
+    return lines.size();
+  }
+  bool has_line(const std::string& s) const {
+    for (const auto& l : lines)
+      if (l.find(s) != std::string::npos) return true;
+    return false;
+  }
+
+  // gen_bodies(n, 10, 0) from now on, both cards; the last AU's timeout has
+  // run when it returns.
+  void feed_video(int n) {
+    fed_aus = n;
+    const uint64_t t0 = clk.now_us();
+    const uint8_t flags = video_discont ? mabur::framewire::kFlagDiscont : 0;
+    video_discont = false;
+    for (auto m : gen_bodies(n, 10, 0, 2400, flags)) {
+      m.mono_us += t0;
+      m.rx_channel = card(0).channel();
+      video.push_back(std::move(m));
+    }
+    while (!video.empty()) step();
+    run_ms(200);
+  }
+  // The first half of the bodies of one more AU of the last feed's stream
+  // (frame_id = its AU count), delivered now.
+  void feed_half_an_au() {
+    std::vector<mabur::node::RxBody> half;
+    for (auto& m : gen_bodies(fed_aus + 1, 10, 0))
+      if (m.mono_us == static_cast<uint64_t>(fed_aus) * 10000) half.push_back(std::move(m));
+    half.resize(half.size() / 2);
+    for (auto& m : half) {
+      m.mono_us = clk.now_us();
+      video.push_back(std::move(m));
+    }
+    step();
+  }
+};
+
+}  // namespace
+
+TEST(links_up_against_the_drone_agent) {
+  Rig r;
+  r.link_up();
+  // The pass that opens the session sends the SESSION keep-alive DISC (its
+  // timer starts at 0); the first RCF, and with it LINKED, is the next pass.
+  r.step();
+  CHECK(r.agent->state() == RcAgent::State::LINKED);
+  CHECK(!r.stats().key_mismatch && !r.stats().version_mismatch);
+  CHECK(r.has_line("maburgs: video tail -> frame wire"));
+  CHECK(r.sent_of_type(rc::T_RCF) >= 1);
+}
+
+TEST(no_video_before_the_session_then_every_au_leaves_complete) {
+  Rig r;
+  r.feed_video(5);
+  CHECK(r.rec.begins == 0);
+  r.link_up();
+  r.feed_video(40);  // a new encoder: AU 0 is an IDR
+  CHECK(r.rec.n_complete() == 40);
+  CHECK(r.rec.aus.back().size() == 2406);  // 6 header bytes + the 2400-byte payload
+  CHECK(r.stats().frames_clean == 40);
+}
+
+TEST(record_wish_and_refresh_request_reach_the_drone) {
+  Rig r;
+  r.link_up();
+  r.core.set_rec_wish(rc::kRecKnown | rc::kRecOn);
+  r.run_ms(500);
+  REQUIRE(!r.act.record_calls.empty());
+  CHECK(r.act.record_calls.back());
+  const char* reason =
+      maburgs::RefreshRequester::reason_name(maburgs::RefreshRequester::Reason(0));
+  r.core.player_refresh(reason, r.clk.now_ms());
+  CHECK(r.has_line(std::string("maburgs: refresh request from the player: ") + reason));
+  r.core.player_refresh("nonsense", r.clk.now_ms());
+  CHECK(r.has_line("maburgs: unknown refresh reason from the player: nonsense"));
+  CHECK(r.stats().refresh.c.requests >= 1);
+}
+
+TEST(wall_calibration_runs_to_done_with_the_air_silent) {
+  Rig r;
+  r.with_cal_drone();
+  r.link_up();
+  r.run_ms(500);  // caps arrive in Telem
+  std::string reply;
+  REQUIRE(maburgs::CalControl::apply("start power20", r.core.calibration(), &reply,
+                                     r.core.calibration_defaults(), r.core.calibration_width()));
+  r.run_until([&] {
+    const auto s = r.core.calibration().state();
+    return s == State::Done || s == State::Failed;
+  }, 60000);
+  CHECK(r.core.calibration().state() == State::Done);
+  CHECK(r.wall.starts == 1);
+  REQUIRE(!r.wall.measured.empty());
+  CHECK(r.wall.measured.front() == std::make_pair(uint8_t{136}, uint8_t{20}));
+  CHECK(r.sends_while_radio_silent == 0);
+  CHECK(r.has_line("maburgs: calibration started -> "));
+}
+
+TEST(version_mismatch_opens_only_the_update_lane) {
+  Rig r;
+  r.version = rc::RC_VERSION - 1;
+  r.run_until([&] { return r.stats().version_mismatch; }, 5000);
+  REQUIRE(r.stats().version_mismatch);
+  CHECK(!r.stats().in_session);
+  CHECK(r.has_line("VERSION MISMATCH -- drone RC"));
+  CHECK(r.sent_of_type(rc::T_RCF) == 0);
+  const auto hb = heartbeat();
+  r.core.mavlink_tunnel().push_outbound(hb.data(), hb.size());
+  r.run_ms(200);
+  // The heartbeat is not update-lane, so the tunnel drops it; what the
+  // drone verifies under the update pair is the GS's ident request.
+  CHECK(r.core.mavlink_tunnel().stats().drop_not_update == 1);
+  REQUIRE(!r.drone_mav_checks.empty());
+  CHECK(r.drone_mav_checks.back() == RcAgent::MavCheck::kOkUpdate);
+  r.drone_reply_on_update_lane(hb);
+  r.run_ms(50);
+  REQUIRE(r.to_peer.size() == 1);
+  CHECK(r.to_peer[0] == hb);
+}
+
+TEST(a_dead_card_moves_tx_to_the_other) {
+  Rig r;
+  r.link_up();
+  r.run_ms(1000);
+  const int tx = r.stats().tx_card, other = 1 - tx;
+  r.card(tx).is_alive = false;
+  r.host_reports_dead = tx;
+  r.mute_card = tx;
+  const int rcfs_before = r.sent_of_type_on(other, rc::T_RCF);
+  r.run_ms(5000);
+  CHECK(r.stats().tx_card == other);
+  // RCFs, not just sends: the SESSION keep-alive DISC goes to both cards.
+  CHECK(r.sent_of_type_on(other, rc::T_RCF) > rcfs_before);
+  CHECK(r.stats().in_session);
+}
+
+TEST(live_sets_reach_the_link) {
+  Rig r;
+  r.link_up();
+  maburgs::Config c = r.cfg;
+  c.link.static_mcs = 2;
+  c.link.static_bw = 20;
+  r.core.set_static(c);
+  r.run_ms(1000);
+  CHECK(r.stats().op.mcs == 2);
+  r.core.set_nack(!r.cfg.link.nack.enable);
+  CHECK(r.stats().nack.enabled == !r.cfg.link.nack.enable);
+  CHECK(r.core.pin_refusal(99).has_value());  // not in radio.channels
+}
+
+TEST(logs_can_be_swapped_between_ticks) {
+  Rig r;
+  uint64_t t_clear = 0;
+  r.link_up();
+  {
+    ScratchLogs l(MABUR_TEST_SCRATCH_DIR, r.core.ctl_header());
+    r.logs = l.pointers();
+    r.run_ms(2500);
+    t_clear = r.clk.now_ms();
+    r.logs = {};
+    r.run_ms(100);
+  }  // logs and writer destroyed, files closed
+  r.run_ms(1000);
+  const std::string dir = std::string(MABUR_TEST_SCRATCH_DIR) + "/gs_core_e2e/";
+  const LogRows ctl = log_rows(dir + "ctl.log", t_clear);
+  CHECK(ctl.n > 0);          // rows, not just the header line
+  CHECK(ctl.late == 0);      // none written after the pointers were cleared
+  const LogRows scan = log_rows(dir + "scan.log", t_clear);
+  CHECK(scan.n_of('V') > 0);
+  CHECK(scan.late == 0);
+}
+
+// maburgs opens and closes its debug-log session from poll_ctl (a live
+// debug_log.enable), inside tick: it nulls the pointers, then frees the logs.
+// Here the logs are freed in the next poll_ctl, so a row written through a
+// pointer the core held past the null lands in the file (a late row) rather
+// than in freed memory.
+TEST(logs_can_be_opened_and_closed_from_a_host_callback) {
+  Rig r;
+  r.link_up();
+  std::unique_ptr<ScratchLogs> l;
+  bool open = true, close = false;
+  uint64_t t_close = 0;
+  r.host.poll_ctl = [&](uint64_t now_ms) {
+    if (open) {
+      l = std::make_unique<ScratchLogs>(MABUR_TEST_SCRATCH_DIR, r.core.ctl_header());
+      r.logs = l->pointers();
+      open = false;
+    } else if (close) {
+      t_close = now_ms;
+      r.logs = {};
+      close = false;
+    } else if (l && !r.logs.ctl) {
+      l.reset();  // the writer flushes and closes the files
+    }
+  };
+  r.run_ms(2500);
+  REQUIRE(l != nullptr);
+  close = true;
+  r.dump_next = true;  // the closing tick also writes a ctl.log S row after poll_ctl
+  r.step();
+  r.step();
+  REQUIRE(l == nullptr);
+  r.run_ms(1000);
+  const std::string dir = std::string(MABUR_TEST_SCRATCH_DIR) + "/gs_core_e2e/";
+  const LogRows ctl = log_rows(dir + "ctl.log", t_close);
+  CHECK(ctl.n > 0);
+  CHECK(ctl.late == 0);
+  const LogRows scan = log_rows(dir + "scan.log", t_close);
+  CHECK(scan.n_of('V') > 0);
+  CHECK(scan.late == 0);
+}
+
+// A restart quick enough to answer the SESSION keep-alive inside
+// link_lost_ms: the GS adopts the new drone without leaving SESSION.
+TEST(drone_restart_drops_the_half_frame_and_relinks) {
+  Rig r;
+  r.link_up();
+  r.feed_video(10);
+  r.feed_half_an_au();
+  REQUIRE(r.rec.begins == 11);  // the half frame is being assembled
+  const int complete = r.rec.n_complete();
+  r.replace_drone();  // a new RcAgent: a new vtx_nonce, tlm_seq from 0
+  r.run_ms(3000);     // the old session's failsafe and the half frame's timeout
+  CHECK(r.rec.n_complete() == complete);  // the half frame never left as complete
+  REQUIRE(r.rec.complete.size() == 11);
+  CHECK(!r.rec.complete.back());  // it ended, as an incomplete AU
+  r.run_until([&] {
+    return r.agent->state() == RcAgent::State::LINKED && r.stats().in_session;
+  }, 30000);
+  REQUIRE(r.stats().in_session);
+  r.feed_video(10);
+  CHECK(r.rec.n_complete() > complete);  // video flows under the new session
+  CHECK(r.drone_restarts == 1);
+}
+
+// A drone silent for longer than link_lost_ms (a maburd restart): the link
+// drops to BEACONING, the video tail goes off and on again.
+TEST(a_silent_drone_restart_drops_the_session_and_relinks) {
+  Rig r;
+  r.link_up();
+  r.feed_video(10);
+  r.feed_half_an_au();
+  REQUIRE(r.rec.begins == 11);  // the half frame is being assembled
+  const int complete = r.rec.n_complete();
+  const size_t at_silence = r.lines.size();
+  r.no_drone = true;  // the old maburd is gone: it neither hears nor sends
+  r.run_ms(1500);     // past link_lost_ms
+  const size_t off = r.line_at("maburgs: video tail -> off (no session)", at_silence);
+  REQUIRE(off < r.lines.size());
+  CHECK(!r.stats().in_session);
+  r.replace_drone();
+  r.no_drone = false;
+  r.run_until([&] {
+    return r.agent->state() == RcAgent::State::LINKED && r.stats().in_session;
+  }, 30000);
+  REQUIRE(r.stats().in_session);
+  CHECK(r.line_at("maburgs: video tail -> frame wire", off) < r.lines.size());
+  CHECK(r.rec.n_complete() == complete);  // the half frame never left as complete
+  REQUIRE(r.rec.complete.size() == 11);
+  CHECK(!r.rec.complete.back());
+  r.feed_video(10);
+  CHECK(r.rec.n_complete() > complete);  // video flows under the new session
+  CHECK(r.drone_restarts == 1);
+}
+
+TEST(unlinked_core_only_beacons) {
+  Rig r;
+  r.no_drone = true;
+  r.run_ms(1000);  // the cards' caps lines and the first beacons
+  const size_t lines = r.lines_but_stats();
+  r.run_ms(9000);
+  CHECK(r.sent_total() > 0);
+  CHECK(r.sent_total() == static_cast<size_t>(r.sent_of_type(rc::T_DISC)));
+  CHECK(r.lines_but_stats() == lines);  // the 1 Hz stats line runs whatever the link
+  CHECK(r.rec.begins == 0);
+}
+
+MTEST_MAIN

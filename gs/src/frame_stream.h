@@ -108,7 +108,7 @@ class FrameStream {
     span_cap_ms_ = cap_ms;
   }
   // The gap timeout in force for `sid` (out-of-range sids read sid 0's).
-  // Also the NACK tracker's per-symbol deadline (main.cpp).
+  // Also the NACK tracker's per-symbol deadline (GsCore).
   uint64_t gap_ms(uint8_t sid) const {
     return gap_ms_[sid <= 1 ? sid : 0];
   }

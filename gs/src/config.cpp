@@ -307,7 +307,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
   c.radio.auto_scan = c.radio.cards.empty();
   if (radio_cards_absent) note_default("radio", "cards", "(auto-scan)");
   // Only an explicit list is a fact at load time. Under auto-scan the count
-  // is hardware, discovered after this returns; main.cpp warns and falls
+  // is hardware, discovered after this returns; GsCore warns and falls
   // back to auto-select when the scan finds fewer cards than the pin.
   // Relays count: they follow the explicit cards (card k+n = relays[n]).
   if (!c.radio.auto_scan &&

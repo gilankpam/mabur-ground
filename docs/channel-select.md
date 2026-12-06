@@ -183,9 +183,10 @@ from.
 ### Where the code lives
 
 Everything this page describes on the GS side is wired inside
-`gs/src/channel_core.{h,cpp}` (`ChannelCore`): `main.cpp` builds one with
-the card roster and calls it at six seams (lifecycle, the rc sink, the
-drain loop, `tick()`, the send path, the sideport). The decision units are
+`gs/src/channel_core.{h,cpp}` (`ChannelCore`): `GsCore`
+(`gs/src/gs_core.cpp`) builds one with the card roster and calls it at six
+seams (lifecycle, the rc sink, the drain loop, `tick()`, the send path, the
+sideport). The decision units are
 `ChannelPlan`, `BootPick`, `ChannelScout`, `HopVerdict`, `HopRanker`,
 `HopController` and `InflightScout`; a calibration run's pick reaches
 the core through `CalPicker` (`gs/src/cal_picker.h`, scored by
@@ -244,7 +245,7 @@ fa + foreign`), where `tx_frames_during_observe` is the control-frame
 counter delta over the observe span (`ChannelScout::set_tx_frames()`, fed
 `ctrl_sent_total_`, incremented once per successful control send across
 every card) and `k` (`leak_per_frame`) is a **compiled constant**, `1.0`
-(`gs/src/main.cpp`, and `web/src/web_gs.cpp` for the browser GS), not a
+(`gs/src/gs_core.cpp`, and `web/src/web_gs.cpp` for the browser GS), not a
 config key. The leak is uniform across candidates, so it biases only the
 stay-or-move comparison, and `pick_margin_pct` absorbs the residual. `k` is
 provisional: bench row 7 could not fit it ("Open items").

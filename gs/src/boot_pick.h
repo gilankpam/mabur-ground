@@ -6,7 +6,7 @@
 namespace maburgs {
 
 // What the boot pick needs from the rest of the core loop this tick. Plain
-// values only: main.cpp fills it from ChannelScout / ChannelPlan /
+// values only: ChannelCore fills it from ChannelScout / ChannelPlan /
 // HopController / VrxController, so every exit below is unit-testable.
 struct BootPickIn {
   double now_ms = 0;

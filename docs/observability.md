@@ -618,7 +618,7 @@ against the probe ([`docs/findings/2026-09-05-probe-blanking-fix.md`](https://gi
 ### `au.log` (`# aulog 7`)
 
 Per-AU meta rows, fed in-process from `AuRingWriter::last_record()`
-(`gs/src/main.cpp`'s FrameStream finish callback; `gs/src/au_log.h`) —
+(`gs/src/main.cpp`'s `host.video.end_frame` callback; `gs/src/au_log.h`) —
 maburgs is the ring WRITER, so the log cannot miss an AU to a ring overrun.
 Twenty columns:
 

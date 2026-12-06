@@ -13,6 +13,7 @@ add_library(mabur_gs_core STATIC
   src/window_sampler.cpp
   src/au_ring_sink.cpp
   src/rx_path.cpp
+  src/gs_core.cpp
   src/config.cpp
   src/gs_config_apply.cpp
   src/card_scan.cpp

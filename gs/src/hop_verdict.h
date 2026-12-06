@@ -64,7 +64,7 @@ struct VerdictOut {
   // The wall-clock span this verdict's counter deltas were gathered over:
   // t_start_ms = the previous window's now_ms (== now_ms on the first
   // window ever), t_ms = this window's now_ms. Carried because a cached
-  // VerdictOut outlives the window that produced it -- main.cpp recomputes
+  // VerdictOut outlives the window that produced it -- ChannelCore recomputes
   // one only every hop.window_ms but feeds HopController every ~10 ms
   // control tick, so the CONSUMER has to be able to tell a fresh verdict
   // from one measured before a hop landed (HopController::verifying_tick,

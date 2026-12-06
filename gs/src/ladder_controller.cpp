@@ -129,11 +129,11 @@ void LadderController::update_probe_gate(const LinkHealth& h, double now_ms) {
     set_probe_state(ProbeGateState::Off, -1, 0.0, now_ms);
     return;
   }
-  // h.probe_rung == pr is always true in practice -- main.cpp fills
-  // health.probe_rung from this same probe_rung() on the same tick -- so
-  // it is a cheap invariant check, not the staleness guard. The real guard
+  // h.probe_rung == pr is always true in practice -- LinkHealthAssembler
+  // fills health.probe_rung from this same probe_rung() on the same tick --
+  // so it is a cheap invariant check, not the staleness guard. The real guard
   // against a sample surviving a profile switch is the 150 ms
-  // probe_loss.blank_until() set at the switch edge (gs/src/main.cpp) plus
+  // probe_loss.blank_until() set at the switch edge (gs/src/link_health.cpp) plus
   // mark_transition()'s streak reset.
   const bool usable = h.probe_valid && h.probe_rung == pr &&
                       h.probe_expected_syms >= static_cast<uint64_t>(cfg_.probe.min_syms);

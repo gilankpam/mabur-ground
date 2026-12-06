@@ -1528,8 +1528,8 @@ constants are pinned by `web/tests/colortrans.test.mjs` (see
 ## Design
 
 The ladder's per-tick input is `LinkHealthAssembler`
-(`gs/src/link_health.h`/`.cpp`), extracted out of `maburgs`'s `main.cpp`
-control loop so both front ends compute the SAME windows the same way:
+(`gs/src/link_health.h`/`.cpp`), extracted out of `maburgs`'s core loop
+(`GsCore`, `gs/src/gs_core.cpp`) so both front ends compute the SAME windows the same way:
 `s1_loss`, `s3_loss`, residuals, probe tracking and RF-label staleness. The
 point is that the web GS's ladder behaves exactly like `maburgs`'s, not
 merely similarly. `maburgs` still owns log writing (ctl/fec/probe logs, the

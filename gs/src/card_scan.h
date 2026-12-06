@@ -59,12 +59,4 @@ bool device_at_port(libusb_device* dev, const ScannedCard& card);
 // "2-1.4" -- the bus-port path, for logs.
 std::string port_name(const ScannedCard& c);
 
-// Resolve a configured radio.tx_card against the cards actually present.
-// Returns -1 (auto-select) when the pin names a card the scan did not find:
-// a missing antenna must not cost the whole uplink, and TxSelector already
-// treats a pinned card that dies the same way.
-inline int effective_tx_card(int configured, int n_cards) {
-  return configured >= 0 && configured < n_cards ? configured : -1;
-}
-
 }  // namespace maburgs
