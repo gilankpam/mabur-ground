@@ -193,6 +193,18 @@ lease's burst on a one-card GS (`observe`), `ChannelCore` runs the burst's
 dwells synchronously inside `tick`, and `tick` blocks in `host.sleep_ms`
 for each dwell's observation window (tens of milliseconds per burst).
 
+## Building it into a host
+
+`gs/core_sources.cmake` sets `MABUR_GS_CORE_SOURCES`, the portable core's
+source list as absolute paths, so any build tree can `include()` it. In
+this tree `mabur_gs_core` is built from that list alone, and a host that
+wants only the core links only it. `mabur_gs_host` holds the daemon's
+parts (the AU ring and its doorbell and log, the UDP sink, the debug
+session, the card scan, the live-config applier, the file source, the
+update client and the stats exporter and sink) and links `mabur_gs_core`
+PUBLIC; `maburgs` and `maburup` link it. The log classes are in the core
+list because the core calls them through `GsLogs`.
+
 ## Tests
 
 - `test_gs_core_e2e` (`tests/test_gs_core_e2e.cpp`): the real core, unthreaded on

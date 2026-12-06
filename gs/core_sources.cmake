@@ -1,0 +1,52 @@
+# The portable GS core: no sockets or USB. Files (and the log writer's
+# thread) come only from the log objects a host builds, and config.cpp reads
+# the TOML a host names; ChannelCore runs its own threads.
+# Absolute paths, so any build tree can include() this file.
+set(MABUR_GS_CORE_SOURCES
+  ${CMAKE_CURRENT_LIST_DIR}/src/gs_core.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/rx_path.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/aggregator.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/frame_stream.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/slice_assembler.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/config.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/vrx_controller.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/rendezvous.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/ladder_controller.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/rung_store.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/ladder_residual.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/link_health.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/probe_track.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/rcf_slot.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/rtt_estimator.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/uplink_delivery.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/tx_selector.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/mav_tunnel.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/param_client.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/param_host.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/width_param.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/drone_ident.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/msp_sink.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/channel_plan.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/boot_pick.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/channel_ranker.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/hop_verdict.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/hop_ranker.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/hop_controller.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/channel_scout.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/pair_pick.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/inflight_scout.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/channel_core.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/window_sampler.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/cal_picker.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/cal_analysis.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/cal_plan.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/auto_walls.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/cal_session.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/cal_wiring.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/cal_log.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/ctl_log.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/scan_log.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/probe_log.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/fec_log.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/log_writer.cpp
+)

@@ -50,7 +50,7 @@ add_library(mabur_player_core STATIC
 target_include_directories(mabur_player_core
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
-target_link_libraries(mabur_player_core PUBLIC mabur_gs_core pthread)
+target_link_libraries(mabur_player_core PUBLIC mabur_gs_host pthread)
 
 # Hardware backends (rockchip mpp decode + libdrm KMS presenter): aarch64
 # cross build only. OFF by default -- the host has neither SDK, and the
