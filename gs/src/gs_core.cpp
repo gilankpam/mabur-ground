@@ -53,7 +53,11 @@ GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<Li
       opts(std::move(gs_opts)),
       fronts(std::move(cards)),
       n_cards(static_cast<int>(fronts.size())),
-      vrx(maburgs::vrx_cfg_from(cfg, start_ch)),
+      vrx([&] {
+        auto vc = maburgs::vrx_cfg_from(cfg, start_ch);
+        vc.rz_nonce = opts.rz_nonce;
+        return vc;
+      }()),
       chan(
           [&] {
             maburgs::ChannelCoreCfg ccfg;
@@ -113,6 +117,9 @@ GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<Li
 // the scout owns its card.
 void GsCore::send_control_frame(const maburgs::SlotFrame& f) {
   if (!chan.may_send(f.card)) return;
+  ++tx_.sends;
+  if (f.stamp_rtt) ++tx_.rcf;
+  if (mabur::rc::frame_type(f.frame.data(), f.frame.size()) == mabur::rc::T_NACK) ++tx_.nack;
   if (opts.gaplog) {
     const uint64_t now_ms = host.now_ms();
     host.log(maburgs::strf(
@@ -382,6 +389,8 @@ const std::vector<mabur::cal::SweepSpec>& GsCore::calibration_defaults() const {
 uint8_t GsCore::calibration_width() const { return cal_width; }
 
 MavTunnel& GsCore::mavlink_tunnel() { return mav_tunnel; }
+
+void GsCore::param_refresh(uint64_t now_ms) { params.refresh(now_ms); }
 
 void GsCore::set_rec_wish(uint8_t wire) { vrx.set_rec_wish(wire); }
 
@@ -767,7 +776,8 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                            maburgs::LinkHealthInputs{vrx.cur_op(), vrx.probe_profile(),
                                                      vrx.ctl().probe_rung()});
   if (lh.probe_tail_ms) rcf_slot.set_probe_tail_ms(*lh.probe_tail_ms);
-  const maburgs::LinkHealth& health = lh.health;
+  last_health = lh.health;
+  const maburgs::LinkHealth& health = last_health;
   // Loss episodes (fec.log): drained every tick whether or not the log is
   // open, so the decoder's closed-episode queue never fills. Stamped with
   // the op and the sid's own commanded overhead as of this tick.

@@ -87,6 +87,14 @@ TEST(a_nonce_change_while_linked_relists) {
   CHECK(r.sent.empty());
 }
 
+TEST(refresh_starts_a_list_round_in_session) {
+  Rig r;
+  link_and_complete_list(r, 0xA1, 1000);
+  REQUIRE(r.h.client().state().list == ParamListState::Complete);
+  r.h.refresh(2000);
+  CHECK(r.h.client().state().list == ParamListState::Pending);
+}
+
 TEST(the_sideport_block_mirrors_the_client) {
   Rig r;
   link_and_complete_list(r, 0xA1, 1000);

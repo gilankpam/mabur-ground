@@ -22,10 +22,6 @@ A **host** owns the process around it and drives it once per loop pass.
   nothing. Everything it needs from the process comes through `GsHost` and
   `GsLogs` (`gs/src/gs_host.h`). `test_gs_core_boundary` enforces this by
   grepping `gs_core.h`/`gs_core.cpp`, comments included.
-- One draw is still its own: the GS rendezvous nonce comes from the
-  process's random device inside the core (`VrxRendezvous`, built with
-  `VrxCfg::rz_nonce` = 0). `rz_nonce` is the seam a host-supplied nonce
-  would go through; `GsHost::random_u32` does not reach it.
 
 ## The host contract
 
@@ -118,7 +114,7 @@ and `sleep_ms`, see Threads):
 | `counters()` | `HostCounters`: AU ring, receive queue and MAVLink peer, for the stats line and the sideport |
 | `now_ms`, `now_us` | the steady clock |
 | `sleep_ms(ms)` | a channel dwell's observation window: on the scout and in-flight threads, and on the core thread when a burst runs there (see Threads) |
-| `random_u32()` | the automatic wall run's run nonces (not the rendezvous nonce, see above) |
+| `random_u32()` | the automatic wall run's run nonces (not the rendezvous nonce: `GsOpts::rz_nonce`) |
 | `store_channel(ch)` | remember the channel; false = could not write |
 
 A drone restart is seen two ways, depending on how long the drone is
@@ -138,7 +134,8 @@ is only that signal, the link does not act on it.
 while a hop is in flight), `threaded` (false: no scout or sampler thread,
 `ChannelCore` steps inline - tests), `store_name` (what the "could not
 write" line calls the remembered-channel store), `cal_log_path` (named on
-the calibration start line).
+the calibration start line), `rz_nonce` (nonzero pins the rendezvous nonce, a
+replay; 0 draws it from the process's random device).
 
 ## Commands and live config
 
@@ -156,8 +153,18 @@ thread. What reaches each in `maburgs`:
 | `set_static`, `replace_ladder` | the static pin and the ladder keys |
 | `set_nack` | `link.nack.enable` |
 | `msp_start`, `msp_stop` | `msp.enable` |
+| `param_refresh(now_ms)` | no daemon caller; the web page's refresh: a new parameter list round, held rows kept |
 | `pinned()`, `ctl_header()` | the host's debug-log headers |
 | `loss_sim()` | `MABUR_LOSS_SIM` builds only: the loss-injection port |
+
+Reads, for a host that shows the link (core thread only):
+
+| Accessor | Returns |
+|---|---|
+| `vrx_controller()`, `parameters()`, `rtt()` | the link controller, the parameter host and the RTT estimator, const |
+| `link_health()` | the ladder input of the last tick |
+| `telem()`, `telem_rx_ms()` | the last parsed drone telemetry and its receive stamp |
+| `tx_counts()` | control frames sent past the scout gate: all, RCFs, NACKs |
 
 Each live-config method changes a live object (`vrx`, `chan`, `nack_on`,
 the MSP sink); the core reads those, never its boot `Config`, for a live
