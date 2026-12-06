@@ -683,6 +683,46 @@ TEST(stats_report_drone_low_power) {
   CHECK(stats_json(r.g->stats()).find("\"drone_lp\":null") != std::string::npos);
 }
 
+// drone_armed (mabur::rc::kTelemArmKnown + mabur::rc::kTelemArmed): true/false
+// while kTelemArmKnown is set and Telem is <= 3 s old on the pass clock, else
+// null.
+TEST(stats_report_drone_armed) {
+  GsRig r(40, true);
+  mabur::rc::Telem t;
+  t.tlm_seq = 1;
+  t.flags = 0x00;
+  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
+  CHECK(!r.g->stats().drone_armed.has_value());
+  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":null") != std::string::npos);
+
+  r.ticks(50);
+  t.tlm_seq = 2;
+  t.flags = mabur::rc::kTelemArmed;  // armed bit without known bit -> unknown
+  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
+  CHECK(!r.g->stats().drone_armed.has_value());
+  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":null") != std::string::npos);
+
+  r.ticks(50);
+  t.tlm_seq = 3;
+  t.flags = mabur::rc::kTelemArmKnown;  // arm_known, disarmed
+  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
+  REQUIRE(r.g->stats().drone_armed.has_value());
+  CHECK(!*r.g->stats().drone_armed);
+  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":false") != std::string::npos);
+
+  r.ticks(50);
+  t.tlm_seq = 4;
+  t.flags = mabur::rc::kTelemArmKnown | mabur::rc::kTelemArmed;  // arm_known + armed
+  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
+  REQUIRE(r.g->stats().drone_armed.has_value());
+  CHECK(*r.g->stats().drone_armed);
+  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":true") != std::string::npos);
+
+  r.ticks(350);  // 3.5 s past the last Telem: stale
+  CHECK(!r.g->stats().drone_armed.has_value());
+  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":null") != std::string::npos);
+}
+
 // ---- the OSD ----
 
 TEST(gs_mode_shows_osd_before_session) {

@@ -547,5 +547,31 @@ TEST(nack_stats_null_in_spotter) {
   CHECK(stats_json(s.stats()).find("\"nack\":null") != std::string::npos);
 }
 
+TEST(stats_report_drone_armed_spotter) {
+  Io io;
+  io.on_au = [](Au&&) {};
+  Spotter s(cfg(), 136, 40, {}, io, {});
+  mabur::rc::Telem t;
+  t.tlm_seq = 1;
+  t.flags = mabur::rc::kTelemArmKnown | mabur::rc::kTelemArmed;
+  uint64_t now = 1'000'000;
+  s.begin_pass(now);
+  rx(s, rc_body(mabur::rc::pack_telem(t), now));
+  s.tick(now);
+  const Stats st = s.stats();
+  REQUIRE(st.drone_armed.has_value());
+  CHECK(*st.drone_armed);
+  CHECK(!st.drone_lp.has_value());
+  const std::string sj = stats_json(st);
+  CHECK(sj.find("\"drone_armed\":true") != std::string::npos);
+  CHECK(sj.find("\"drone_lp\":null") != std::string::npos);
+
+  now += 3'500'000;
+  s.begin_pass(now);
+  s.tick(now);
+  CHECK(!s.stats().drone_armed.has_value());
+  CHECK(stats_json(s.stats()).find("\"drone_armed\":null") != std::string::npos);
+}
+
 
 MTEST_MAIN

@@ -57,6 +57,7 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
     if (type == mabur::rc::T_TELEM) {
       if (auto t = mabur::rc::parse_telem(f.data(), f.size())) {
         telem_ = t;
+        telem_rx_us_ = us;
         // No session edge here: a maburd restart (new seqs, frame_ids from
         // 0) is the one discontinuity a spotter can see. Safe mid-drain: an
         // RC body never reaches the decoder.
@@ -171,6 +172,11 @@ Stats Spotter::stats() {
     s.drone_state = telem_->state;
     s.rec_status = telem_->rec_status;
     if (telem_->soc_temp_c != -128) s.drone_temp_c = telem_->soc_temp_c;
+    constexpr uint64_t kDroneTelemStaleUs = 3'000'000;
+    if (now_us_ >= telem_rx_us_ && now_us_ - telem_rx_us_ <= kDroneTelemStaleUs &&
+        (telem_->flags & mabur::rc::kTelemArmKnown) != 0) {
+      s.drone_armed = (telem_->flags & mabur::rc::kTelemArmed) != 0;
+    }
   }
   s.osd_snaps = msp_ ? msp_->snapshots_out() : 0;
   s.osd_screens = osd_.screens();

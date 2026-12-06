@@ -81,6 +81,7 @@ class Spotter final : public Engine {
   maburgs::OpPoint op_;                     // fixed: configured width only
   int air_mcs_ = -1;                        // last base-stream RX mcs
   std::optional<mabur::rc::Telem> telem_;
+  uint64_t telem_rx_us_ = 0;
   uint64_t bodies_ = 0, aus_complete_ = 0, aus_truncated_ = 0, aus_truncated_base_ = 0;
   uint64_t aus_salvaged_ = 0;
   uint64_t resets_ = 0;

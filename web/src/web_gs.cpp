@@ -286,8 +286,12 @@ Stats WebGs::stats() {
     s.drone_state = t->state;
     s.rec_status = t->rec_status;
     if (t->soc_temp_c != -128) s.drone_temp_c = t->soc_temp_c;
-    constexpr uint64_t kDroneLpStaleMs = 3000;
-    if (now_ms - core_.telem_rx_ms() <= kDroneLpStaleMs) s.drone_lp = (t->flags & 0x80) != 0;
+    constexpr uint64_t kDroneTelemStaleMs = 3000;
+    if (now_ms >= core_.telem_rx_ms() && now_ms - core_.telem_rx_ms() <= kDroneTelemStaleMs) {
+      s.drone_lp = (t->flags & 0x80) != 0;
+      if ((t->flags & mabur::rc::kTelemArmKnown) != 0)
+        s.drone_armed = (t->flags & mabur::rc::kTelemArmed) != 0;
+    }
   }
   s.bodies = bodies_;
   s.aus_complete = aus_complete_;
@@ -358,6 +362,7 @@ std::string stats_json(const Stats& s) {
   opt("drone_state", s.drone_state);
   opt("drone_temp_c", s.drone_temp_c);
   opt("drone_lp", s.drone_lp);
+  opt("drone_armed", s.drone_armed);
   if (s.rec_status) {
     j["rec_state"] = *s.rec_status & 0x03;
     j["rec_err"] = *s.rec_status >> 2;
