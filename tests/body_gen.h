@@ -36,9 +36,12 @@ inline std::array<mabur::UepLayerCfg, 2> gen_layers() {
 // worth); a caller that wants every AU bigger than gen_layers()'s window
 // (128 symbols, so the frame's front still spends repair credit
 // continuously instead of holding it all to the frame end) raises it.
+// hdr_flags is OR-ed into every AU's FrameHdr flags (kFlagDiscont: a
+// restarted producer's first frames).
 inline std::vector<mabur::node::RxBody> gen_bodies(int n_aus, double dt_ms,
                                                    int drop_every,
-                                                   int payload_bytes = 2400) {
+                                                   int payload_bytes = 2400,
+                                                   uint8_t hdr_flags = 0) {
   mabur::UepEncoder enc(gen_layers(), 15);
   std::vector<mabur::node::RxBody> out;
   uint16_t mac_seq = 0;
@@ -55,7 +58,7 @@ inline std::vector<mabur::node::RxBody> gen_bodies(int n_aus, double dt_ms,
     std::vector<uint8_t> unit(mabur::framewire::kFrameHdrLen + ab.size());
     mabur::framewire::FrameHdr h;
     h.frame_id = static_cast<uint16_t>(i);
-    h.flags = i == 0 ? mabur::framewire::kFlagIdr : 0;
+    h.flags = static_cast<uint8_t>((i == 0 ? mabur::framewire::kFlagIdr : 0) | hdr_flags);
     h.pts_us = static_cast<uint32_t>(t_ms * 1000.0);
     mabur::framewire::pack_frame_hdr(h, unit.data());
     std::memcpy(unit.data() + mabur::framewire::kFrameHdrLen, ab.data(), ab.size());

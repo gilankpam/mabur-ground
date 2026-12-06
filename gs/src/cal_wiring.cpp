@@ -117,7 +117,7 @@ std::vector<std::string> AutoWallsDriver::tick(CalSession& s, const AutoWallsTic
         "CAL auto: link lost before the run could start; toggle TX power or restart maburgs to measure");
   if (due && in.width_settled) {
     std::string err;
-    if (s.start(rd_(), win.needed, now_ms, &err, CalRunOpts{false, true, true})) {
+    if (s.start(nonce_(), win.needed, now_ms, &err, CalRunOpts{false, true, true})) {
       walls_.note_started(win.needed);
       refused_.clear();
       out.push_back("CAL auto: asking the drone for " + std::to_string(win.needed.size()) +

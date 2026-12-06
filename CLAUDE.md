@@ -87,7 +87,8 @@ Doc rules:
 | colortrans (CRTC 3D LUT, OSD inverse, burned-DVR GPU stage), the Buildroot glibc build of maburplay | `docs/colortrans.md` |
 | auto channel selection over a shared channel set, remembered channel, boot hop, pinned mode, which knob drives which piece (search/measure/relocate/verdict/hop), scan.log | `docs/channel-select.md` |
 | in-flight channel hop, verdict, dwells, hop_restore | `docs/inflight-channel-hop.md` |
-| the shared channel/hop wiring (`ChannelCore`), its seams into maburgs (maburgs and the web GS both drive it), the test fakes | `gs/src/channel_core.h` (header comment) + `docs/channel-select.md` "Where the code lives" |
+| the GS link logic (`GsCore`), the host contract (`GsHost`/`GsLogs`/`GsOpts`, the loop order, the clocks, threads), writing a host | `docs/gs-core.md` |
+| the shared channel/hop wiring (`ChannelCore`), its seams into `GsCore` and the web GS (both drive it), the test fakes | `gs/src/channel_core.h` (header comment) + `docs/channel-select.md` "Where the code lives" |
 | live GS settings (set/get on 8402/8403), writing the GS TOMLs from a running daemon, gsparam.py | `docs/gs-live-config.md` |
 | the goggles settings menu (buttons, rows, what each row sets, `[input.<button>]`, `[menu]`) | `docs/gs-menu.md` |
 | the browser GS / spotter (web/), WebUSB+WASM build, LinkHealthAssembler sharing, channel set form, CHANNEL line, spotter follower | `docs/web-gs.md` |

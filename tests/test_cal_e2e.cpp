@@ -14,7 +14,7 @@
 // The harness below is deliberately a TRANSCRIPTION of the two call sites,
 // not an idealized protocol:
 //
-//   GS  (gs/src/main.cpp core loop): set_peer every tick; due_mav() ->
+//   GS  (GsCore's pass, gs/src/gs_core.cpp): set_peer every tick; due_mav() ->
 //       cal::encode(.., 255, 190, kChanGsLocal) -> the tunnel's cal lane,
 //       never gated on radio_silent(); inbound packets -> feed_cal_packet();
 //       received bodies, FCS still on their tail as devourer delivers

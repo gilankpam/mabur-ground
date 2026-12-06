@@ -5,16 +5,18 @@
 // lines that narrate a run in /tmp/maburgs.log. maburgs-only (the web GS
 // does not run calibration), but free of any socket or radio so the tests
 // drive it with plain snapshots.
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <random>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "auto_walls.h"
 #include "cal_plan.h"
 #include "cal_session.h"
+#include "ladder_controller.h"
 #include "mabur/cal_proto.h"
 #include "stats_exporter.h"
 
@@ -97,12 +99,14 @@ struct AutoWallsTickIn {
 // names no failed entry.
 class AutoWallsDriver {
  public:
+  // `nonce` supplies the run nonce of each start.
+  explicit AutoWallsDriver(std::function<uint32_t()> nonce) : nonce_(std::move(nonce)) {}
   std::vector<std::string> tick(CalSession& s, const AutoWallsTickIn& in, uint64_t now_ms);
   const AutoWalls& walls() const { return walls_; }
 
  private:
   AutoWalls walls_;
-  std::random_device rd_;
+  std::function<uint32_t()> nonce_;
   std::string refused_;  // the last refusal logged
 };
 
@@ -122,5 +126,25 @@ class CalNarrator {
   std::string log_path_;
   CalSnapshot prev_{};
 };
+
+// Wall then capacity for every width the GS flies: 20 always, plus 40 iff the GS's
+// receiver width (ChannelCore::width_mhz(), derived from the ladder or a
+// static pin) is 40 AND some rung on its ladder actually uses it -- a GS
+// that can fly 40 but whose ladder never picks it would be calibrating a
+// width nothing lands on.
+inline std::vector<mabur::cal::SweepSpec> default_sweeps(uint8_t rx_width,
+                                                          const LadderCfg& ladder) {
+  std::vector<mabur::cal::SweepSpec> out = {{mabur::cal::Kind::Wall, 20},
+                                             {mabur::cal::Kind::Capacity, 20}};
+  const bool flies_40 =
+      rx_width == 40 &&
+      std::any_of(ladder.ladder.begin(), ladder.ladder.end(),
+                  [](const Rung& r) { return r.bw == 40; });
+  if (flies_40) {
+    out.push_back({mabur::cal::Kind::Wall, 40});
+    out.push_back({mabur::cal::Kind::Capacity, 40});
+  }
+  return out;
+}
 
 }  // namespace maburgs

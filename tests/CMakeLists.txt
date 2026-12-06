@@ -289,6 +289,10 @@ if(TARGET mabur_drone_core)
   # Lets the test source compile out FramePipeline usage when this branch
   # isn't taken (see the matching #ifdef in test_frame_e2e.cpp).
   target_compile_definitions(test_frame_e2e PRIVATE MABUR_TEST_HAVE_DRONE_CORE=1)
+  # The real GsCore, unthreaded on a fake clock over fake cards, against the
+  # drone's real RcAgent: the test is the host.
+  add_mtest(test_gs_core_e2e test_gs_core_e2e.cpp LIBS mabur_gs_core mabur_drone_core)
+  target_compile_definitions(test_gs_core_e2e PRIVATE MABUR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 else()
   add_mtest(test_frame_e2e test_frame_e2e.cpp LIBS mabur_gs_core)
 endif()
@@ -317,6 +321,9 @@ add_mtest(test_cal_control test_cal_control.cpp LIBS mabur_gs_core)
 add_mtest(test_cal_wiring test_cal_wiring.cpp LIBS mabur_gs_core)
 add_mtest(test_rec_control test_rec_control.cpp LIBS mabur_gs_core)
 add_mtest(test_refresh_requester test_refresh_requester.cpp LIBS mabur_gs_core)
+# GsCore must not touch host I/O (grep over gs_core.{h,cpp}).
+add_test(NAME test_gs_core_boundary
+  COMMAND bash ${PROJECT_SOURCE_DIR}/tests/integration/check_core_boundary.sh ${PROJECT_SOURCE_DIR}/gs/src)
 if(TARGET maburd)
   add_test(NAME gs_e2e COMMAND bash ${PROJECT_SOURCE_DIR}/tests/integration/run_gs_e2e.sh)
   set_tests_properties(gs_e2e PROPERTIES ENVIRONMENT "BUILD=${CMAKE_BINARY_DIR};MABURD=$<TARGET_FILE:maburd>;MABUR_DIR=${MABUR_DIR}")

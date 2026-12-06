@@ -369,7 +369,7 @@ struct EndlessPick : CalPicker {
 TEST(auto_walls_driver_waits_for_a_whole_table_a_mode_value_and_a_free_session) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   AutoWallsTickIn in = ready();
   in.table_mismatch = true;
   CHECK(d.tick(s, in, 1000).empty());
@@ -397,7 +397,7 @@ TEST(auto_walls_driver_waits_for_a_whole_table_a_mode_value_and_a_free_session) 
 TEST(auto_walls_driver_starts_a_run_and_says_so_once) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   const auto lines = d.tick(s, ready(), 1000);
   REQUIRE(lines.size() == 1);
   CHECK(lines[0] == "CAL auto: asking the drone for 2 walls");
@@ -410,13 +410,14 @@ TEST(auto_walls_driver_starts_a_run_and_says_so_once) {
   REQUIRE(sc != nullptr);
   CHECK(sc->if_missing);
   CHECK(sc->channel == 64);
+  CHECK(sc->nonce == 4242u);
   CHECK(d.tick(s, ready(), 1010).empty());
 }
 
 TEST(auto_walls_driver_never_asks_a_drone_whose_card_cannot_measure) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   AutoWallsTickIn in = ready();
   in.chip = "RTL8822C";
   CHECK(d.tick(s, in, 1000).empty());
@@ -428,7 +429,7 @@ TEST(auto_walls_driver_never_asks_a_drone_whose_card_cannot_measure) {
 TEST(auto_walls_driver_waits_for_the_drone_ident_unless_it_never_comes) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   AutoWallsTickIn in = ready();
   in.chip = std::nullopt;
   CHECK(d.tick(s, in, 1000).empty());
@@ -442,7 +443,7 @@ TEST(auto_walls_driver_waits_for_the_drone_ident_unless_it_never_comes) {
 TEST(auto_walls_driver_logs_each_refusal_once) {
   CalSession s(CalSessionCfg{});
   s.set_peer(false, std::nullopt);  // the session's own view: link down
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   auto lines = d.tick(s, ready(), 1000);
   REQUIRE(lines.size() == 1);
   CHECK(lines[0] == "CAL auto: start refused: refused: link is down");
@@ -459,7 +460,7 @@ TEST(auto_walls_driver_logs_each_refusal_once) {
 TEST(auto_walls_driver_names_each_failed_entry_when_the_run_ends) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   REQUIRE(d.tick(s, ready(), 1000).size() == 1);
   const auto c0 = s.due_mav(1000);
   REQUIRE(c0.has_value());
@@ -480,7 +481,7 @@ TEST(auto_walls_driver_names_each_failed_entry_when_the_run_ends) {
 TEST(auto_walls_driver_says_when_a_failed_entry_is_measured_after_the_stop) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   REQUIRE(d.tick(s, ready(), 1000).size() == 1);
   const auto c0 = s.due_mav(1000);
   REQUIRE(c0.has_value());
@@ -503,7 +504,7 @@ TEST(auto_walls_driver_says_when_a_failed_entry_is_measured_after_the_stop) {
 TEST(auto_walls_driver_says_once_when_the_link_drops_before_the_run) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   AutoWallsTickIn in = ready();
   in.pick_open = true;
   CHECK(d.tick(s, in, 1000).empty());
@@ -530,7 +531,7 @@ TEST(auto_walls_driver_says_nothing_for_a_drone_that_could_not_trigger) {
   for (F f : cant) {
     CalSession s(CalSessionCfg{});
     s.set_peer(true, true);
-    AutoWallsDriver d;
+    AutoWallsDriver d([] { return 4242u; });
     AutoWallsTickIn in = ready();
     in.pick_open = true;
     f(in);
@@ -546,7 +547,7 @@ TEST(auto_walls_driver_says_nothing_for_a_drone_that_could_not_trigger) {
 TEST(auto_walls_wait_for_width_then_start) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   AutoWallsTickIn in = ready();
   in.width_settled = false;
   CHECK(d.tick(s, in, 1000).empty());
@@ -560,7 +561,7 @@ TEST(auto_walls_wait_for_width_then_start) {
 TEST(auto_walls_wait_for_width_does_not_eat_the_trigger) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   AutoWallsTickIn in = ready();
   in.width_settled = false;
   for (uint64_t t = 1000; t < 1030; t += 10) CHECK(d.tick(s, in, t).empty());
@@ -571,7 +572,7 @@ TEST(auto_walls_wait_for_width_does_not_eat_the_trigger) {
 TEST(auto_walls_driver_keeps_a_trigger_through_a_calibration_lapse) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   std::string err;
   REQUIRE(s.start(5, kRun, 1000, &err, CalRunOpts{false, false, false}));
   CHECK(d.tick(s, ready(), 1010).empty());
@@ -588,7 +589,7 @@ TEST(auto_walls_driver_keeps_a_trigger_through_a_calibration_lapse) {
 TEST(auto_walls_driver_stops_its_run_when_tx_power_reads_default) {
   CalSession s(CalSessionCfg{});
   s.set_peer(true, true);
-  AutoWallsDriver d;
+  AutoWallsDriver d([] { return 4242u; });
   REQUIRE(d.tick(s, ready(), 1000).size() == 1);
   REQUIRE(s.due_mav(1000).has_value());
   // Not readable yet: a partial list does not stop it.
@@ -612,7 +613,7 @@ TEST(auto_walls_driver_stops_its_run_when_tx_power_reads_default) {
   // A manual run is never stopped by it.
   CalSession m(CalSessionCfg{});
   m.set_peer(true, true);
-  AutoWallsDriver dm;
+  AutoWallsDriver dm([] { return 4242u; });
   std::string err;
   REQUIRE(m.start(5, kRun, 2000, &err, CalRunOpts{false, false, false}));
   CHECK(dm.tick(m, in, 2010).empty());

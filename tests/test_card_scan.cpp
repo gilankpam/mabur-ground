@@ -6,6 +6,7 @@
 
 #include "card_scan.h"
 #include "mtest.h"
+#include "tx_selector.h"
 
 namespace {
 
