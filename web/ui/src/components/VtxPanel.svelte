@@ -7,7 +7,7 @@
     modeChoices, modeDisplayNote, recSizeChoices, toggleValues, toggleState,
     commitText, commitAnswered, invalidText, showNoHeartbeat } from '../lib/vtxparams.js';
 
-  let { params, paramsAt = null, displayHz = null, spotter = false, variant = 'rule', onSet = () => {} } = $props();
+  let { params, paramsAt = null, displayHz = null, adaptiveDisplay = false, spotter = false, variant = 'rule', onSet = () => {} } = $props();
   const uid = $props.id();
   const groupClass = $derived(variant === 'card' ? 'card cardg' : 'group');
 
@@ -117,7 +117,12 @@
           {@const err = localErr[row.id]}
           {@const lid = `${uid}${row.id}`}
           {@const w = rowWidget(row)}
-          {@const hint = [rowHint(row), w === 'mode' && !spotter ? modeDisplayNote(displayHz) : ''].filter(Boolean).join(' ')}
+          {@const modeNote = adaptiveDisplay
+            ? (Number.isFinite(displayHz) && displayHz > 0
+                ? `Display refresh adapts to selected FPS (${Math.round(displayHz)} Hz now).`
+                : 'Display refresh adapts to selected FPS.')
+            : modeDisplayNote(displayHz)}
+          {@const hint = [rowHint(row), w === 'mode' && !spotter ? modeNote : ''].filter(Boolean).join(' ')}
           {@const st = spotter ? null : rowStatus(row, v, err)}
           <div class="field">
             <div class="lrow">
@@ -137,7 +142,7 @@
                 {#if spotter}
                   <span class="dim5" aria-labelledby="{lid}-label">—</span>
                 {:else if w === 'mode' || w === 'recsize'}
-                  {@const choices = w === 'mode' ? modeChoices(v.shown, displayHz) : recSizeChoices(vencLive, v.shown)}
+                  {@const choices = w === 'mode' ? modeChoices(v.shown, adaptiveDisplay ? null : displayHz) : recSizeChoices(vencLive, v.shown)}
                   <select id={lid} class="input" disabled={greyed} onchange={(e) => onPick(row, e.currentTarget.value)}>
                     {#if !v.shown}<option value="" selected disabled>—</option>{/if}
                     {#each choices as c}<option value={c.value} selected={c.value === v.shown}>{c.label}</option>{/each}

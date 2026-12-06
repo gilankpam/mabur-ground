@@ -9,10 +9,22 @@ import path from 'node:path';
 import { maburSw } from './sw/plugin.mjs';
 
 const DIST = path.resolve(import.meta.dirname, '../dist');
+const QUEST_DIST = path.resolve(import.meta.dirname, '../../quest/app/src/main/assets/ui');
 const COI = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Embedder-Policy': 'require-corp',
 };
+
+function questHtmlTransform() {
+  return {
+    name: 'mabur-quest-html',
+    transformIndexHtml(html) {
+      return html
+        .replace(/<script[^>]*src="sw\.js"[^>]*><\/script>\s*/g, '')
+        .replace(/<script[^>]*src="webgs\.js"[^>]*><\/script>\s*/g, '');
+    },
+  };
+}
 
 function webgsFromDist() {
   return {
@@ -31,14 +43,19 @@ function webgsFromDist() {
   };
 }
 
-export default defineConfig({
-  base: './',
-  plugins: [svelte(), webgsFromDist(), maburSw({
-    srcFile: path.resolve(import.meta.dirname, 'sw/sw.js'),
-    publicDir: path.resolve(import.meta.dirname, 'public'),
-    distDir: DIST,
-  })],
-  server: { headers: COI, host: true },
-  preview: { headers: COI },
-  build: { outDir: DIST, emptyOutDir: false, assetsDir: 'assets', target: 'es2022' },
+export default defineConfig(({ mode }) => {
+  const isQuest = mode === 'quest';
+  return {
+    base: './',
+    plugins: isQuest
+      ? [svelte(), questHtmlTransform()]
+      : [svelte(), webgsFromDist(), maburSw({
+          srcFile: path.resolve(import.meta.dirname, 'sw/sw.js'),
+          publicDir: path.resolve(import.meta.dirname, 'public'),
+          distDir: DIST,
+        })],
+    server: { headers: COI, host: true },
+    preview: { headers: COI },
+    build: { outDir: isQuest ? QUEST_DIST : DIST, emptyOutDir: isQuest, assetsDir: 'assets', target: 'es2022' },
+  };
 });
