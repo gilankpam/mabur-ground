@@ -289,6 +289,10 @@ if(TARGET mabur_drone_core)
   # Lets the test source compile out FramePipeline usage when this branch
   # isn't taken (see the matching #ifdef in test_frame_e2e.cpp).
   target_compile_definitions(test_frame_e2e PRIVATE MABUR_TEST_HAVE_DRONE_CORE=1)
+  # The real GsCore, unthreaded on a fake clock over fake cards, against the
+  # drone's real RcAgent: the test is the host.
+  add_mtest(test_gs_core_e2e test_gs_core_e2e.cpp LIBS mabur_gs_core mabur_drone_core)
+  target_compile_definitions(test_gs_core_e2e PRIVATE MABUR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 else()
   add_mtest(test_frame_e2e test_frame_e2e.cpp LIBS mabur_gs_core)
 endif()
