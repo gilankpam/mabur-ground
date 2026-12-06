@@ -29,6 +29,7 @@
 #include "mabur/config_params.h"
 #include "mabur/raw_dvr.h"
 #include "mav_ring.h"
+#include "spotter.h"
 #include "web_gs.h"
 #include "web_phase.h"
 #ifdef WEBGS_LIVE
@@ -168,24 +169,26 @@ void report_params(const std::string& json) {
 
 // The start-of-run push, in both modes: the page shows the table's rows
 // (greyed, values null) from the moment the core runs, not only once a GS
-// session links. Spotter has no client, so this is its only push; in GS
-// mode it also syncs the caller's seq cursor, so push_params_if_changed
+// session links. Spotter has no client (pc null), so this is its only push;
+// in GS mode it also syncs the caller's seq cursor, so push_params_if_changed
 // only fires on what moves after it.
-void push_params_at_start(const webgs::WebGs& g, uint64_t now_ms, uint32_t& param_seq_seen) {
-  param_seq_seen = g.params() ? g.params()->seq() : 0;
-  report_params(webgs::params_json(g, now_ms));
+void push_params_at_start(const maburgs::ParamClient* pc, uint64_t now_ms,
+                          uint32_t& param_seq_seen) {
+  param_seq_seen = pc ? pc->seq() : 0;
+  report_params(webgs::params_json(pc, now_ms));
 }
 
 // Pushes params_json to the page/console iff the client's seq moved since
 // the caller's own cursor -- never more than once per poll, never while
-// nothing changed. Spotter has no client (g.params() == nullptr): its only
-// push is push_params_at_start.
-void push_params_if_changed(const webgs::WebGs& g, uint64_t now_ms, uint32_t& param_seq_seen) {
-  if (!g.params()) return;
-  const uint32_t sq = g.params()->seq();
+// nothing changed. Spotter has no client (pc null): its only push is
+// push_params_at_start.
+void push_params_if_changed(const maburgs::ParamClient* pc, uint64_t now_ms,
+                            uint32_t& param_seq_seen) {
+  if (!pc) return;
+  const uint32_t sq = pc->seq();
   if (sq == param_seq_seen) return;
   param_seq_seen = sq;
-  report_params(webgs::params_json(g, now_ms));
+  report_params(webgs::params_json(pc, now_ms));
 }
 
 // One per armed recording, when it is sealed: the page downloads
@@ -377,31 +380,45 @@ int run_replay(const ReplayOpts& o) {
       std::fputc('\n', trace);
     };
 
-  webgs::Opts wo;
-  wo.adaptive_gap = !o.fixed_gap;
-  wo.rz_nonce = 1;   // reproducible DISC nonce + RCF tags (native/WASM parity)
-  webgs::WebGs g(cfg, o.mode, cfg.radio.channels.front(), maburgs::derived_width(cfg.link), {}, 0,
-                std::move(io), wo);
+  const uint8_t ch = cfg.radio.channels.front();
+  const int width = maburgs::derived_width(cfg.link);
+  std::unique_ptr<webgs::Engine> eng;
+  webgs::WebGs* gs = nullptr;   // null for a spotter
+  if (o.mode == webgs::Mode::Gs) {
+    webgs::Opts wo;
+    wo.adaptive_gap = !o.fixed_gap;
+    wo.rz_nonce = 1;   // reproducible DISC nonce + RCF tags (native/WASM parity)
+    auto g = std::make_unique<webgs::WebGs>(cfg, ch, width, std::vector<maburgs::LinkCard*>{}, 0,
+                                            std::move(io), wo);
+    gs = g.get();
+    eng = std::move(g);
+  } else {
+    eng = std::make_unique<webgs::Spotter>(cfg, ch, width, std::vector<maburgs::LinkCard*>{},
+                                           std::move(io), webgs::Spotter::Opts{!o.fixed_gap});
+  }
+  auto pc = [&] { return gs ? gs->params() : nullptr; };
   // The PARAMS push (see push_params_if_changed): replay has no page to
   // drive webgs_param_refresh/webgs_param_set, but it is the only CLI
   // driver of WebGs there is, so it is what a by-hand check of the `PARAMS`
   // line runs against (--fake-ack opens a GS session to list over).
   uint32_t param_seq_seen = 0;
-  push_params_at_start(g, 0, param_seq_seen);
+  push_params_at_start(pc(), 0, param_seq_seen);
 
   uint64_t last_us = 0;
   bool first = true;
   while (auto m = src.next()) {
-    if (first && o.fake_ack) g.inject_disc_ack_for_replay(m->mono_us);
+    if (first && o.fake_ack && gs) gs->inject_disc_ack_for_replay(m->mono_us);
     first = false;
-    g.on_rx(*m);
-    g.tick(m->mono_us);
+    // One body per pass, on the body's own stamp.
+    eng->begin_pass(m->mono_us);
+    eng->on_rx(*m, m->mono_us);
+    eng->tick(m->mono_us);
     last_us = m->mono_us;
-    push_params_if_changed(g, m->mono_us / 1000, param_seq_seen);
+    push_params_if_changed(pc(), m->mono_us / 1000, param_seq_seen);
   }
   // Match the dry-run's final poll on the ms clock: last_ms + gap + 1.
-  g.tick((last_us / 1000 + static_cast<uint64_t>(cfg.video.frame_gap_timeout_ms) + 1) * 1000);
-  push_params_if_changed(g, last_us / 1000, param_seq_seen);
+  eng->tick((last_us / 1000 + static_cast<uint64_t>(cfg.video.frame_gap_timeout_ms) + 1) * 1000);
+  push_params_if_changed(pc(), last_us / 1000, param_seq_seen);
   rec.stop();
   if (!o.record.empty() && rec.err() != mabur::RawDvr::Err::None) {
     std::fprintf(stderr, "error: --record %s failed\n", o.record.c_str());
@@ -409,7 +426,7 @@ int run_replay(const ReplayOpts& o) {
   }
   if (trace) std::fclose(trace);
 
-  const webgs::Stats st = g.stats();
+  const webgs::Stats st = eng->stats();
   std::fprintf(stderr, "webgs replay: frames=%llu dropped=%llu aus_out=%llu sends=%llu %s\n",
                static_cast<unsigned long long>(src.frames_read()),
                static_cast<unsigned long long>(src.dropped()),
@@ -452,9 +469,10 @@ bool parse_int(const char* v, int& out) {
 
 // The body-queue-consuming half of live: local recording, page requests
 // (vtx rec / IDR / local rec), the on_rx/tick loop and its STATS cadence.
-// The roster (one card: USB or relay) is run_live's; WebGs here ticks the
-// cards, transmits through them (GS mode) and runs the channel core. g is
-// local, so its core threads are joined before run_live stops the cards.
+// The roster (one card: USB or relay) is run_live's; the engine here ticks
+// the cards. WebGs (GS mode) transmits through them and runs the channel
+// core; Spotter follows the link with its one card. The engine is local, so
+// WebGs's core threads are joined before run_live stops the cards.
 int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int width,
               std::vector<std::unique_ptr<maburgs::LinkCard>>& cards, int n_usb,
               maburgs::BodyQueue& q) {
@@ -525,7 +543,17 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
   };
   std::vector<maburgs::LinkCard*> ptrs;
   for (auto& c : cards) ptrs.push_back(c.get());
-  webgs::WebGs g(cfg, o.mode, ch, width, ptrs, n_usb, std::move(io));
+  std::unique_ptr<webgs::Engine> eng;
+  webgs::WebGs* gs = nullptr;   // null for a spotter: every Gs-only call is behind it
+  if (o.mode == webgs::Mode::Gs) {
+    auto g = std::make_unique<webgs::WebGs>(cfg, ch, width, ptrs, n_usb, std::move(io));
+    gs = g.get();
+    eng = std::move(g);
+  } else {
+    eng = std::make_unique<webgs::Spotter>(cfg, ch, width, ptrs, std::move(io),
+                                           webgs::Spotter::Opts{});
+  }
+  auto pc = [&] { return gs ? gs->params() : nullptr; };
   {
     // Fresh buffers for this run: a page reconnect must not replay bytes
     // queued against the previous core.
@@ -537,7 +565,7 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
   // The table's rows reach the page now, before any session (and, in
   // Spotter, ever) gives the client a seq move to push on.
   uint32_t param_seq_seen = 0;
-  push_params_at_start(g, now_us() / 1000, param_seq_seen);
+  push_params_at_start(pc(), now_us() / 1000, param_seq_seen);
 
 #ifndef WEBGS_PAGE
   std::signal(SIGINT, [](int) { g_stop.store(true); });
@@ -561,11 +589,11 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
   for (int s = 0; o.secs == 0 || s < o.secs;) {
     if (g_stop.load(std::memory_order_acquire)) break;
     if (const int rw = g_rec.load(std::memory_order_acquire); rw != applied_rec && rw >= 0) {
-      g.set_vtx_rec(rw == 1);
+      if (gs) gs->set_vtx_rec(rw == 1);
       applied_rec = rw;
     }
     if (const uint32_t ir = g_idr_req.load(std::memory_order_acquire); ir != applied_idr) {
-      g.set_idr_requests(ir);
+      if (gs) gs->set_idr_requests(ir);
       applied_idr = ir;
     }
     {
@@ -629,20 +657,23 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
     {
       // Outbound MAVLink (webgs_mav_push): whatever the page queued since
       // the last iteration, forwarded to the tunnel's parser once per
-      // tick -- flush() (inside g.tick()) is what actually sends it.
+      // tick -- flush() (inside WebGs::tick()) is what actually sends it.
+      // A spotter has no tunnel: the bytes are dropped.
       std::vector<uint8_t> mav_out;
       { std::lock_guard<std::mutex> lk(g_mav.mu); mav_out.swap(g_mav.out); }
-      if (!mav_out.empty()) g.mav_push_outbound(mav_out.data(), mav_out.size());
+      if (gs && !mav_out.empty()) gs->mav_push_outbound(mav_out.data(), mav_out.size());
     }
+    eng->begin_pass(now_us());
     batch.clear();
     q.drain(batch, 5);
-    for (const auto& m : batch) g.on_rx(m);
-    g.tick(now_us());
+    const uint64_t drain_us = now_us();   // when this batch left the RX queue
+    for (const auto& m : batch) eng->on_rx(m, drain_us);
+    eng->tick(now_us());
     {
       // Page param requests (webgs_param_refresh/webgs_param_set): queued
       // since the last iteration, applied to the client now. A set's own
       // PARAM_EXT_SET only reaches the tunnel's outbound queue here --
-      // mav_->flush() already ran this iteration's g.tick(), so it goes out
+      // mav_->flush() already ran this iteration's tick(), so it goes out
       // on the NEXT one, the same one-iteration lag webgs_set_rec and the
       // IDR bump already have.
       bool refresh = false;
@@ -653,13 +684,16 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
         g_param.refresh = false;
         sets.swap(g_param.sets);
       }
-      for (const auto& kv : sets) {
-        const int idx = mabur::cfgparam::find(kv.first.c_str());
-        std::string why;
-        g.param_set(idx >= 0 ? static_cast<size_t>(idx) : static_cast<size_t>(-1), kv.second, &why);
+      // A spotter has no client: its requests are dropped.
+      if (gs) {
+        for (const auto& kv : sets) {
+          const int idx = mabur::cfgparam::find(kv.first.c_str());
+          std::string why;
+          gs->param_set(idx >= 0 ? static_cast<size_t>(idx) : static_cast<size_t>(-1), kv.second, &why);
+        }
+        if (refresh) gs->param_refresh();
       }
-      if (refresh) g.param_refresh();
-      push_params_if_changed(g, now_us() / 1000, param_seq_seen);
+      push_params_if_changed(pc(), now_us() / 1000, param_seq_seen);
     }
     {
       // Inbound MAVLink (webgs_mav_take): drain whatever the tunnel
@@ -668,8 +702,8 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
       // own cap, dropping the oldest queued packet(s) if the page never
       // calls webgs_mav_take to make room.
       uint8_t mbuf[512];   // > MAVLINK_MAX_PACKET_LEN (~280 B)
-      for (;;) {
-        const size_t n = g.mav_take_inbound(mbuf, sizeof mbuf);
+      while (gs) {
+        const size_t n = gs->mav_take_inbound(mbuf, sizeof mbuf);
         if (n == 0) break;
         std::lock_guard<std::mutex> lk(g_mav.mu);
         g_mav.in.push(mbuf, n);
@@ -680,7 +714,7 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
       phase_val = static_cast<int16_t>(g_phase_val.load(std::memory_order_acquire));
       phase_set_us = now_us();
     }
-    if (g.vrx()) g.vrx()->set_snr_off(webgs::snr_off_to_send(phase_val, phase_set_us, now_us()));
+    if (gs) gs->vrx()->set_snr_off(webgs::snr_off_to_send(phase_val, phase_set_us, now_us()));
     if (lrec_armed && dvr.state() == mabur::RawDvr::State::Error) seal_local_rec();
     const char* lost = nullptr;
     if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(cards[0].get())) {
@@ -712,7 +746,7 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
     if (now_us() < next_stat) continue;
     next_stat += 1000000;
     ++s;
-    std::string j = webgs::stats_json(g.stats());
+    std::string j = webgs::stats_json(eng->stats());
     j.pop_back();   // '}'
     const int lst = lrec_armed ? (dvr.state() == mabur::RawDvr::State::Recording ? 2 : 1)
                                : (lrec_err ? 3 : 0);
@@ -740,7 +774,7 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
   // Every exit (Disconnect, card lost) seals the local recording before the
   // module goes away, so the page can download it.
   seal_local_rec();
-  // WebGs (and `g`) is about to go out of scope: webgs_mav_push must stop
+  // The engine is about to go out of scope: webgs_mav_push must stop
   // accepting bytes it would never drain into a core again.
   g_mav_running.store(false, std::memory_order_release);
   return rc;
