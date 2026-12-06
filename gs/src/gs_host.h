@@ -16,6 +16,7 @@ class CtlLog;
 class ProbeLog;
 class FecLog;
 class ScanLog;
+class CalLog;
 
 // The debug logs the link logic writes rows into. The host opens, rotates
 // and closes them; a null pointer means that log is off.
@@ -24,12 +25,16 @@ struct GsLogs {
   ProbeLog* probe = nullptr;
   FecLog* fec = nullptr;
   ScanLog* scan = nullptr;
+  CalLog* cal = nullptr;  // always on: set before the core is built, never swapped
 };
 
 // Per-process switches the link logic reads instead of the environment.
 struct GsOpts {
   bool gaplog = false;     // per-frame timing lines (MABUR_GAPLOG on the daemon)
   bool hop_debug = false;  // per-body lines while a hop is in flight (MABUR_HOP_DEBUG)
+  bool threaded = true;    // false: no scout or sampler thread, ChannelCore steps inline (tests)
+  std::string store_name;  // what the "could not write" line calls the remembered-channel store
+  std::string cal_log_path;  // where cal.log is, named on the calibration start line
 };
 
 // The host's own counters the link logic reports (the stderr stats line, the
@@ -50,5 +55,9 @@ struct GsHost {
   std::function<void()> poll_mav;                           // the MAVLink endpoint
   std::function<void(uint64_t now_ms)> poll_ctl;            // record, live config, refresh requests
   std::function<HostCounters()> counters;
+  std::function<uint64_t()> now_ms, now_us;       // one steady clock, the timebase of RxBody::mono_us
+  std::function<void(int ms)> sleep_ms;           // the channel scout's sleeps
+  std::function<uint32_t()> random_u32;           // run nonces
+  std::function<bool(uint8_t ch)> store_channel;  // the remembered channel; false = could not write
 };
 }  // namespace maburgs

@@ -221,9 +221,21 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
 #endif
   maburgs::GsHost host;
   maburgs::GsLogs logs;
-  const maburgs::GsOpts opts{std::getenv("MABUR_GAPLOG") != nullptr,
-                             std::getenv("MABUR_HOP_DEBUG") != nullptr};
+  maburgs::GsOpts opts;
+  opts.gaplog = std::getenv("MABUR_GAPLOG") != nullptr;
+  opts.hop_debug = std::getenv("MABUR_HOP_DEBUG") != nullptr;
+  opts.store_name = mabur::kGsChannelFile;
   host.log = [](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); };
+  host.now_ms = [] { return mono_ms(); };
+  host.now_us = [] { return mono_us(); };
+  host.sleep_ms = [](int ms) {
+    if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+  };
+  std::random_device run_rd;
+  host.random_u32 = [&run_rd] { return static_cast<uint32_t>(run_rd()); };
+  host.store_channel = [](uint8_t ch) {
+    return mabur::write_channel_file(mabur::kGsChannelFile, ch);
+  };
   // Computed once: cfg.link.key never changes over the life of this
   // process, and the sideport exports it every tick (sin.key_fp below).
   const std::string key_fp = mabur::key_fingerprint(cfg.link.key);
@@ -495,6 +507,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // evidence that a cal.log exists in it -- that inference shipped, and the
   // first calibration after any maburgs restart lost its `callog 1` marker
   // and with it every operator-facing rendering of the run.
+  opts.cal_log_path = cal_log_dir + "/cal.log";
   const bool cal_log_new_file = maburgs::cal_log_prepare(cal_log_dir);
   std::optional<maburgs::CalLog> cal_log;
   cal_log.emplace(cal_log_dir);
@@ -510,6 +523,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
                  "trace will be lost\n",
                  cal_log_dir.c_str());
   }
+  logs.cal = &*cal_log;
   // Stats sideport and flight.jsonl share one
   // StatsExporter snapshot, so the snapshot builder runs whenever either
   // wants it: `cfg.stats.enable` gates the UDP sinks ONLY (:8302 feeds
@@ -653,12 +667,11 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   ccfg.start_ch = start_ch;
   ccfg.n_usb = n_usb;
   ccfg.leak_per_frame = 1.0;   // bench row 7 pins this (docs/channel-select.md)
-  ccfg.store_name = mabur::kGsChannelFile;
+  ccfg.store_name = opts.store_name;
+  ccfg.threaded = opts.threaded;
   maburgs::ChannelCore chan(
       ccfg, card_ptrs, vrx, chan_sink,
-      [](uint8_t ch) { return mabur::write_channel_file(mabur::kGsChannelFile, ch); },
-      [] { return mono_ms(); }, [] { return mono_us(); },
-      [](int ms) { if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms)); });
+      host.store_channel, host.now_ms, host.now_us, host.sleep_ms);
 
   // The calibration session brain, picking its channel through the core
   // above. cal_log always exists by now (emplace() is unconditional);
@@ -669,17 +682,17 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // the GS's and the linked drone's, cal_effective_width), so it is
   // recomposed whenever that width changes, not once from the GS config.
   maburgs::ChannelCorePicker cal_picker(chan);
-  maburgs::CalSession cal_session(maburgs::CalSessionCfg{}, &*cal_log, &cal_picker);
+  maburgs::CalSession cal_session(maburgs::CalSessionCfg{}, logs.cal, &cal_picker);
   // Recomposed also after a live ladder swap (its hook zeroes the width).
   uint8_t cal_defaults_width = chan.width_mhz();
   std::vector<mabur::cal::SweepSpec> cal_defaults =
       maburgs::default_sweeps(cal_defaults_width, vrx.ladder());
-  maburgs::CalNarrator cal_narrator(cal_log_dir + "/cal.log");
+  maburgs::CalNarrator cal_narrator(opts.cal_log_path);
   // The automatic wall run: while the linked drone flies offset power, ask
   // it, through cal_session, for every (channel, width) the ladder needs at
   // radio.channels as booted (a channel set changed live is followed from
   // the next maburgs start).
-  maburgs::AutoWallsDriver auto_walls;
+  maburgs::AutoWallsDriver auto_walls(host.random_u32);
 
   // The one place a control frame leaves the GS (direct or via the RCF
   // slotter): card + RTT stamp travel with the frame (SlotFrame). The
@@ -688,18 +701,18 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   auto send_control_frame = [&](const maburgs::SlotFrame& f) {
     if (!chan.may_send(f.card)) return;
     if (opts.gaplog) {
-      const uint64_t now_ms = mono_ms();
+      const uint64_t now_ms = host.now_ms();
       host.log(maburgs::strf(
                              "gstx card=%d mono=%llu reason=%d hold=%llu since_au=%llu",
-                             f.card, static_cast<unsigned long long>(mono_us()),
+                             f.card, static_cast<unsigned long long>(host.now_us()),
                              static_cast<int>(f.reason),
                              static_cast<unsigned long long>(now_ms - f.offered_ms),
                              static_cast<unsigned long long>(now_ms - rcf_slot.last_au_ms())));
     }
     const bool ok = fronts[static_cast<size_t>(f.card)]->send_control(f.frame);
     if (f.stamp_rtt) {
-      rtt_est.on_rcf_sent(f.seq, mono_us());
-      uplink.on_rcf_sent(mono_ms());
+      rtt_est.on_rcf_sent(f.seq, host.now_us());
+      uplink.on_rcf_sent(host.now_ms());
     }
     chan.note_sent(ok, f.stamp_rtt);
   };
@@ -791,12 +804,12 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
          cur_au_pts = h.pts_us;
          cur_au_sid = sid;
          host.video.begin_frame(h, sid, nslices);
-         rcf_slot.on_au_first(mono_ms());
+         rcf_slot.on_au_first(host.now_ms());
          // One probe expectation per video access unit, base and enh alike
          // (probe per AU): the probe body rides the AU's send
          // opportunity, so the AU count is what "expected" means
          // (probe_track.h explains why seq gaps cannot be).
-         lha.on_au_begin(sid, h.frame_id, static_cast<double>(mono_ms()));
+         lha.on_au_begin(sid, h.frame_id, static_cast<double>(host.now_ms()));
        },
        [&](const uint8_t* d, size_t n) {
          host.video.frame_data(d, n);
@@ -807,20 +820,20 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
          // boundary to start
          // its dwell on, not a specific outcome.
          chan.note_au_end();
-         refresh.note_au(cur_au_sid, c, lat.slice.salvaged, lat.vcl_nal, lat.skipped_before, mono_ms());
+         refresh.note_au(cur_au_sid, c, lat.slice.salvaged, lat.vcl_nal, lat.skipped_before, host.now_ms());
          host.video.end_frame(c, lat);
          // Every video AU is trailed by a probe while one is commanded
          // (probe per AU), so a base completion releases
          // nothing by itself either: the release is the probe's arrival,
          // or the learned tail deadline if it is lost (rcf_slot.h).
          rcf_slot.on_au_complete(
-             mono_ms(),
+             host.now_ms(),
              cur_au_sid < mabur::UepEncoder::kNumStreams &&
                  lha.probe_commanded() != mabur::rc::kNoProbeProfile);
          {
            if (opts.gaplog)
              host.log(maburgs::strf("auc mono=%llu complete=%d",
-                                    static_cast<unsigned long long>(mono_us()), c ? 1 : 0));
+                                    static_cast<unsigned long long>(host.now_us()), c ? 1 : 0));
          }
          // Head-segment latency: t_first_us is the radio's mono stamp on
          // the AU's first body and t_complete_us (via mono_us() below,
@@ -850,7 +863,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
                const int64_t excess =
                    static_cast<int64_t>(adj_arrival) -
                    static_cast<int64_t>(lat_anchor.map_us(obs.pts64));
-               const uint64_t t_done = mono_us();
+               const uint64_t t_done = host.now_us();
                const uint32_t fec = static_cast<uint32_t>(
                    t_done > lat.t_first_us ? t_done - lat.t_first_us : 0);
                lat_win.add(lat.enc_us,
@@ -863,7 +876,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
        [&](const uint8_t* d, size_t n) {
          host.video.frame_tail(d, n);
        }},
-      {[] { return mono_ms(); }, [] { return mono_us(); }});
+      {host.now_ms, host.now_us});
   rx.set_log(host.log, opts.gaplog);
   maburgs::Aggregator& agg = rx.agg();
   maburgs::FrameStream& fstream = rx.frames();
@@ -1055,7 +1068,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // on the channel core; every other verb is the parameter client's.
   cfg_ctl.extra_verb = [&](const std::string& v, const std::string& r) -> std::optional<std::string> {
     if (v == "observe") return chan.observe_verb(r);
-    return params.handle_verb(v, r, mono_ms());
+    return params.handle_verb(v, r, host.now_ms());
   };
   agg.set_rc_sink([&](uint8_t, const std::vector<uint8_t>& f, uint64_t us) {
     if (maburgs::is_mav_frame(mabur::rc::frozen_type(f.data(), f.size()))) {
@@ -1144,7 +1157,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     // The probe is the last PPDU of its ENH burst: seeing it (any card,
     // any profile, parseable or not -- the aggregator routed it here by
     // stream id) is the slotter's "burst off air" release (rcf_slot.h).
-    rcf_slot.on_probe_tail(mono_ms());
+    rcf_slot.on_probe_tail(host.now_ms());
     lha.on_probe_body(card, m);
   });
 
@@ -1163,6 +1176,8 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   uint64_t last_foreign_rc_ms = 0;
   bool foreign_rc_logged = false;
   std::vector<mabur::node::RxBody> batch;
+  uint16_t other_seq = 0;
+  uint64_t other_mono = 0;
 
   // The live config applier (gs_config_apply.h). Its hooks run on this
   // thread, from cfg_ctl.poll() in the loop, and change the objects the
@@ -1172,10 +1187,10 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   hooks.set_auto = [&] { chan.set_auto(); };
   hooks.set_static = [&](const maburgs::Config& c) {
     vrx.set_pin(c.link.static_mcs, c.link.static_bw, c.link.static_overhead_base,
-                c.link.static_overhead_enh, static_cast<double>(mono_ms()));
+                c.link.static_overhead_enh, static_cast<double>(host.now_ms()));
   };
   hooks.replace_ladder = [&](const maburgs::Config& c) {
-    chan.replace_ladder(c.link.ladder_cfg, static_cast<double>(mono_ms()));
+    chan.replace_ladder(c.link.ladder_cfg, static_cast<double>(host.now_ms()));
     if (logs.ctl) logs.ctl->header(ctl_header(vrx.ladder()));
     // The new controller starts with no probe edge and no penalty: re-arm
     // their change-detect so the swap writes no phantom P/N line. Its rung
@@ -1385,8 +1400,6 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
         // (current seq, weak RSSI) from a lead card that never left the old
         // channel (current seq, strong RSSI) from USB-pipeline stragglers
         // (old seq, right after the retune).
-        static uint16_t other_seq = 0;
-        static uint64_t other_mono = 0;
         if (opts.hop_debug) {
           if (chan.hopping() && m.rx_channel == chan.hop_target()) {
             host.log(maburgs::strf(
@@ -2049,7 +2062,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
         }
         sin.rtt = ri;
       }
-      sin.uplink = uplink.view(mono_ms());
+      sin.uplink = uplink.view(host.now_ms());
       // lat_win.flush() is destructive (reads AND clears); safe here because
       // the block runs only on a poll that will emit, so the window spans
       // the whole interval rather than the last loop tick.

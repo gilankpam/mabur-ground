@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <random>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -97,12 +97,14 @@ struct AutoWallsTickIn {
 // names no failed entry.
 class AutoWallsDriver {
  public:
+  // `nonce` supplies the run nonce of each start.
+  explicit AutoWallsDriver(std::function<uint32_t()> nonce) : nonce_(std::move(nonce)) {}
   std::vector<std::string> tick(CalSession& s, const AutoWallsTickIn& in, uint64_t now_ms);
   const AutoWalls& walls() const { return walls_; }
 
  private:
   AutoWalls walls_;
-  std::random_device rd_;
+  std::function<uint32_t()> nonce_;
   std::string refused_;  // the last refusal logged
 };
 
