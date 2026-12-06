@@ -291,7 +291,9 @@ TEST(page_requests_while_unlinked) {
 }
 
 // stats() takes the core's NACK window: a second call right after the first
-// reports an empty window, not the same one again.
+// reports an empty window, not the same one again. link_up()'s own stats()
+// calls opened the window, so the first call here spans the run and has a
+// fill rate; the second spans nothing (interval 0) and has none.
 TEST(stats_twice_reports_the_nack_window_once) {
   GsRig r(40, true); r.c.link.nack.enable = true; r.rebuild();
   r.link_up();                                // answers the card's DISC, feeds Telem
@@ -301,8 +303,9 @@ TEST(stats_twice_reports_the_nack_window_once) {
   const auto b = r.g->stats();
   REQUIRE(a.nack.has_value());
   REQUIRE(b.nack.has_value());
-  CHECK(b.nack->cum.requests == a.nack->cum.requests);
-  CHECK(!b.nack->fill_p50_ms.has_value());
+  CHECK(b.nack->cum.requests == a.nack->cum.requests);   // cumulative, not windowed
+  REQUIRE(a.nack->fill_pps.has_value());
+  CHECK(!b.nack->fill_pps.has_value());
 }
 
 TEST(gs_needs_a_card) {

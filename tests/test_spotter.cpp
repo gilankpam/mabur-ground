@@ -510,7 +510,7 @@ TEST(spotter_relay_style_card_dwell_counts_from_ready) {
 
 TEST(spotter_needs_no_send) {
   Io io;
-  Spotter s(cfg(), 136, 40, {}, io, {});   // no Io::send: never throws for one
+  Spotter s(cfg(), 136, 40, {}, io, {});   // there is no send path to supply
   CHECK(s.stats().sends == 0);
 }
 

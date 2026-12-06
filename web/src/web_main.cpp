@@ -66,7 +66,8 @@ std::atomic<bool> g_stop{false};
 std::atomic<int> g_rec{-1};   // -1 never pressed, 0 off, 1 on
 
 // Page -> core IDR requests (webgs_request_idr): a monotonically increasing
-// count; the loop forwards it, and its low byte rides every RCF.
+// count; the loop forwards it, and each change is a refresh request to the
+// core, which decides the RCF's idr_epoch byte.
 std::atomic<uint32_t> g_idr_req{0};
 
 // Page -> core phase-lock offset (webgs_phase_tick, web_phase.h): the page's
