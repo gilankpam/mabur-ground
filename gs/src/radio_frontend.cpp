@@ -38,38 +38,72 @@ RadioFrontend::~RadioFrontend() { stop(); }
 
 bool RadioFrontend::open_and_start() {
   open_error_.clear();
-  if (libusb_init(&usb_ctx_) != 0) { open_error_ = "libusb_init"; return false; }
-  // Two ways to name the device. Auto-scan (the default) hands us a
-  // physical port, which survives the card re-enumerating at a new address;
-  // an explicit [[radio.cards]] entry names the index-th VID/PID match, as
-  // it always did. by_port keeps precedence only while cfg_.ids is empty --
-  // a non-empty ids list (the web page's chooser) is never a port probe.
-  libusb_device** list = nullptr;
-  const ssize_t n = libusb_get_device_list(usb_ctx_, &list);
-  int match = 0;
-  libusb_device* dev = nullptr;
-  for (ssize_t i = 0; i < n; ++i) {
-    if (cfg_.by_port && cfg_.ids.empty()) {
-      if (device_at_port(list[i], cfg_.port)) { dev = list[i]; break; }
-      continue;
+  if (cfg_.usb_fd >= 0) {
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x0100010A
+    const struct libusb_init_option init_opts[] = {
+        {LIBUSB_OPTION_NO_DEVICE_DISCOVERY, {0}},
+    };
+    const int init_rc = libusb_init_context(&usb_ctx_, init_opts, 1);
+    if (init_rc != 0) {
+      open_error_ = "libusb_init rc=" + std::to_string(init_rc);
+      return false;
     }
-    libusb_device_descriptor dd;
-    if (libusb_get_device_descriptor(list[i], &dd) != 0) continue;
-    if (!usb_id_matches(cfg_, dd.idVendor, dd.idProduct)) continue;
-    if (match++ == cfg_.index) { dev = list[i]; break; }
-  }
-  if (dev == nullptr || libusb_open(dev, &handle_) != 0) {
-    open_error_ = "no device";
-    if (list) libusb_free_device_list(list, 1);
+#elif defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+    libusb_set_option(nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
+    if (libusb_init(&usb_ctx_) != 0) { open_error_ = "libusb_init"; return false; }
+#else
+    if (libusb_init(&usb_ctx_) != 0) { open_error_ = "libusb_init"; return false; }
+#endif
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+    const int wrc = libusb_wrap_sys_device(usb_ctx_, static_cast<intptr_t>(cfg_.usb_fd), &handle_);
+    if (wrc != 0 || handle_ == nullptr) {
+      open_error_ = "wrap_sys_device rc=" + std::to_string(wrc);
+      libusb_exit(usb_ctx_);
+      usb_ctx_ = nullptr;
+      handle_ = nullptr;
+      return false;
+    }
+#else
+    open_error_ = "wrap_sys_device unsupported";
     libusb_exit(usb_ctx_);
     usb_ctx_ = nullptr;
-    handle_ = nullptr;
     return false;
+#endif
+  } else {
+    if (libusb_init(&usb_ctx_) != 0) { open_error_ = "libusb_init"; return false; }
+    // Two ways to name the device. Auto-scan (the default) hands us a
+    // physical port, which survives the card re-enumerating at a new address;
+    // an explicit [[radio.cards]] entry names the index-th VID/PID match, as
+    // it always did. by_port keeps precedence only while cfg_.ids is empty --
+    // a non-empty ids list (the web page's chooser) is never a port probe.
+    libusb_device** list = nullptr;
+    const ssize_t n = libusb_get_device_list(usb_ctx_, &list);
+    int match = 0;
+    libusb_device* dev = nullptr;
+    for (ssize_t i = 0; i < n; ++i) {
+      if (cfg_.by_port && cfg_.ids.empty()) {
+        if (device_at_port(list[i], cfg_.port)) { dev = list[i]; break; }
+        continue;
+      }
+      libusb_device_descriptor dd;
+      if (libusb_get_device_descriptor(list[i], &dd) != 0) continue;
+      if (!usb_id_matches(cfg_, dd.idVendor, dd.idProduct)) continue;
+      if (match++ == cfg_.index) { dev = list[i]; break; }
+    }
+    if (dev == nullptr || libusb_open(dev, &handle_) != 0) {
+      open_error_ = "no device";
+      if (list) libusb_free_device_list(list, 1);
+      libusb_exit(usb_ctx_);
+      usb_ctx_ = nullptr;
+      handle_ = nullptr;
+      return false;
+    }
+    libusb_free_device_list(list, 1);
   }
-  libusb_free_device_list(list, 1);
 
   logger_ = std::make_shared<Logger>();
-  int rc = devourer::claim_interface_then_reset(handle_, 0, logger_, /*do_reset=*/true, usb_lock_);
+  const bool do_reset = cfg_.usb_fd < 0;
+  int rc = devourer::claim_interface_then_reset(handle_, 0, logger_, do_reset, usb_lock_);
   if (rc != 0) {
     open_error_ = "claim failed rc=" + std::to_string(rc);
     libusb_close(handle_);

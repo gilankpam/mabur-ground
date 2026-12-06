@@ -58,6 +58,10 @@ class RadioFrontend : public LinkCard {
     // (the web page's chooser list). usb_vid/usb_pid/by_port are then
     // ignored.
     std::vector<UsbId> ids;
+    // Pre-opened USB file descriptor (>= 0, e.g. Android UsbDeviceConnection
+    // fd): skips libusb device discovery and wraps this fd via
+    // libusb_wrap_sys_device instead.
+    int usb_fd = -1;
     // Collect the USB lateness gauge (take_usb_late). Off on maburgs: a
     // mutexed push per CRC-good frame on the RX thread the GS has no
     // consumer for.
