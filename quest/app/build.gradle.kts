@@ -1,0 +1,96 @@
+import org.gradle.api.tasks.Exec
+
+plugins {
+  id("com.android.application")
+  id("org.jetbrains.kotlin.android")
+}
+
+val syncDefaultConfig = tasks.register<Copy>("syncDefaultConfig") {
+  from(file("../../gs/bundle/maburgs.default.toml"))
+  from(file("../../gs/player/bundle/gs_osd.gfont"))
+  into(file("src/main/assets"))
+}
+
+val buildQuestUi = tasks.register<Exec>("buildQuestUi") {
+  workingDir = file("../../web/ui")
+  val npmCmd = if (System.getProperty("os.name").lowercase().contains("win")) "npm.cmd" else "npm"
+  commandLine(npmCmd, "run", "build:quest")
+  inputs.dir(file("../../web/ui/src"))
+  inputs.dir(file("../../web/ui/public"))
+  inputs.file(file("../../web/ui/index.html"))
+  inputs.file(file("../../web/ui/vite.config.js"))
+  outputs.dir(file("src/main/assets/ui"))
+}
+
+android {
+  namespace = "com.mabur.quest"
+  compileSdk = 34
+  ndkVersion = "27.3.13750724"
+
+  defaultConfig {
+    applicationId = "com.mabur.quest"
+    minSdk = 29
+    targetSdk = 34
+    versionCode = 1
+    versionName = "0.1.0"
+
+    ndk {
+      abiFilters += "arm64-v8a"
+    }
+
+    externalNativeBuild {
+      cmake {
+        cppFlags += listOf("-std=c++20", "-fexceptions", "-frtti", "-fexperimental-library")
+        arguments += listOf("-DANDROID_STL=c++_shared")
+        targets += "mabur_quest"
+      }
+    }
+  }
+
+  buildTypes {
+    release {
+      isMinifyEnabled = false
+      proguardFiles(
+        getDefaultProguardFile("proguard-android-optimize.txt"),
+        "proguard-rules.pro"
+      )
+    }
+  }
+
+  compileOptions {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+  }
+
+  kotlinOptions {
+    jvmTarget = "17"
+  }
+
+  androidResources {
+    noCompress += "gfont"
+  }
+
+  buildFeatures {
+    prefab = true
+  }
+
+  externalNativeBuild {
+    cmake {
+      path = file("src/main/cpp/CMakeLists.txt")
+      version = "3.22.1"
+    }
+  }
+}
+
+tasks.named("preBuild") {
+  dependsOn(syncDefaultConfig)
+  if (!project.hasProperty("skipUiBuild") || project.property("skipUiBuild") != "true") {
+    dependsOn(buildQuestUi)
+  }
+}
+
+dependencies {
+  implementation("org.khronos.openxr:openxr_loader_for_android:1.0.34")
+  implementation("androidx.core:core-ktx:1.13.1")
+  implementation("androidx.webkit:webkit:1.11.0")
+}

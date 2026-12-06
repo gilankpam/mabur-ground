@@ -1,0 +1,80 @@
+name: Quest APK
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'quest/**'
+      - 'web/ui/**'
+      - 'web/src/**'
+      - 'gs/src/**'
+      - 'gs/bundle/**'
+      - 'third_party/mabur'
+      - '.github/workflows/quest.yml'
+  pull_request:
+    paths:
+      - 'quest/**'
+      - 'web/ui/**'
+      - 'web/src/**'
+      - 'gs/src/**'
+      - 'gs/bundle/**'
+      - 'third_party/mabur'
+      - '.github/workflows/quest.yml'
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: mabur-ground
+          submodules: true
+
+      - id: pin
+        working-directory: mabur-ground
+        run: echo "devourer=$(git -C third_party/mabur rev-parse HEAD:third_party/devourer)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        with:
+          repository: gilankpam/devourer
+          ref: ${{ steps.pin.outputs.devourer }}
+          path: devourer
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mabur-ground/web/ui/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and CMake
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.3.13750724" "cmake;3.22.1"
+
+      - name: Install and test web UI
+        working-directory: mabur-ground
+        run: |
+          npm ci --prefix web/ui
+          node --test web/tests/*.test.mjs
+          npm run --prefix web/ui build:quest
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Quest Debug APK
+        working-directory: mabur-ground/quest
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mabur-quest-debug
+          path: mabur-ground/quest/app/build/outputs/apk/debug/app-debug.apk
