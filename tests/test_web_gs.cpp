@@ -271,6 +271,23 @@ TEST(every_host_callback_is_set) {
   CHECK(r.g->stats().sends > 0);
 }
 
+// A drone restart (its Telem sequence steps back past the detector's
+// tolerance) reaches the host's drone_restarted inside on_rx: the page has
+// no log session to rotate, but the core must carry on over it.
+TEST(a_drone_restart_reaches_the_host_and_the_core_carries_on) {
+  GsRig r(40, true);
+  r.tlm_seq = 500;                            // a drone that has flown a while
+  r.link_up();
+  r.ticks(5);
+  r.tlm_seq = 0;                              // a new maburd counts from 0 again
+  r.ticks(30);                                // past the next Telem
+  REQUIRE(r.g->core().telem().has_value());
+  CHECK(r.g->core().telem()->tlm_seq < 10);   // the new drone's Telem was taken
+  r.feed(gen_bodies(30, 16.0, 0));
+  CHECK(r.g->stats().session);
+  CHECK(!r.aus.empty());
+}
+
 // The page's requests while no drone is linked: nothing but beacons leaves,
 // a parameter set is refused with a reason, the IDR count is kept.
 TEST(page_requests_while_unlinked) {

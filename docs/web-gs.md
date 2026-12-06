@@ -1108,7 +1108,9 @@ Link state shown alongside:
   enh or probe. It drives no ladder.
 - probe gate state.
 - pre-FEC loss and residual.
-- SNR/RSSI.
+- SNR/RSSI: the link labels, one card's figures. In GS mode the core takes
+  them only from an `snr_ok` card, so on the CPE relay (whose "SNR" is RSSI
+  above a noise floor) both read null; a spotter shows the relay's figures.
 - **RCF heard %:** `uplink_pct`. It's computed in the core by
   `maburgs::UplinkDelivery` (`gs/src/uplink_delivery.h`), the same class
   maburgs runs for the sideport, so the two GSes report one number:

@@ -3,9 +3,9 @@
 # clean and lossy. webgs runs Spotter
 # mode (always decodes, like the dry-run, which negotiates no session) with
 # --fixed-gap: the dry-run has no GapTimeoutPolicy. Then the gs-mode replay
-# (the GS core behind a synthetic DISC_ACK, --fake-ack) must deliver as many
-# AUs as the spotter: its session is open before the first body, so the
-# session gate costs it no AU.
+# (the GS core behind a synthetic DISC_ACK, --fake-ack) must deliver the
+# spotter's AUs byte for byte: its session is open before the first body,
+# so the session gate costs it no AU.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${BUILD:?}"
@@ -33,6 +33,7 @@ for spec in "0 1" "5 7" "15 3"; do
   gs_aus=$(grep -o 'aus_out=[0-9]*' "$TMP/gs.err")
   [ -n "$sp_aus" ] && [ "$sp_aus" = "$gs_aus" ] || {
     echo "FAIL: gs replay $gs_aus vs spotter $sp_aus drop=$drop seed=$seed"; exit 1; }
+  cmp "$TMP/web.aus" "$TMP/gs.aus" || { echo "FAIL: gs replay AU bytes drop=$drop seed=$seed"; exit 1; }
   echo "ok drop=$drop seed=$seed ($(stat -c %s "$TMP/ref.aus") bytes, gs $gs_aus)"
 done
 echo "== web_au_parity passed =="
