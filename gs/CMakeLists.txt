@@ -7,7 +7,8 @@ target_include_directories(mabur_gs_core
 target_include_directories(mabur_gs_core PUBLIC ${DEVOURER_DIR}/src)
 target_link_libraries(mabur_gs_core PUBLIC mabur_common)
 
-# The daemon's part: shm ring, UDP, debug session, card scan, OTA client, stats.
+# The daemon's part: shm ring, UDP, debug session, card scan, the live-config
+# applier, the frame file source, OTA client, stats.
 add_library(mabur_gs_host STATIC
   src/au_ring_sink.cpp
   src/au_ring.cpp

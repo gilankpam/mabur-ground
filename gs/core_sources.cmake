@@ -1,4 +1,6 @@
-# The portable GS core: no sockets, files, USB or threads of its own.
+# The portable GS core: no sockets or USB. Files (and the log writer's
+# thread) come only from the log objects a host builds, and config.cpp reads
+# the TOML a host names; ChannelCore runs its own threads.
 # Absolute paths, so any build tree can include() this file.
 set(MABUR_GS_CORE_SOURCES
   ${CMAKE_CURRENT_LIST_DIR}/src/gs_core.cpp
