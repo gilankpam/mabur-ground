@@ -18,10 +18,14 @@ A **host** owns the process around it and drives it once per loop pass.
   beacons and sends control frames, so a roster with no card is not a
   valid construction.
 - It opens no socket, file or USB device, reads no clock or environment,
-  never sleeps, installs no signal handler and prints nothing. Everything it
-  needs from the process comes through `GsHost` and `GsLogs`
-  (`gs/src/gs_host.h`). `test_gs_core_boundary` enforces this by grepping
-  `gs_core.h`/`gs_core.cpp`, comments included.
+  sleeps only through `host.sleep_ms`, installs no signal handler and prints
+  nothing. Everything it needs from the process comes through `GsHost` and
+  `GsLogs` (`gs/src/gs_host.h`). `test_gs_core_boundary` enforces this by
+  grepping `gs_core.h`/`gs_core.cpp`, comments included.
+- One draw is still its own: the GS rendezvous nonce comes from the
+  process's random device inside the core (`VrxRendezvous`, built with
+  `VrxCfg::rz_nonce` = 0). `rz_nonce` is the seam a host-supplied nonce
+  would go through; `GsHost::random_u32` does not reach it.
 
 ## The host contract
 
@@ -36,9 +40,9 @@ A **host** owns the process around it and drives it once per loop pass.
 | the stats exporter and its cadence | the snapshot (`fill_stats`) |
 | the config file, `GsConfigApplier`, the remembered-channel store | the live objects a live key changes (the `GsApplyHooks` link half) |
 
-Members of the class keep the local names the daemon's loop gave them
-(`cal_session`, `chan`, `vrx`, `nack_on`, ...), so a statement reads the
-same on both sides of the move.
+Members of the class carry no trailing underscore (`cal_session`, `chan`,
+`vrx`, `nack_on`, ...): the methods name them plainly, as a loop names its
+locals.
 
 ### Construction
 
@@ -52,8 +56,9 @@ copy of `Config` and of `GsOpts`; it keeps references to `host` and `logs`,
 which must outlive it. Copied at construction, so set before it:
 `host.log`, `now_ms`, `now_us`, `sleep_ms`, `store_channel`, `random_u32`,
 and `logs.cal` (the calibration log's pointer is taken once; the host
-clearing its own `logs` later does not reach the core). `msp_out` is copied when
-`msp_start` builds the MSP sink, so set it before that call. Every other `GsHost` function is called through `host` on
+clearing its own `logs` later does not reach the core). `msp_out` is copied each time
+`msp_start` builds the MSP sink (at boot and on every live `msp.enable` on),
+so set it before that call. Every other `GsHost` function is called through `host` on
 each use, so the host may fill the poll callbacks after construction. `logs` is read on every use.
 
 ### The loop
@@ -66,7 +71,7 @@ One pass, in this order, on one thread (the core thread):
    `batch_drain_us`, and calls `on_rx(body, batch_drain_us)` for each body.
 4. The host re-reads its millisecond clock *after* the drain and calls
    `tick(drained_ms, dump_now)`. `dump_now` forces an off-cadence stats
-   line.
+   line and, when ctl.log is open, an off-cadence ctl.log `S` row.
 5. `fill_stats(sin, drained_ms)`, only when the host's exporter will emit.
    It takes the NACK and latency windows, so calling it speculatively
    drops them. It is not part of the pass otherwise.
@@ -86,9 +91,14 @@ new as every stamp it has seen, which is why `tick` takes the re-read.
 ### The log-pointer swap rule
 
 `GsLogs` holds a raw pointer per log; null means that log is off.
-The host may set or clear `ctl`, `probe`, `fec` and `scan` between ticks
-(a debug-log session opening or closing live). It must not free a log
-during a core call. `cal` is read only at construction.
+The host may set or clear `ctl`, `probe`, `fec` and `scan` at any time on
+the core thread, including from inside a `GsHost` callback: `maburgs`
+opens and closes its debug-log session from `poll_ctl` (a live
+`debug_log.enable`), inside `tick`, and rotates the open logs' files from
+`drone_restarted`, inside `on_rx`. The core reads the pointer on every use and
+holds none across a callback. The host must null a pointer before it frees
+that log, and must never touch `logs` from another thread. `cal` is read
+only at construction.
 
 ## Fields
 
@@ -107,13 +117,20 @@ and `sleep_ms`, see Threads):
 | `poll_ctl(now_ms)` | record, live config and refresh requests, once per `tick` |
 | `counters()` | `HostCounters`: AU ring, receive queue and MAVLink peer, for the stats line and the sideport |
 | `now_ms`, `now_us` | the steady clock |
-| `sleep_ms(ms)` | the channel scout's sleeps (scout thread) |
-| `random_u32()` | run nonces |
+| `sleep_ms(ms)` | a channel dwell's observation window: on the scout and in-flight threads, and on the core thread when a burst runs there (see Threads) |
+| `random_u32()` | the automatic wall run's run nonces (not the rendezvous nonce, see above) |
 | `store_channel(ch)` | remember the channel; false = could not write |
 
-A drone restart under a live session does not drop the session: the GS stays
-linked and adopts the new drone's nonce. `drone_restarted` is only the
-Telem-sequence signal.
+A drone restart is seen two ways, depending on how long the drone is
+silent. A new drone that answers the GS's 1 Hz SESSION keep-alive within
+`link_lost_ms` (1 s, fixed) is adopted inside SESSION: the session takes the
+new nonce and the video tail stays on. A longer silence (a `maburd` process
+restart is one) drops the link to BEACONING first: the video tail goes off,
+then on again when the new session opens, and a frame half assembled when
+the drone went silent never leaves as complete. Either way
+`drone_restarted` fires once, when the new drone's Telem sequence steps
+back by more than the detector's tolerance (`gs/src/drone_restart.h`); it
+is only that signal, the link does not act on it.
 
 `GsLogs`: `ctl`, `probe`, `fec`, `scan`, `cal` pointers, as above.
 
@@ -170,13 +187,20 @@ therefore be thread-safe; the rest need not be.
 `shutdown()` joins them and must run before the cards are stopped and
 destroyed; it is idempotent.
 
+A dwell burst does not always leave the core thread. On a one-card GS (the
+burst card is the TX card), with `opts.threaded` false, and for the measure
+lease's burst on a one-card GS (`observe`), `ChannelCore` runs the burst's
+dwells synchronously inside `tick`, and `tick` blocks in `host.sleep_ms`
+for each dwell's observation window (tens of milliseconds per burst).
+
 ## Tests
 
 - `test_gs_core_e2e` (`tests/test_gs_core_e2e.cpp`): the real core, unthreaded on
   a fake clock, over two fake cards, against the drone's real `RcAgent`. The
   test is the host. Covers link-up, AU delivery, record and refresh,
-  calibration to done, version mismatch, a dead card, live sets, log swaps,
-  a drone restart and the unlinked core.
+  calibration to done, version mismatch, a dead card, live sets, log swaps
+  between ticks and from inside `poll_ctl`, a drone restart inside and past
+  `link_lost_ms`, and the unlinked core.
 - `gs_relay_e2e` (`tests/integration/test_gs_relay_e2e.py`): the real
   `maburgs` loop against a fake relay with `--no-usb`.
 - `test_gs_core_boundary` (`tests/integration/check_core_boundary.sh`): the

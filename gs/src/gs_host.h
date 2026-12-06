@@ -19,7 +19,11 @@ class ScanLog;
 class CalLog;
 
 // The debug logs the link logic writes rows into. The host opens, rotates
-// and closes them; a null pointer means that log is off.
+// and closes them; a null pointer means that log is off. The host may change
+// ctl/probe/fec/scan at any time on the core thread, including from inside a
+// GsHost callback (the core reads them on every use and holds none across a
+// callback); it nulls a pointer before freeing its log and never touches
+// these from another thread.
 struct GsLogs {
   CtlLog* ctl = nullptr;
   ProbeLog* probe = nullptr;
@@ -46,7 +50,7 @@ struct HostCounters {
 
 // What the link logic asks of the process it runs in. All run on the core thread, except now_ms, now_us
 // and sleep_ms, which the channel scout, in-flight and window-sampler threads
-// also call (so they must be thread-safe); msp_out is read once, by msp_start.
+// also call (so they must be thread-safe); msp_out is copied on every msp_start.
 struct GsHost {
   FrameStream::Callbacks video;
   std::function<void(uint16_t from_seq, uint16_t to_seq)> drone_restarted;
@@ -58,8 +62,12 @@ struct GsHost {
   std::function<void(uint64_t now_ms)> poll_ctl;            // record, live config, refresh requests
   std::function<HostCounters()> counters;
   std::function<uint64_t()> now_ms, now_us;       // one steady clock, the timebase of RxBody::mono_us
-  std::function<void(int ms)> sleep_ms;           // the channel scout's sleeps
-  std::function<uint32_t()> random_u32;           // run nonces
+  // A dwell's observation window: on the scout and in-flight threads, and on
+  // the core thread inside tick when a burst runs there (one card, unthreaded).
+  std::function<void(int ms)> sleep_ms;
+  // The automatic wall run's run nonces. Not the rendezvous nonce: that one
+  // still comes from the random device inside the core (VrxCfg::rz_nonce = 0).
+  std::function<uint32_t()> random_u32;
   std::function<bool(uint8_t ch)> store_channel;  // the remembered channel; false = could not write
 };
 }  // namespace maburgs

@@ -61,9 +61,9 @@ class GsCore {
   // `cards` is the whole roster, USB first (n_usb of them), at least one. `host` and
   // `logs` are the host's own structs and must outlive the core: the core calls
   // through `host` and reads `logs` on every use, so the host may fill the poll
-  // callbacks after construction and swap log pointers between ticks. Copied at
+  // callbacks after construction and change log pointers as GsLogs says. Copied at
   // construction and therefore set before it: host.log, now_ms, now_us, sleep_ms,
-  // store_channel, random_u32, and logs.cal; msp_out is copied when msp_start runs,
+  // store_channel, random_u32, and logs.cal; msp_out is copied each time msp_start runs,
   // so set it before that call.
   GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<LinkCard*> cards,
          GsHost& gs_host, GsLogs& gs_logs, GsOpts gs_opts);
@@ -225,8 +225,8 @@ class GsCore {
   // the end-of-AU callback calls chan.note_au_end().
   maburgs::VrxController vrx;
 
-  // The channel/hop unit (gs/src/channel_core.h): everything that used to
-  // be the "auto channel set, per tick" + in-flight hop blocks here.
+  // The channel/hop unit (gs/src/channel_core.h): auto channel set, boot
+  // scout, in-flight hop and relocate, stepped once per tick.
   ScanLogSink chan_sink{&logs, &host};
   maburgs::ChannelCore chan;
 
@@ -271,8 +271,8 @@ class GsCore {
       static_cast<int>(mabur::sw::kSwHeaderLen) + probe_layer.fec.symbol_size;
   // Per-card SNR validity (CardCaps::snr_ok): false on the CPE510 relay,
   // whose "SNR" is RSSI above a calibrated noise floor, never a real
-  // measurement. Kept in scope past this construction -- later tasks read
-  // it too.
+  // measurement. A member, not a constructor local: more than the
+  // assembler below reads it.
   std::vector<bool> snr_ok;
   // Ladder input: every window/tracker feeding
   // LinkHealth lives in LinkHealthAssembler (gs/src/link_health.h), shared

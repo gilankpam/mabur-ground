@@ -25,7 +25,7 @@ HopAction HopController::tick(const HopTick& in) {
   return out;
 }
 
-// The session's falling edge (run_radio() stops ticking this machine while
+// The session's falling edge (ChannelCore stops ticking this machine while
 // the link is out of SESSION). An order still waiting for its confirm must
 // not survive that: ChannelPlan ignores link loss while a hop is in flight,
 // so an open order parked the lead card on the target and the trailing card

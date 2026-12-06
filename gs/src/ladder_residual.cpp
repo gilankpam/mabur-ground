@@ -20,7 +20,7 @@ namespace maburgs {
 // The trade is detection lag: a lost symbol is booked only once the horizon
 // passes it (seq_horizon 512 at ~6.4k sym/s is ~80 ms), where the packet
 // measure fired on the next forward gap. The ENH layer's demote path has
-// always accepted exactly this (see s3_resid_cur in gs/src/main.cpp).
+// always accepted exactly this (see s3_resid_cur in gs/src/link_health.cpp).
 //
 // BASE only, deliberately: the packet measure pooled sid 0 and sid 1, a
 // leftover from the 4-stream era when sid 0/1/2 were all base layers (see

@@ -74,8 +74,8 @@ uint64_t mono_ms() {
 // Same clock the au ring writer stamps t_first_us/t_complete_us with
 // (clock_gettime CLOCK_MONOTONIC) -- steady_clock == CLOCK_MONOTONIC on
 // this glibc/Linux target, so this µs value and the ring's µs stamps share
-// one timebase and are directly subtractable (see the fec-segment comment
-// in run_radio's end_frame lambda).
+// one timebase and are directly subtractable (see the head-segment latency
+// comment in GsCore::rx_end_frame).
 uint64_t mono_us() {
   return static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(
@@ -929,12 +929,12 @@ int main(int argc, char** argv) {
   maburgs::AuRingSink ring;
   ring.open(cfg.au_ring);
 
-  // Same video tail as run_radio (fragments -> FrameStream -> AU records),
+  // Same video tail as GsCore (fragments -> FrameStream -> AU records),
   // so a replay exercises the real assembly rather than a dry-run-only
   // shortcut. --out-aus captures each reassembled AU as an LP record for
   // the e2e's NAL-exact comparison (tests/integration/verify_aus.py). No
   // session negotiation here: the input file IS the drone's own output.
-  uint8_t dry_sid = 0;      // as run_radio's cur_au_sid
+  uint8_t dry_sid = 0;      // as GsCore's cur_au_sid
   // Clock of the body being fed: FrameStream's gap timeouts and the
   // requester's stamps.
   uint64_t replay_ms = 0;
