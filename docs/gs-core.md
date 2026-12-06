@@ -5,7 +5,11 @@ one object: the receive path, the link state machine, the ladder, the
 channel and hop wiring (`ChannelCore`, `docs/channel-select.md`), the NACK,
 the calibration session, the MAVLink tunnel and the drone parameter client.
 A **host** owns the process around it and drives it once per loop pass.
-`maburgs` (`run_radio` in `gs/src/main.cpp`) is the host that flies.
+There are two: `maburgs` (`run_radio` in `gs/src/main.cpp`), and the
+browser GS's `webgs::WebGs` (`web/src/web_gs.{h,cpp}`, `docs/web-gs.md`
+"Design"), which runs it on one card (threaded live, unthreaded in its
+replay and tests), shows its AUs, MSP and MAVLink on the page, and reaches
+it from the page's requests between passes instead of from poll callbacks.
 
 ## What it is and is not
 
@@ -223,6 +227,8 @@ list because the core calls them through `GsLogs`.
   `link_lost_ms`, the unlinked core, the probe expectation per AU, and the
   NACK: tagged requests under unrepairable loss, the counter over a
   same-nonce re-link and a new nonce, none with the switch off.
+- `test_web_gs` (`tests/test_web_gs.cpp`): the browser host on a fake card --
+  every host callback set, page requests while unlinked, what the page reads.
 - `gs_relay_e2e` (`tests/integration/test_gs_relay_e2e.py`): the real
   `maburgs` loop against a fake relay with `--no-usb`.
 - `test_gs_core_boundary` (`tests/integration/check_core_boundary.sh`): the

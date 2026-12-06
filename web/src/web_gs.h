@@ -1,61 +1,41 @@
 #pragma once
-// WebGs — the devourer-free core of the browser ground station in GS mode
-// (the passive mode is Spotter, spotter.h). Composes the SAME units
-// maburgs's core loop runs (Aggregator with one card, FrameStream,
-// GapTimeoutPolicy, LinkHealthAssembler, VrxController, RcfSlotter,
-// RttEstimator) so the web GS decodes and drives the ladder exactly like
-// maburgs.
+// WebGs: the browser ground station in GS mode (the passive mode is Spotter,
+// spotter.h). It is a host of maburgs::GsCore (gs/src/gs_core.h,
+// docs/gs-core.md), the link logic maburgs flies: the receive path, the
+// rendezvous, ladder, channel and hop wiring, NACK, demand refresh, the
+// MAVLink tunnel and the drone parameter client all live in the core. WebGs
+// fills GsHost for the page -- whole AUs to Io::on_au, MSP to the OSD
+// screen, MAVLink packets to a ring the page drains, the core's lines to
+// Io::on_log -- and turns the page's requests into core calls between
+// passes. It has no link code of its own.
 //
-// It drives the drone link (rendezvous DISC, ladder, slotted RCFs) via
-// Io::send (required without a card: the ctor throws std::invalid_argument).
-// Video is decoded only while in SESSION; either edge resets the decoder's
-// continuity and the FrameStream. The MSP OSD stream (stream_id 4) is
-// decoded into Io::on_osd; it is receive-only and independent of the video
-// gate.
-//
-// Gs with a roster also runs maburgs's `ChannelCore` (gs/src/channel_core.h)
-// at the same six seams run_radio() does: card tick + core tick per tick(),
-// on_rc_body in the rc sink, is_link_video/note_video in
-// on_rx, note_au_end at every AU end, disc_targets/may_send/
-// note_sent around every send, snapshot() for stats. The scout thread is the
-// core's own (a pthread in the browser). Without a roster
-// (replay/tests) Gs sends through Io::send and runs no core.
-//
-// Single-threaded API: on_rx/tick/stats from one thread, one clock (core
-// mono us) for both the RX stamps and tick(). The core's scout thread is the
-// only other thread; it reads the clock through the core's clock fns.
+// Single-threaded API: every call from one thread, the core thread, on one
+// clock (core mono us) for the RX stamps and the pass calls. With
+// Opts::core_threads the core's channel threads also run; they read only
+// the clock and sleep through the host.
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <limits>
-#include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
-#include "aggregator.h"
-#include "channel_core.h"
 #include "config.h"
 #include "engine.h"
-#include "frame_stream.h"
-#include "gap_timeout_policy.h"
+#include "gs_core.h"
+#include "gs_host.h"
 #include "link_card.h"
 #include "link_health.h"
 #include "mabur/nack_tracker.h"
 #include "mabur/node.h"
 #include "mabur/rc_proto.h"
 #include "mav_ring.h"
-#include "mav_tunnel.h"
-#include "msp_sink.h"
 #include "osd_screen.h"
 #include "param_client.h"
-#include "rcf_slot.h"
 #include "relay_stats.h"
-#include "rtt_estimator.h"
-#include "uplink_delivery.h"
-#include "width_param.h"
 #include "stats_exporter.h"
-#include "vrx_controller.h"
 
 namespace webgs {
 
@@ -78,7 +58,7 @@ struct Au {
   std::optional<int64_t> cap_to_complete_us;  // GS mode once RTT has an offset
 };
 
-struct ChanStats {              // GS mode with a roster; mirrors ChannelSnapshot / the sideport
+struct ChanStats {              // GS mode; mirrors ChannelSnapshot / the sideport
   std::string scan_state;       // off | scouting | moving | frozen
   uint64_t scan_rounds = 0;
   std::optional<int> scan_pick;
@@ -86,17 +66,18 @@ struct ChanStats {              // GS mode with a roster; mirrors ChannelSnapsho
 };
 
 // Software NACK readout (fec-nack): the tracker's cumulatives, the fill
-// latencies of the last 1 s window (drained in tick(), nullopt while the
-// window had no fill), and the drone's Telem counters summed once per
-// tlm_seq (the sideport repeats a Telem on every record; flightreport.py
-// dedups the same way). Present in Gs mode with [link.nack] enable only.
+// latencies of the window since the previous stats() call (nullopt while it
+// had no fill), and the drone's Telem counters summed once per tlm_seq the
+// core holds at a tick (the sideport repeats a Telem on every record;
+// flightreport.py dedups the same way). Present in Gs mode with
+// [link.nack] enable only.
 struct NackStatsOut {
   mabur::NackStats cum;
   uint64_t sent = 0;                 // T_NACK frames that left the card
   int settle_ms = 0;
-  std::optional<double> fill_pps;    // last window; nullopt before the first window
+  std::optional<double> fill_pps;    // this window; nullopt on the first stats() call
   std::optional<uint32_t> fill_p50_ms, fill_p90_ms, fill_max_ms;
-  uint32_t late_ms_max = 0;          // last window's natural lateness
+  uint32_t late_ms_max = 0;          // this window's natural lateness
   uint64_t drone_rx = 0, drone_retx_syms = 0, drone_retx_refused = 0;
 };
 
@@ -128,8 +109,8 @@ struct Stats {
   std::string uplink = "none";
   std::optional<uint8_t> drone_state;
   std::optional<uint8_t> rec_status;      // Telem.rec_status raw (VTX recorder)
-  // Telem flags bit7 (low_power), while that Telem is <= 3 s old on WebGs's
-  // own clock; null once stale. Always null in Spotter (no RCF to steer).
+  // Telem flags bit7 (low_power), while that Telem is <= 3 s old on the
+  // pass clock; null once stale. Always null in Spotter (no RCF to steer).
   std::optional<bool> drone_lp;
   uint32_t idr_req = 0;                   // page IDR requests so far (set_idr_requests)
   std::optional<int> drone_temp_c;        // Telem.soc_temp_c; unset when -128 (unavailable)
@@ -143,8 +124,8 @@ struct Stats {
   bool version_mismatch = false;
   std::optional<uint8_t> drone_rc_version;
   std::string key_fp;
-  int channel = 0;              // the card's live channel; start_ch with no roster (replay)
-  std::optional<ChanStats> chan;   // Gs with a roster only
+  int channel = 0;              // the TX card's live channel
+  std::optional<ChanStats> chan;   // Gs only
   // Spotter with a roster (SpotterFollow): "locked"|"following"|"sweeping" and
   // the number of hop orders followed. Unset in Gs mode and without a roster.
   std::optional<std::string> follow_state;
@@ -157,7 +138,7 @@ struct Stats {
 // drone_refused} | null (spotter, or NACK off). Channel fields: "channel": int;
 // "scan_state": str|null; "scan_rounds": int|null; "scan_pick": int|null;
 // "hop": {enable, verdict, evidence, ref_rung|null, epoch, state,
-// target|null, hops, holds, last_ms|null} | null (null without a core);
+// target|null, hops, holds, last_ms|null} | null (spotter);
 // "follow_state": str|null; "follows": int|null (spotter with a roster).
 std::string stats_json(const Stats& s);
 
@@ -192,37 +173,29 @@ int64_t cap_to_complete_us(uint32_t pts32, uint64_t t_complete_us, int64_t pts_o
 
 struct Io {
   std::function<void(Au&&)> on_au;
-  // Gs only: one RC body (VrxController output) to wrap + transmit. Spotter
-  // never reads it.
-  std::function<void(const std::vector<uint8_t>& rc_body)> send;
-  // Optional, both modes: once per tick() after the control step.
-  // `sent` is the LAST frame sent this tick (a tick can send more than one:
-  // a direct send plus slotter releases), nullptr when none went out.
-  std::function<void(double now_ms, const maburgs::LinkHealth&, int rung,
-                     const std::vector<uint8_t>* sent)> on_control_tick;
   // Optional, both modes: one MSP OSD screen,
   // at most every 30 ms. rows x cols cells, row-major, char | page << 8.
   std::function<void(int rows, int cols, const uint16_t* cells)> on_osd;
-  // Gs with a roster: the core's stderr-style lines ("maburgs channel: ...",
-  // "maburgs hop: ..."), exact text as maburgs prints them. The glue prints them.
-  // Called from the core thread or the scout thread.
+  // Gs: the core's lines ("maburgs channel: ...", "maburgs hop: ...",
+  // "maburgs: ..."), exact text as maburgs prints them, minus its 1 Hz
+  // "stats:" line (the page has its own). The glue prints them.
   std::function<void(const std::string& line)> on_log;
-  // Gs with a roster: the remembered channel changed (ChannelCore's store);
-  // the glue prints `CHANNEL <n>`, the page stores it and passes it back as --ch.
+  // Gs: the remembered channel changed (the core's store); the glue prints
+  // `CHANNEL <n>`, the page stores it and passes it back as --ch.
   std::function<void(uint8_t ch)> on_channel_store;
 };
 
 struct Opts {
-  bool adaptive_gap = true;  // false = fixed cfg.video.frame_gap_timeout_ms
-                             // (AU parity with maburgs --dry-run, which has no policy)
-  // false = the ChannelCore runs without threads (tests): tick() runs one scout
-  // step itself, the core's clock is WebGs's tick clock, and a scout sleep
-  // ADVANCES that clock. true (default) = the scout thread, real clock, real sleeps.
+  // false = the core runs without threads (tests, replay): its channel steps
+  // run inline, its clock is WebGs's pass clock, and a channel dwell's sleep
+  // ADVANCES that clock. true (default) = the core's threads, the real
+  // steady clock, real sleeps.
   bool core_threads = true;
-  // Replay: pin the rendezvous vrx_nonce (VrxCfg::rz_nonce) so the control
-  // trace's sent bytes are reproducible native vs WASM. 0 = random (live).
+  // Replay: pins the rendezvous vrx_nonce (GsOpts::rz_nonce) and the wall
+  // run's nonces, so the control trace is reproducible native vs WASM.
+  // 0 = random (live).
   uint32_t rz_nonce = 0;
-  // Tests: called from the core's SleepFn after the clock advance (or the
+  // Tests: called from the core's sleep after the clock advance (or the
   // real sleep), with the slept ms -- keeps a test's own clock (a fake
   // card's energy clock) in step with the core's.
   std::function<void(int ms)> sleep_hook;
@@ -230,28 +203,31 @@ struct Opts {
 
 class WebGs final : public Engine {
  public:
-  // width: the receiver width -- the ladder/pin's derived_width.
-  // cards: the roster (USB first, then relays), n_usb of them USB. They
-  // outlive this object: the core's threads are joined in the destructor,
-  // before the caller stops the cards. Empty = no radio (replay/tests) ->
-  // sends through Io::send and runs no core.
-  WebGs(const maburgs::Config& cfg, uint8_t start_ch, int width,
-        std::vector<maburgs::LinkCard*> cards, int n_usb, Io io, Opts opts = {});
+  // cards: the roster, USB first (n_usb of them), at least one
+  // (std::invalid_argument otherwise). They outlive this object: the
+  // destructor shuts the core down while they are still alive.
+  WebGs(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::LinkCard*> cards,
+        int n_usb, Io io, Opts opts = {});
   ~WebGs() override;
   WebGs(const WebGs&) = delete;
   WebGs& operator=(const WebGs&) = delete;
-  void begin_pass(uint64_t) override {}        // the cards tick in tick()
-  // m.mono_us = core clock; the drain stamp is unused.
+  void begin_pass(uint64_t now_us) override;   // the cards' ticks, then the core's
+  // m.mono_us = core clock.
   void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) override;
   void tick(uint64_t now_us) override;         // same clock as on_rx stamps
+  // One GsCore::fill_stats: it takes the NACK and latency windows, so call
+  // it at the stats cadence only.
   Stats stats() override;
   // VTX onboard recorder wish, RecControl
   // semantics: the RCF byte stays 0 until the first call, then
   // kRecKnown | (on ? kRecOn : 0).
   void set_vtx_rec(bool on);
-  // GS-requested IDR: the page's cumulative request count.
-  // Its low byte is the RCF idr_epoch; the drone serves one IDR per change.
+  // The page's cumulative IDR request count (idr_req). A change is a
+  // refresh request to the core ("decoder"); the core decides the RCF's
+  // idr_epoch byte.
   void set_idr_requests(uint32_t n);
+  // The phase lock's RCF snr_off (web_phase.h).
+  void set_snr_off(int16_t off);
   // MAVLink tunnel (mav_tunnel.h).
   // Outbound: bytes from the local MAVLink peer, cut at any boundary
   // (forwarded to the tunnel's parser; unlinked outbound is dropped and
@@ -264,106 +240,42 @@ class WebGs final : public Engine {
   // buffer; MAVLINK_MAX_PACKET_LEN (~280 B) always fits. Returns the bytes
   // copied, 0 if nothing was.
   size_t mav_take_inbound(uint8_t* out, size_t cap);
-  // ParamClient (gs/src/param_client.h) over the same tunnel.
-  const maburgs::ParamClient* params() const { return params_.get(); }
-  // Sets row's value to text; false with *why on a refusal (ParamClient::set's
-  // reasons).
-  bool param_set(size_t row, const std::string& text, std::string* why);
-  // Starts a new list round without clearing rows already held. No-op while
-  // unlinked.
+  // The core's ParamClient (gs/src/param_client.h); never null.
+  const maburgs::ParamClient* params() const;
+  // `vtx set <id> <text>` on the core: false with *why on a refusal (an
+  // unknown id, RADIO_WIDTH, which the core keeps on the receiver width
+  // itself, or ParamClient::set's reasons).
+  bool param_set(const std::string& id, const std::string& text, std::string* why);
+  // Starts a new list round without clearing rows already held.
   void param_refresh();
-  // Test seams.
-  const maburgs::VrxController* vrx() const { return vrx_.get(); }
-  maburgs::VrxController* vrx() { return vrx_.get(); }              // tests: on_video / test_set_move_edge
-  const maburgs::MavTunnel* mav() const { return mav_.get(); }
-  const maburgs::ChannelCore* channel_core() const { return chan_.get(); }   // nullptr without a core
-  const maburgs::LinkHealthAssembler& health() const { return lha_; }
-  uint64_t sends() const { return sends_; }
-  // Video-tail resets so far (session edges).
-  uint64_t resets() const { return resets_; }
-  // replay only: synthesize the drone's DISC_ACK (as run_hop_inject_test does)
-  void inject_disc_ack_for_replay(uint64_t now_us);
+  const maburgs::GsCore& core() const { return core_; }   // tests, the replay's trace
 
  private:
-  bool send_(const maburgs::SlotFrame& f);   // false = dropped at the scout gate (never handed to a card)
-  void reset_video_();
+  maburgs::GsHost make_host_();
+  uint64_t now_us_for_core_() const;   // the host clock (see Opts::core_threads)
+  void sleep_(int ms);                 // the host's sleep_ms (see Opts::core_threads)
+  uint64_t now_ms_() const { return now_us_.load(std::memory_order_relaxed) / 1000; }
+
   Io io_;
   const Opts opts_;
-  // Newest clock seen (on_rx stamp or tick). Atomic: the core's clock fns
-  // read it (core_threads = false) and may be called off the API thread.
+  // Newest clock seen (a pass call or an on_rx stamp). With core_threads =
+  // false it is the host clock and a dwell's sleep advances it.
   std::atomic<uint64_t> now_us_{0};
-  maburgs::Aggregator agg_;
-  maburgs::FrameStream fs_;
-  maburgs::GapTimeoutPolicy gap_;
-  uint64_t gap_update_ms_ = 0;
-  maburgs::LinkHealthAssembler lha_;
-  OsdScreen osd_;                                  // MSP OSD, both modes
-  std::unique_ptr<maburgs::MspSink> msp_;          // null when [msp] enable = false
-  uint64_t msp_tick_ms_ = 0;
-  std::unique_ptr<maburgs::VrxController> vrx_;   // Gs only
-  std::unique_ptr<maburgs::RcfSlotter> slot_;     // Gs only
-  // MAVLink tunnel (mav_tunnel.h): Gs only, sent through the same slotter as
-  // RCFs. Inbound packets land here (DeliverFn, mav_ring.h) for the page
-  // to drain one at a time via mav_take_inbound.
-  std::unique_ptr<maburgs::MavTunnel> mav_;
+  std::random_device rd_;
+  OsdScreen osd_;
+  // Inbound MAVLink packets (GsHost::mav_to_peer, mav_ring.h), drained one
+  // at a time by the page (mav_take_inbound).
   MavRing mav_in_;
-  // ParamClient (gs/src/param_client.h): Gs only, listing the drone's
-  // config rows over the same tunnel's outbound queue. Re-listed whenever
-  // the session links up, drops, or its vtx_nonce changes while still
-  // linked -- param_linked_/param_vtx_seen_ are the values set_linked was
-  // last called with, so tick() can tell the session apart from the last
-  // one it listed.
-  std::unique_ptr<maburgs::ParamClient> params_;
-  bool param_linked_ = false;
-  uint32_t param_vtx_seen_ = 0;
-  maburgs::WidthReconciler width_rec_;  // keeps the drone's RADIO_WIDTH on the page width
-  // Software NACK (fec-nack): only with [link.nack] enable -- null
-  // otherwise. The same poll block
-  // as maburgs main.cpp, sent directly (never the slotter) through send_().
-  std::unique_ptr<mabur::NackTracker> nack_;
-  uint32_t nack_lookback_ = 256;
-  double nack_down_util_ = 0.35;
-  uint32_t nack_vtx_seen_ = 0;                    // vtx nonce the counter belongs to
-  uint64_t nack_sent_ = 0;
-  mabur::LinkKey key_{};
-  void poll_nack_(uint64_t now_ms);
-  void drain_nack_window_(uint64_t now_ms);
-  // The 1 s fill window: take_window() is destructive and stats() is const,
-  // so tick() drains it on a timer and stats() reports the last drain.
-  uint64_t nack_win_t0_ms_ = 0;
-  std::optional<double> nack_fill_pps_;
-  std::optional<uint32_t> nack_fill_p50_, nack_fill_p90_, nack_fill_max_;
-  uint32_t nack_late_max_ = 0;
-  std::optional<uint16_t> nack_tlm_seen_;   // last tlm_seq whose counters were summed
-  uint64_t drone_nack_rx_ = 0, drone_retx_syms_ = 0, drone_retx_refused_ = 0;
-  maburgs::RttEstimator rtt_;
-  // Uplink delivery % + state: Gs only, fed with rtt_ (RCF sends and Telem)
-  // on the same tick clock and thread.
-  maburgs::UplinkDelivery uplink_;
-  // In SESSION (edge-reset).
-  bool frame_wire_ = false;
-  maburgs::LinkHealth last_health_;
-  maburgs::OpPoint spotter_op_;                   // .bw: the page width
-  std::optional<mabur::rc::Telem> telem_;
-  uint64_t telem_rx_us_ = 0;   // core clock when telem_ was set; drives drone_lp staleness
   Au cur_;
-  uint64_t bodies_ = 0, aus_complete_ = 0, aus_truncated_ = 0, sends_ = 0, rcf_sent_ = 0;
-  uint64_t aus_truncated_base_ = 0;
-  uint64_t aus_salvaged_ = 0;
-  uint64_t resets_ = 0;
+  uint64_t bodies_ = 0, aus_complete_ = 0, aus_truncated_ = 0, aus_truncated_base_ = 0;
+  uint64_t aus_salvaged_ = 0, osd_snaps_ = 0;
   uint32_t idr_req_ = 0;
-  std::string key_fp_;   // mabur::key_fingerprint(cfg.link.key), set at construction
-
-  // ---- roster + channel core (Gs with cards) ----
-  std::vector<maburgs::LinkCard*> cards_;
-  int n_usb_ = 0;
-  const uint8_t start_ch_;
-  struct Sink;                                      // ChannelSink -> Io::on_log; records ignored (no scan.log here)
-  std::unique_ptr<Sink> sink_;
-  std::unique_ptr<maburgs::ChannelCore> chan_;     // last member: destroyed (threads joined) first
-  void sleep_(int ms);                              // the core's SleepFn (see Opts::core_threads)
-  uint64_t now_us_for_core_() const;               // the core's clock (see Opts::core_threads)
-  uint64_t now_ms_for_core_() const;
+  std::optional<uint16_t> tlm_seen_;   // last tlm_seq whose NACK counters were summed
+  uint64_t drone_nack_rx_ = 0, drone_retx_syms_ = 0, drone_retx_refused_ = 0;
+  const std::vector<maburgs::LinkCard*> cards_;
+  maburgs::GsHost host_;
+  maburgs::GsLogs logs_;               // all null: the page keeps no debug logs
+  maburgs::GsCore core_;               // last: built from the members above
 };
 
 }  // namespace webgs

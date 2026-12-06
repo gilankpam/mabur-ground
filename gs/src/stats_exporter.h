@@ -267,7 +267,7 @@ struct StatsVtxIn {
 };
 
 // Demand refresh: the core's RefreshRequester, exported as link.refresh
-// whenever the core has one (always in maburgs; never in the web GS).
+// whenever the core has one (GsCore always does).
 struct StatsRefreshIn {
   bool present = false;
   bool armed = false;

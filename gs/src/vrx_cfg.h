@@ -1,6 +1,6 @@
 #pragma once
 // Config -> VrxCfg: the one field mapping every VrxController owner uses
-// (maburgs GsCore, the web GS core). Kept out of
+// (GsCore, in maburgs and in the web GS). Kept out of
 // vrx_controller.h so that header stays independent of the TOML config.
 #include <cstdint>
 
