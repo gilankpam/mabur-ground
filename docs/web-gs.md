@@ -28,10 +28,10 @@ below). The radio and one of two modes are picked before Connect:
   relocates once to the pick (or the pin), exactly as `maburgs` does.
 - **Spotter mode** — receive, decode, display; **never transmits**. Built
   to sit next to a real `maburgs` that is already flying the link. There is
-  no send path in this mode by construction (`web/src/web_gs.h`): the
-  constructor drops the `Io::send` callback and neither `VrxController`
-  nor `RcfSlotter` exists, so there is no code path that can build a
-  control frame. A spotter starts on its start member and then follows the
+  no send path in this mode by construction (`webgs::Spotter`,
+  `web/src/spotter.h`): it never reads the `Io::send` callback and has no
+  `VrxController` or `RcfSlotter`, so there is no code path that can build
+  a control frame. A spotter starts on its start member and then follows the
   link on its own (see "Spotter follower" under Use).
 
 Only one GS may command a given drone. The page cannot detect a second
@@ -43,10 +43,10 @@ and ladder settings are not applied." (Spotter)
 
 ## Build
 
-Host build + tests (the WebGs core, `webgs` CLI, host ctest targets):
+Host build + tests (the WebGs and Spotter cores, `webgs` CLI, host ctest targets):
 
 ```sh
-nix-shell -p pkg-config libusb1 --run "cmake -S . -B build -DDEVOURER_DIR=$PWD/../devourer && cmake --build build -j && ctest --test-dir build -R 'test_web_gs|test_spotter_follow|test_relay_ring|web_relay_e2e|web_au_parity'"
+nix-shell -p pkg-config libusb1 --run "cmake -S . -B build -DDEVOURER_DIR=$PWD/../devourer && cmake --build build -j && ctest --test-dir build -R 'test_web_gs|test_spotter|test_relay_ring|web_relay_e2e|web_au_parity'"
 ```
 
 libusb for WASM (once; builds upstream libusb with the Emscripten WebUSB
@@ -461,7 +461,11 @@ stderr lines appear verbatim in the browser console log.
 
 A spotter has no control link, so it cannot be told where the link is;
 it listens for it. `webgs::SpotterFollow` (`web/src/spotter_follow.{h,cpp}`)
-runs in the core on the spotter's one card:
+runs in `webgs::Spotter` (`web/src/spotter.{h,cpp}`) on the spotter's one
+card. `Spotter::tick()` retunes the card toward the follower's pick and
+reports the member to it once the card is `ready()` there; every CRC-good
+body's channel and every RCF's hop order (parsed out of `RxPath`'s rc sink)
+feed it:
 
 - **Sweeping** — round-robin over the channel set, 150 ms per member
   counted from when the card reports it is on the member. A USB
@@ -1242,7 +1246,8 @@ desktop/phone/Mac Chrome).
 
 The flight controller's MSP DisplayPort OSD is drawn over the video in both
 modes. It is receive-only, so Spotter's no-send guarantee is untouched, and
-it does not wait for the GS session. The path is `maburgs`'s: `WebGs` feeds
+it does not wait for the GS session. The path is `maburgs`'s: `WebGs` and
+`Spotter` feed
 stream-id 4 bodies to the same `maburgs::MspSink` (SBI unpack + sliding-
 window FEC). `symbol_size`/`window` come from the embedded config's `[msp]`
 and must match the drone. `[msp] enable = false` turns it off, and
@@ -1376,10 +1381,11 @@ packet to the client (`ParamClient::on_packet`) as well as to `mav_in_`.
 `WebGs::tick()` re-lists it (a fresh `PARAM_EXT_REQUEST_LIST`, every row
 cleared) whenever the session links or its `vtx_nonce` changes while
 still linked, and drops every row back to the unlinked defaults when the
-session drops. `WebGs::params()` is the readout (`nullptr` in
-Spotter, which has no session to list over), `WebGs::param_set`/
+session drops. `WebGs::params()` is the readout (a spotter has no client:
+it has no session to list over), `WebGs::param_set`/
 `param_refresh` drive a row edit or a fresh list round, and
-`webgs::params_json` renders the table for a page.
+`webgs::params_json` renders the table for a page (given no client, the
+spotter's static table).
 
 Two more `EMSCRIPTEN_KEEPALIVE` exports move the page's side of that:
 `webgs_param_refresh()` queues a fresh list round and `webgs_param_set(id,
@@ -1498,7 +1504,7 @@ constants are pinned by `web/tests/colortrans.test.mjs` (see
 - **Spotter can never force an IDR.** No GS-relayed IDR request path exists
   (see "Spotter key frames" above and Follow-ups).
 - **Spotter cannot gate on the session.** Spotter mode has no rendezvous
-  of its own, so its video gate is always true (`web/src/web_gs.cpp`). GS
+  of its own, so its video gate is always true (`web/src/spotter.cpp`). GS
   mode, by contrast, only decodes while in SESSION. A spotter therefore
   cannot detect a drone at another `RC_VERSION`
   ([`docs/deploy.md`](https://github.com/gilankpam/mabur/blob/master/docs/deploy.md)); it feeds the decoder whatever
@@ -1540,7 +1546,15 @@ hop verdict are the shared `ChannelCore`, below.
 `web/src/web_gs.h`'s `WebGs` composes the assembler with the same
 `Aggregator`, `FrameStream`, `VrxController`, `RcfSlotter` and
 `RttEstimator` maburgs uses, just with one card and no devourer types
-reaching the core. `web/CMakeLists.txt`'s `webgs_core` links only the
+reaching the core. The spotter is its own class, `web/src/spotter.h`'s
+`Spotter`: the assembler over `maburgs::RxPath` (`gs/src/rx_path.h`), the
+receive path `maburgs` itself runs (Aggregator, FrameStream, the gap
+policy), without its session gate, plus the follower. Both implement
+`web/src/engine.h`'s `Engine`, the four calls the glue's loop makes:
+`begin_pass` before draining the RX queue, `on_rx` per body with the
+batch's drain stamp, `tick` after, and `stats`. `Spotter` ticks its card in
+`begin_pass`; `WebGs`'s `begin_pass` is empty and its cards tick at the top
+of `tick`. `web/CMakeLists.txt`'s `webgs_core` links only the
 receive + control subset of `mabur_common`, never `fec_worker` /
 `sw_encoder` / `uep_encoder`, which call `pthread_setaffinity_np` and do not
 build under Emscripten. The dot11 frame-building/parsing pure functions
@@ -1558,7 +1572,10 @@ own card classes:
   thread feeds a `BodyQueue`;
 - or a `maburgs::RemoteCard` for the CPE relay.
 
-It also runs the core loop driving `WebGs` over that roster. It builds as a
+It also runs the core loop driving the engine (`WebGs` in GS mode,
+`Spotter` in spotter mode) over that roster; the GS-only page requests
+(VTX record, IDR, parameters, MAVLink, the phase-lock offset) reach a
+`WebGs` only. It builds as a
 native CLI (`webgs live`/`webgs replay`, used for bench A/B against the
 browser and for the parity gates) and, under `emcmake`, as the page's WASM
 module. A FastRetune over WebUSB runs at native speed.
@@ -1567,7 +1584,7 @@ module. A FastRetune over WebUSB runs at native speed.
 the radio-source alternative to the WebUSB path. It is the same card class
 `maburgs` runs for `radio.relays`. It wraps `RelayClient` (the shared,
 protocol-agnostic `gs/src` core) with a `RelayTransport` and its own RX
-thread, feeding the same `BodyQueue` the USB path drains, so `WebGs` doesn't
+thread, feeding the same `BodyQueue` the USB path drains, so the engine doesn't
 know which radio fed it. The page sets `Cfg::restart_when_refused` false
 (one relay, one client: a refusal is reported, not retried), and both modes
 wait for ownership.

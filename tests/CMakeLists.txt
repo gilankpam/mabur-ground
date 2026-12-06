@@ -302,6 +302,8 @@ add_mtest(test_link_health test_link_health.cpp LIBS mabur_gs_core)
 # Web GS core (web/src/web_gs.h); bodies from tests/body_gen.h.
 add_mtest(test_web_gs test_web_gs.cpp LIBS mabur_web_core)
 target_compile_definitions(test_web_gs PRIVATE MABUR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_mtest(test_spotter test_spotter.cpp LIBS mabur_web_core)
+target_compile_definitions(test_spotter PRIVATE MABUR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 # Spotter follower (web/src/spotter_follow.h): pure, no body generator.
 add_mtest(test_spotter_follow test_spotter_follow.cpp LIBS mabur_web_core)
 # WebPhase (web/src/web_phase.h): PhaseLock + RateMatch wrapper for the page.

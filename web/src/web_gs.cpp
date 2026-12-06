@@ -12,7 +12,6 @@
 #include "mabur/channel_set.h"
 #include "mabur/config_params.h"
 #include "mabur/profile.h"
-#include "mabur/sbi.h"
 #include "mabur/sw_wire.h"
 #include "vrx_cfg.h"
 #include "width_param.h"
@@ -64,13 +63,11 @@ std::string relay_stats_fields(const maburgs::RelayStatsIn& r) {
   return b;
 }
 
-namespace {
-maburgs::LinkHealthCfg lh_cfg(const maburgs::Config& cfg) {
+maburgs::LinkHealthCfg link_health_cfg(const maburgs::Config& cfg) {
   const auto enh = cfg.uep_layers()[1];
   return {1, enh.blocks_per_body,
           static_cast<int>(mabur::sw::kSwHeaderLen) + enh.fec.symbol_size};
 }
-}  // namespace
 
 // ChannelSink for the page: the stderr-style lines go to Io::on_log; the
 // scan.log records have no home here and are dropped.
@@ -89,10 +86,9 @@ struct WebGs::Sink final : maburgs::ChannelSink {
   }
 };
 
-WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
+WebGs::WebGs(const maburgs::Config& cfg, uint8_t start_ch, int width,
              std::vector<maburgs::LinkCard*> cards, int n_usb, Io io, Opts opts)
-    : mode_(mode),
-      io_(std::move(io)),
+    : io_(std::move(io)),
       opts_(opts),
       agg_(cfg.uep_layers(), static_cast<uint32_t>(cfg.fec.seq_horizon), 1,
            static_cast<uint32_t>(cfg.link.arrival_guard_syms)),
@@ -128,83 +124,70 @@ WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
              cur_ = Au{};
            }}),
       gap_(cfg.video.frame_gap_timeout_ms, cfg.video.frame_gap_timeout_max_ms),
-      lha_(lh_cfg(cfg)),
+      lha_(link_health_cfg(cfg)),
       osd_([this](int rows, int cols, const uint16_t* cells) {
         if (io_.on_osd) io_.on_osd(rows, cols, cells);
       }),
       cards_(std::move(cards)),
       n_usb_(n_usb),
       start_ch_(start_ch) {
-  // The radio is tuned by the glue. A spotter's link setting is just the
-  // configured width: it drives no ladder, so it needs no MCS (the readout
-  // comes off the air, air_mcs_), and the drone's applied-op echo has left
-  // Telem.
+  // The radio is tuned by the glue; the page width is what the drone's
+  // RADIO_WIDTH is kept on.
   spotter_op_.bw = width;
   key_fp_ = mabur::key_fingerprint(cfg.link.key);
   key_ = cfg.link.key;
-  if (mode_ == Mode::Gs) {
-    if (!io_.send && cards_.empty())
-      throw std::invalid_argument("webgs: Gs mode needs Io::send or a card");
-    // VrxCfg::op_channel seeds the proposal; with a roster the core owns it
-    // from here on.
-    maburgs::VrxCfg vc = maburgs::vrx_cfg_from(cfg, start_ch);
-    vc.rz_nonce = opts_.rz_nonce;
-    vrx_ = std::make_unique<maburgs::VrxController>(vc);
-    slot_ = std::make_unique<maburgs::RcfSlotter>(
-        maburgs::RcfSlotCfg{cfg.link.rcf_slot_hold_ms, 100, 2, 3, 1});
-    // MAVLink tunnel (mav_tunnel.h): leaves like an RCF, offered to the
-    // same slotter and sent directly only when the slotter has nothing
-    // held. Inbound packets land in mav_in_ (mav_ring.h) for the page to
-    // drain one at a time (mav_take_inbound).
-    mav_ = std::make_unique<maburgs::MavTunnel>(
-        cfg.link.key,
-        [this](std::vector<uint8_t> frame) {
-          maburgs::SlotFrame sf{std::move(frame), 0, 0, false};
-          if (!slot_->offer(sf, now_us_ / 1000, false)) send_(sf);
+  if (!io_.send && cards_.empty())
+    throw std::invalid_argument("webgs: Gs mode needs Io::send or a card");
+  // VrxCfg::op_channel seeds the proposal; with a roster the core owns it
+  // from here on.
+  maburgs::VrxCfg vc = maburgs::vrx_cfg_from(cfg, start_ch);
+  vc.rz_nonce = opts_.rz_nonce;
+  vrx_ = std::make_unique<maburgs::VrxController>(vc);
+  slot_ = std::make_unique<maburgs::RcfSlotter>(
+      maburgs::RcfSlotCfg{cfg.link.rcf_slot_hold_ms, 100, 2, 3, 1});
+  // MAVLink tunnel (mav_tunnel.h): leaves like an RCF, offered to the
+  // same slotter and sent directly only when the slotter has nothing
+  // held. Inbound packets land in mav_in_ (mav_ring.h) for the page to
+  // drain one at a time (mav_take_inbound).
+  mav_ = std::make_unique<maburgs::MavTunnel>(
+      cfg.link.key,
+      [this](std::vector<uint8_t> frame) {
+        maburgs::SlotFrame sf{std::move(frame), 0, 0, false};
+        if (!slot_->offer(sf, now_us_ / 1000, false)) send_(sf);
+      },
+      [this](const uint8_t* b, size_t n) {
+        mav_in_.push(b, n);
+        params_->on_packet(b, n, now_us_ / 1000);
+      });
+  // ParamClient (gs/src/param_client.h): sends by pushing onto the same
+  // tunnel's outbound queue, so its PARAM_EXT_* traffic is tagged and
+  // slotted exactly like a local MAVLink peer's.
+  params_ = std::make_unique<maburgs::ParamClient>(
+      [this](const uint8_t* p, size_t n) { mav_->push_outbound(p, n); });
+  if (cfg.link.nack.enable) {
+    nack_ = std::make_unique<mabur::NackTracker>(cfg.link.nack);
+    nack_lookback_ = static_cast<uint32_t>(cfg.link.nack.lookback);
+    nack_down_util_ = cfg.link.ladder_cfg.down_util;
+  }
+  if (!cards_.empty()) {
+    sink_ = std::make_unique<Sink>(this);
+    maburgs::ChannelCoreCfg cc;
+    cc.radio = cfg.radio;
+    cc.width_mhz = static_cast<uint8_t>(width);
+    cc.hop = cfg.hop;
+    cc.start_ch = start_ch;
+    cc.n_usb = n_usb_;
+    cc.leak_per_frame = 1.0;   // as maburgs (bench row 7, docs/channel-select.md)
+    cc.threaded = opts_.core_threads;
+    cc.store_name = "CHANNEL line";
+    chan_ = std::make_unique<maburgs::ChannelCore>(
+        cc, cards_, *vrx_, *sink_,
+        [this](uint8_t ch) {
+          if (io_.on_channel_store) io_.on_channel_store(ch);
+          return true;
         },
-        [this](const uint8_t* b, size_t n) {
-          mav_in_.push(b, n);
-          params_->on_packet(b, n, now_us_ / 1000);
-        });
-    // ParamClient (gs/src/param_client.h): sends by pushing onto the same
-    // tunnel's outbound queue, so its PARAM_EXT_* traffic is tagged and
-    // slotted exactly like a local MAVLink peer's.
-    params_ = std::make_unique<maburgs::ParamClient>(
-        [this](const uint8_t* p, size_t n) { mav_->push_outbound(p, n); });
-    if (cfg.link.nack.enable) {
-      nack_ = std::make_unique<mabur::NackTracker>(cfg.link.nack);
-      nack_lookback_ = static_cast<uint32_t>(cfg.link.nack.lookback);
-      nack_down_util_ = cfg.link.ladder_cfg.down_util;
-    }
-    if (!cards_.empty()) {
-      sink_ = std::make_unique<Sink>(this);
-      maburgs::ChannelCoreCfg cc;
-      cc.radio = cfg.radio;
-      cc.width_mhz = static_cast<uint8_t>(width);
-      cc.hop = cfg.hop;
-      cc.start_ch = start_ch;
-      cc.n_usb = n_usb_;
-      cc.leak_per_frame = 1.0;   // as maburgs (bench row 7, docs/channel-select.md)
-      cc.threaded = opts_.core_threads;
-      cc.store_name = "CHANNEL line";
-      chan_ = std::make_unique<maburgs::ChannelCore>(
-          cc, cards_, *vrx_, *sink_,
-          [this](uint8_t ch) {
-            if (io_.on_channel_store) io_.on_channel_store(ch);
-            return true;
-          },
-          [this] { return now_ms_for_core_(); }, [this] { return now_us_for_core_(); },
-          [this](int ms) { sleep_(ms); });
-    }
-  } else {
-    io_.send = nullptr;   // spotter: no transmit path exists
-    frame_wire_ = true;   // no session to gate on: always decode
-    if (!cards_.empty()) {
-      SpotterFollowCfg fc;
-      fc.channels = cfg.radio.channels;
-      fc.start = start_ch;
-      follow_ = std::make_unique<SpotterFollow>(fc);
-    }
+        [this] { return now_ms_for_core_(); }, [this] { return now_us_for_core_(); },
+        [this](int ms) { sleep_(ms); });
   }
   agg_.set_frag_sink([this](const mabur::DecodedFrag& f) {
     if (!frame_wire_) return;
@@ -220,12 +203,7 @@ WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
       if (auto t = mabur::rc::parse_telem(f.data(), f.size())) {
         telem_ = t;
         telem_rx_us_ = us;
-        // Spotter has no session edge: a maburd restart (new seqs, frame_ids
-        // from 0) is the one discontinuity it can see. Safe mid-drain: an RC
-        // body never reaches the decoder.
-        if (!vrx_ && restart_.on_telem(t->tlm_seq, static_cast<double>(us) / 1000.0))
-          reset_video_();
-        // RTT pairs telem echoes with our own sends: Gs only.
+        // RTT pairs telem echoes with our own sends.
         if (vrx_) {
           vrx_->note_telem(*t, static_cast<double>(us) / 1000.0);
           rtt_.on_telem(t->rcf_seq_echo, (t->flags & 0x08) != 0, t->rcf_age_ms,
@@ -242,15 +220,6 @@ WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
       }
       return;
     }
-    if (!vrx_) {
-      // Spotter: the real GS's RCF carries the standing hop order in the
-      // clear; follow it without verifying the tag. on_rx already
-      // fed this body to on_frame (every CRC-good body, DISC included).
-      if (follow_ && mabur::rc::frame_type(f.data(), f.size()) == mabur::rc::T_RCF)
-        if (const auto r = mabur::rc::parse_rcf(f.data(), f.size()))
-          follow_->on_rcf(r->hop_ch, r->hop_epoch, rx_ch_cur_, static_cast<double>(us) / 1000.0);
-      return;
-    }
     const auto found = [&] {
       const auto st = vrx_->link_state();
       return st == maburgs::VrxState::SESSION || st == maburgs::VrxState::VERSION_MISMATCH;
@@ -265,7 +234,7 @@ WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
     if (slot_) slot_->on_probe_tail(now_us_ / 1000);
     lha_.on_probe_body(card, m);
   });
-  // MSP OSD (maburgs main.cpp's msp sink): receive-only, both modes.
+  // MSP OSD (maburgs main.cpp's msp sink): receive-only.
   if (cfg.msp.enable) {
     msp_ = std::make_unique<maburgs::MspSink>(
         cfg.msp.symbol_size, cfg.msp.window,
@@ -300,40 +269,12 @@ void WebGs::sleep_(int ms) {
   if (opts_.sleep_hook) opts_.sleep_hook(ms);
 }
 
-// Spotter: the follower decides, the one card follows. A RadioFrontend
-// retune is a synchronous FastRetune at the link width (members are HT40
-// primaries on one offset); a RemoteCard retune is a TUNE whose channel()
-// reads the target at once and whose ready() reads false until the relay's
-// STATUS confirms (~50 ms) -- so the retune is re-issued while channel()
-// disagrees (a pre-ready USB card refuses it: next tick), and the follower
-// hears about the member only once the card is ready() on it.
-void WebGs::step_follow_(double now_ms) {
-  follow_->tick(now_ms);
-  auto& c = *cards_[0];
-  const uint8_t want = follow_->desired();
-  if (c.channel() != want) c.retune(want);
-  if (c.ready() && c.channel() == want && follow_reported_ != want) {
-    follow_reported_ = want;
-    follow_->on_card_channel(want, now_ms);
-  }
-}
-
-void WebGs::on_rx(const mabur::node::RxBody& m) {
+void WebGs::on_rx(const mabur::node::RxBody& m, uint64_t) {
   if (m.mono_us > now_us_) now_us_ = m.mono_us;
   ++bodies_;
-  rx_ch_cur_ = m.rx_channel;
-  // Before the aggregator routes it (the rc sink runs inside on_rx_body):
-  // a sweep hearing the GS on the member locks before the RCF is read.
-  if (follow_ && m.crc_ok) follow_->on_frame(m.rx_channel, static_cast<double>(now_us_) / 1000.0);
   if (chan_) chan_->on_rc_body(m.rx_channel);   // read by the rc sink inside on_rx_body()
   agg_.on_rx_body(m);
   if (!m.crc_ok) return;
-  const int sid = mabur::sbi_peek_stream_id(m.body.data(), m.body.size());
-  // Spotter MCS readout, off the air: base-stream bodies only (enh can
-  // differ, the probe rides the next rung's candidate MCS); 255 = no rate
-  // on this body (legacy/VHT, or a relay frame without one), keep the last.
-  if (sid == 0 && m.mcs != 255) air_mcs_ = m.mcs;
-  if (!vrx_) return;
   if (maburgs::is_video_body(m.body.data(), m.body.size())) {
     // Only real video heard where the link lives refreshes the rendezvous
     // silence timer (main.cpp, ChannelPlan::is_link_video).
@@ -433,7 +374,6 @@ void WebGs::tick(uint64_t now_us) {
   const uint64_t now_ms_u = now_us_ / 1000;
   const double now_ms = static_cast<double>(now_ms_u);
   for (auto* c : cards_) c->tick(now_ms_u);
-  if (follow_) step_follow_(now_ms);
   if (opts_.adaptive_gap && now_ms_u >= gap_update_ms_ + 1000) {
     gap_update_ms_ = now_ms_u;
     for (int s = 0; s < 2; ++s) {
@@ -533,8 +473,6 @@ void WebGs::tick(uint64_t now_us) {
     in.op = vrx_->cur_op();
     in.probe_profile = vrx_->probe_profile();
     in.probe_rung = vrx_->ctl().probe_rung();
-  } else {
-    in.op = spotter_op_;
   }
   const auto lh = lha_.tick(now_ms, agg_, in);
   last_health_ = lh.health;
@@ -565,7 +503,7 @@ void WebGs::tick(uint64_t now_us) {
     }
   }
   if (io_.on_control_tick)
-    io_.on_control_tick(now_ms, lh.health, vrx_ ? vrx_->ctl().rung() : -1, sent);
+    io_.on_control_tick(now_ms, lh.health, vrx_->ctl().rung(), sent);
 }
 
 void WebGs::inject_disc_ack_for_replay(uint64_t now_us) {
@@ -607,9 +545,8 @@ void WebGs::param_refresh() {
   if (params_) params_->refresh(now_us_ / 1000);
 }
 
-Stats WebGs::stats() const {
+Stats WebGs::stats() {
   Stats s;
-  s.mode = mode_;
   const double now_ms = static_cast<double>(now_us_ / 1000);
   if (vrx_) {
     s.session = vrx_->link_state() == maburgs::VrxState::SESSION;
@@ -636,9 +573,6 @@ Stats WebGs::stats() const {
       n.drone_retx_refused = drone_retx_refused_;
       s.nack = n;
     }
-  } else {
-    s.bw = spotter_op_.bw;   // configured width
-    s.mcs = air_mcs_;        // base-stream RX MCS, -1 until one is heard
   }
   s.key_fp = key_fp_;
   const auto pre = lha_.pre_all();
@@ -669,8 +603,6 @@ Stats WebGs::stats() const {
     s.drone_state = telem_->state;
     s.rec_status = telem_->rec_status;
     if (telem_->soc_temp_c != -128) s.drone_temp_c = telem_->soc_temp_c;
-    // Gs only: a Spotter has no RCF to steer, so its low_power readout would
-    // have nothing to drive -- null regardless of how fresh the Telem is.
     constexpr uint64_t kDroneLpStaleUs = 3'000'000;
     if (vrx_ && now_us_ - telem_rx_us_ <= kDroneLpStaleUs)
       s.drone_lp = (telem_->flags & 0x80) != 0;
@@ -686,10 +618,6 @@ Stats WebGs::stats() const {
     c.scan_pick = cs.scan_pick;
     c.hop = cs.hop;
     s.chan = c;
-  }
-  if (follow_) {
-    s.follow_state = to_string(follow_->state());
-    s.follows = follow_->follows();
   }
   return s;
 }
@@ -843,9 +771,8 @@ bool param_row_terminal(maburgs::ParamRowState s) {
 }
 }  // namespace
 
-std::string params_json(const WebGs& g, uint64_t now_ms) {
+std::string params_json(const maburgs::ParamClient* pc, uint64_t now_ms) {
   nlohmann::json j;
-  const maburgs::ParamClient* pc = g.params();
   nlohmann::json rows = nlohmann::json::array();
   if (!pc) {
     // Spotter: the static table, every value unknown (no session to read
