@@ -52,9 +52,9 @@ copy of `Config` and of `GsOpts`; it keeps references to `host` and `logs`,
 which must outlive it. Copied at construction, so set before it:
 `host.log`, `now_ms`, `now_us`, `sleep_ms`, `store_channel`, `random_u32`,
 and `logs.cal` (the calibration log's pointer is taken once; the host
-clearing its own `logs` later does not reach the core). Every other
-`GsHost` function is called through `host` on each use, so the host may
-fill the poll callbacks after construction. `logs` is read on every use.
+clearing its own `logs` later does not reach the core). `msp_out` is copied when
+`msp_start` builds the MSP sink, so set it before that call. Every other `GsHost` function is called through `host` on
+each use, so the host may fill the poll callbacks after construction. `logs` is read on every use.
 
 ### The loop
 
@@ -92,7 +92,8 @@ during a core call. `cal` is read only at construction.
 
 ## Fields
 
-`GsHost` (every function runs on the core thread unless noted):
+`GsHost` (every function runs on the core thread except `now_ms`, `now_us`
+and `sleep_ms`, see Threads):
 
 | Field | What it is |
 |---|---|
@@ -159,7 +160,13 @@ With `opts.threaded` the core owns three threads, all created by
 in-flight hop's dwells), both of which retune cards and sleep through
 `host.sleep_ms`; and the window sampler (`WindowSampler`), which reads each
 card's sensors on a cadence. Everything else, every public method and every
-`GsHost` callback except `sleep_ms`, runs on the core thread.
+`GsHost` callback runs on the core thread, except the clocks and `sleep_ms`:
+the scout, in-flight and sampler threads call `host.now_ms`, `host.now_us`
+(the in-flight thread) and `host.sleep_ms`, and nothing else. `log`,
+`store_channel`, the video and poll callbacks and every `GsLogs` object are
+touched on the core thread only (the scout's log rows and lines are written
+from the core thread's `tick`). A host's clocks and `sleep_ms` must
+therefore be thread-safe; the rest need not be.
 `shutdown()` joins them and must run before the cards are stopped and
 destroyed; it is idempotent.
 

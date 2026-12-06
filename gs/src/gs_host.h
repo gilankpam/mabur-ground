@@ -44,7 +44,9 @@ struct HostCounters {
   bool mav_peer = false;
 };
 
-// What the link logic asks of the process it runs in. All run on the core thread.
+// What the link logic asks of the process it runs in. All run on the core thread, except now_ms, now_us
+// and sleep_ms, which the channel scout, in-flight and window-sampler threads
+// also call (so they must be thread-safe); msp_out is read once, by msp_start.
 struct GsHost {
   FrameStream::Callbacks video;
   std::function<void(uint16_t from_seq, uint16_t to_seq)> drone_restarted;

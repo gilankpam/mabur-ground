@@ -63,7 +63,8 @@ class GsCore {
   // through `host` and reads `logs` on every use, so the host may fill the poll
   // callbacks after construction and swap log pointers between ticks. Copied at
   // construction and therefore set before it: host.log, now_ms, now_us, sleep_ms,
-  // store_channel, random_u32, and logs.cal.
+  // store_channel, random_u32, and logs.cal; msp_out is copied when msp_start runs,
+  // so set it before that call.
   GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<LinkCard*> cards,
          GsHost& gs_host, GsLogs& gs_logs, GsOpts gs_opts);
   GsCore(const GsCore&) = delete;
