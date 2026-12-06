@@ -41,4 +41,12 @@ class TxSelector {
                  uint64_t now_us) const;
 };
 
+// Resolve a configured radio.tx_card against the cards actually present.
+// Returns -1 (auto-select) when the pin names a card the scan did not find:
+// a missing antenna must not cost the whole uplink, and TxSelector already
+// treats a pinned card that dies the same way.
+inline int effective_tx_card(int configured, int n_cards) {
+  return configured >= 0 && configured < n_cards ? configured : -1;
+}
+
 }  // namespace maburgs
