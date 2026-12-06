@@ -1,0 +1,187 @@
+#include "spotter.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "mabur/sbi.h"
+
+namespace webgs {
+
+Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
+                 std::vector<maburgs::LinkCard*> cards, Io io, Opts opts)
+    : io_(std::move(io)),
+      lha_(link_health_cfg(cfg)),
+      rx_(cfg, 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
+          {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: no streamed decode in the browser*/) {
+             cur_ = Au{};
+             cur_.pts_us = h.pts_us;
+             cur_.sid = sid;
+             cur_.flags = h.flags;
+             // One probe expectation per video AU (main.cpp begin_frame).
+             lha_.on_au_begin(sid, h.frame_id, static_cast<double>(now_us_ / 1000));
+           },
+           [this](const uint8_t* p, size_t n) { cur_.data.insert(cur_.data.end(), p, p + n); },
+           [this](bool complete, const maburgs::AuLatMeta& lat) {
+             cur_.complete = complete;
+             cur_.salvaged = !complete && lat.slice.salvaged;
+             if (cur_.salvaged) ++aus_salvaged_;
+             cur_.t_first_us = lat.t_first_us;
+             cur_.t_complete_us = now_us_;
+             ++(complete ? aus_complete_ : aus_truncated_);
+             if (!complete && cur_.sid == 0) ++aus_truncated_base_;
+             if (io_.on_au) io_.on_au(std::move(cur_));
+             cur_ = Au{};
+           },
+           // frame_tail unset: a split AU's passthrough remainder goes to
+           // frame_data, so the page's AU stays whole.
+           nullptr},
+          {[this] { return now_us_ / 1000; }, [this] { return now_us_; }}),
+      osd_([this](int rows, int cols, const uint16_t* cells) {
+        if (io_.on_osd) io_.on_osd(rows, cols, cells);
+      }),
+      key_fp_(mabur::key_fingerprint(cfg.link.key)),
+      cards_(std::move(cards)),
+      start_ch_(start_ch) {
+  // The radio is tuned by the glue. The link setting is just the configured
+  // width: it drives no ladder, so it needs no MCS (the readout comes off
+  // the air, air_mcs_), and the drone's applied-op echo has left Telem.
+  op_.bw = width;
+  io_.send = nullptr;   // no transmit path exists
+  if (!cards_.empty()) {
+    SpotterFollowCfg fc;
+    fc.channels = cfg.radio.channels;
+    fc.start = start_ch;
+    follow_ = std::make_unique<SpotterFollow>(fc);
+  }
+  rx_.agg().set_rc_sink([this](uint8_t, const std::vector<uint8_t>& f, uint64_t us) {
+    const uint8_t type = mabur::rc::frame_type(f.data(), f.size());
+    if (type == mabur::rc::T_TELEM) {
+      if (auto t = mabur::rc::parse_telem(f.data(), f.size())) {
+        telem_ = t;
+        // No session edge here: a maburd restart (new seqs, frame_ids from
+        // 0) is the one discontinuity a spotter can see. Safe mid-drain: an
+        // RC body never reaches the decoder.
+        if (restart_.on_telem(t->tlm_seq, static_cast<double>(us) / 1000.0)) reset_video_();
+      }
+      return;
+    }
+    // The real GS's RCF carries the standing hop order in the clear; follow
+    // it without verifying the tag. on_rx already fed this body to on_frame
+    // (every CRC-good body, DISC included).
+    if (follow_ && type == mabur::rc::T_RCF)
+      if (const auto r = mabur::rc::parse_rcf(f.data(), f.size()))
+        follow_->on_rcf(r->hop_ch, r->hop_epoch, rx_ch_cur_, static_cast<double>(us) / 1000.0);
+  });
+  rx_.agg().set_probe_sink(
+      [this](uint8_t card, const mabur::node::RxBody& m) { lha_.on_probe_body(card, m); });
+  // MSP OSD (maburgs main.cpp's msp sink): receive-only.
+  if (cfg.msp.enable) {
+    msp_ = std::make_unique<maburgs::MspSink>(
+        cfg.msp.symbol_size, cfg.msp.window,
+        [this](const uint8_t* d, size_t n) { osd_.feed(d, n, now_us_ / 1000); });
+    rx_.agg().set_msp_sink([this](const uint8_t* b, size_t n, uint64_t us) {
+      msp_->on_body(b, n, us / 1000);
+    });
+  }
+}
+
+void Spotter::reset_video_() {
+  rx_.agg().decoder().reset_continuity();
+  rx_.frames().reset();   // closes in-flight frames as truncated AUs (end_frame)
+  cur_ = Au{};
+  ++resets_;
+}
+
+// The follower decides, the one card follows. A RadioFrontend retune is a
+// synchronous FastRetune at the link width (members are HT40 primaries on
+// one offset); a RemoteCard retune is a TUNE whose channel() reads the
+// target at once and whose ready() reads false until the relay's STATUS
+// confirms (~50 ms) -- so the retune is re-issued while channel() disagrees
+// (a pre-ready USB card refuses it: next tick), and the follower hears about
+// the member only once the card is ready() on it.
+void Spotter::step_follow_(double now_ms) {
+  follow_->tick(now_ms);
+  auto& c = *cards_[0];
+  const uint8_t want = follow_->desired();
+  if (c.channel() != want) c.retune(want);
+  if (c.ready() && c.channel() == want && follow_reported_ != want) {
+    follow_reported_ = want;
+    follow_->on_card_channel(want, now_ms);
+  }
+}
+
+// The clock moves only on body stamps and in tick(): a body queued before
+// this pass keeps its own stamp.
+void Spotter::begin_pass(uint64_t now_us) {
+  for (auto* c : cards_) c->tick(std::max(now_us, now_us_) / 1000);
+}
+
+void Spotter::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
+  if (m.mono_us > now_us_) now_us_ = m.mono_us;
+  ++bodies_;
+  rx_ch_cur_ = m.rx_channel;
+  // Before the aggregator routes it (the rc sink runs inside on_rx_body):
+  // a sweep hearing the GS on the member locks before the RCF is read.
+  if (follow_ && m.crc_ok) follow_->on_frame(m.rx_channel, static_cast<double>(now_us_) / 1000.0);
+  rx_.set_batch_drain_us(batch_drain_us);
+  rx_.on_rx_body(m);
+  if (!m.crc_ok) return;
+  // MCS readout, off the air: base-stream bodies only (enh can differ, the
+  // probe rides the next rung's candidate MCS); 255 = no rate on this body
+  // (legacy/VHT, or a relay frame without one), keep the last.
+  if (mabur::sbi_peek_stream_id(m.body.data(), m.body.size()) == 0 && m.mcs != 255)
+    air_mcs_ = m.mcs;
+}
+
+void Spotter::tick(uint64_t now_us) {
+  if (now_us > now_us_) now_us_ = now_us;
+  const uint64_t now_ms_u = now_us_ / 1000;
+  const double now_ms = static_cast<double>(now_ms_u);
+  if (follow_) step_follow_(now_ms);
+  rx_.update_gap(now_ms_u);
+  if (msp_ && now_ms_u >= msp_tick_ms_ + 1000) {
+    msp_tick_ms_ = now_ms_u;
+    msp_->tick(now_ms_u);   // expire stale repair rows (~1 Hz, as maburgs)
+  }
+  osd_.tick(now_ms_u);      // publishes a held screen once its 30 ms is up
+  rx_.poll(now_ms_u);
+  maburgs::LinkHealthInputs in;
+  in.op = op_;
+  const auto lh = lha_.tick(now_ms, rx_.agg(), in);
+  last_health_ = lh.health;
+  if (io_.on_control_tick) io_.on_control_tick(now_ms, lh.health, -1, nullptr);
+}
+
+Stats Spotter::stats() {
+  Stats s;
+  s.mode = Mode::Spotter;
+  s.bw = op_.bw;      // configured width
+  s.mcs = air_mcs_;   // base-stream RX MCS, -1 until one is heard
+  s.key_fp = key_fp_;
+  const auto pre = lha_.pre_all();
+  if (pre.valid) s.pre_fec_loss = pre.loss;
+  s.residual = lha_.residual();
+  s.snr_db = last_health_.rf_snr_db;
+  s.rssi_dbm = last_health_.rf_rssi_dbm;
+  s.bodies = bodies_;
+  s.aus_complete = aus_complete_;
+  s.aus_truncated = aus_truncated_;
+  s.aus_truncated_base = aus_truncated_base_;
+  s.aus_salvaged = aus_salvaged_;
+  if (telem_) {
+    s.drone_rcf_rx = telem_->rcf_rx;
+    s.drone_state = telem_->state;
+    s.rec_status = telem_->rec_status;
+    if (telem_->soc_temp_c != -128) s.drone_temp_c = telem_->soc_temp_c;
+  }
+  s.osd_snaps = msp_ ? msp_->snapshots_out() : 0;
+  s.osd_screens = osd_.screens();
+  s.channel = cards_.empty() ? start_ch_ : cards_[0]->channel();
+  if (follow_) {
+    s.follow_state = to_string(follow_->state());
+    s.follows = follow_->follows();
+  }
+  return s;
+}
+
+}  // namespace webgs
