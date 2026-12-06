@@ -14,12 +14,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <variant>
@@ -235,9 +238,26 @@ struct ScratchLogs {
   }
 };
 
-off_t file_size(const std::string& p) {
-  struct stat st;
-  return ::stat(p.c_str(), &st) == 0 ? st.st_size : -1;
+// A debug log's rows: lines whose first field is one record letter (the
+// marker line names the format instead), the second field their t_ms.
+struct LogRows {
+  std::vector<char> kinds;
+  int n = 0, late = 0;  // late: rows stamped at or after the cut-off
+  int n_of(char k) const { return static_cast<int>(std::count(kinds.begin(), kinds.end(), k)); }
+};
+LogRows log_rows(const std::string& path, uint64_t cutoff_ms) {
+  LogRows r;
+  std::ifstream f(path);
+  std::string kind;
+  double t_ms = 0;
+  for (std::string line; std::getline(f, line);) {
+    std::istringstream in(line);
+    if (!(in >> kind >> t_ms) || kind.size() != 1) continue;
+    ++r.n;
+    r.kinds.push_back(kind[0]);
+    if (t_ms >= static_cast<double>(cutoff_ms)) ++r.late;
+  }
+  return r;
 }
 
 // --- the rig ---------------------------------------------------------------
@@ -687,16 +707,24 @@ TEST(live_sets_reach_the_link) {
 
 TEST(logs_can_be_swapped_between_ticks) {
   Rig r;
+  uint64_t t_clear = 0;
   r.link_up();
   {
     ScratchLogs l(MABUR_TEST_SCRATCH_DIR, r.core.ctl_header());
     r.logs = l.pointers();
     r.run_ms(2500);
+    t_clear = r.clk.now_ms();
     r.logs = {};
     r.run_ms(100);
   }  // logs and writer destroyed, files closed
   r.run_ms(1000);
-  CHECK(file_size(std::string(MABUR_TEST_SCRATCH_DIR) + "/gs_core_e2e/ctl.log") > 0);
+  const std::string dir = std::string(MABUR_TEST_SCRATCH_DIR) + "/gs_core_e2e/";
+  const LogRows ctl = log_rows(dir + "ctl.log", t_clear);
+  CHECK(ctl.n > 0);          // rows, not just the header line
+  CHECK(ctl.late == 0);      // none written after the pointers were cleared
+  const LogRows scan = log_rows(dir + "scan.log", t_clear);
+  CHECK(scan.n_of('V') > 0);
+  CHECK(scan.late == 0);
 }
 
 TEST(drone_restart_drops_the_half_frame_and_relinks) {
@@ -709,6 +737,8 @@ TEST(drone_restart_drops_the_half_frame_and_relinks) {
   r.replace_drone();  // a new RcAgent: a new vtx_nonce, tlm_seq from 0
   r.run_ms(3000);     // the old session's failsafe and the half frame's timeout
   CHECK(r.rec.n_complete() == complete);  // the half frame never left as complete
+  REQUIRE(r.rec.complete.size() == 11);
+  CHECK(!r.rec.complete.back());  // it ended, as an incomplete AU
   r.run_until([&] {
     return r.agent->state() == RcAgent::State::LINKED && r.stats().in_session;
   }, 30000);
