@@ -285,9 +285,12 @@ struct Rig {
 
   maburgs::GsHost host = make_host();
   maburgs::GsLogs logs;
-  maburgs::GsOpts opts = [] {
+  uint32_t rz_nonce_arg;
+  explicit Rig(uint32_t rz_nonce = 0) : rz_nonce_arg(rz_nonce) {}
+  maburgs::GsOpts opts = [this] {
     maburgs::GsOpts o;
     o.threaded = false;
+    o.rz_nonce = rz_nonce_arg;
     return o;
   }();
   maburgs::GsCore core{cfg, 136, 2, {&cards[0], &cards[1]}, host, logs, opts};
@@ -501,6 +504,9 @@ struct Rig {
     }
   }
 
+  const std::vector<uint8_t>& first_sent() const {
+    return !cards[0].sent.empty() ? cards[0].sent.front() : cards[1].sent.front();
+  }
   size_t sent_total() const { return cards[0].sent.size() + cards[1].sent.size(); }
   int sent_of_type_on(int card_i, int type) const {
     int n = 0;
@@ -844,6 +850,52 @@ TEST(unlinked_core_only_beacons) {
   CHECK(r.sent_total() == static_cast<size_t>(r.sent_of_type(rc::T_DISC)));
   CHECK(r.lines_but_stats() == lines);  // the 1 Hz stats line runs whatever the link
   CHECK(r.rec.begins == 0);
+}
+
+TEST(reads_follow_the_link) {
+  Rig r; r.link_up(); r.run_ms(1500);
+  CHECK(r.core.vrx_controller().peer_acked());
+  REQUIRE(r.core.telem().has_value());
+  CHECK(r.core.telem_rx_ms() > 0);
+  CHECK(r.core.parameters().client().state().linked);
+  const auto tx = r.core.tx_counts();
+  CHECK(tx.sends == r.card(0).sent.size() + r.card(1).sent.size());
+  CHECK(tx.rcf == r.sent_of_type(rc::T_RCF));
+  CHECK(tx.rcf >= 1);
+  CHECK(tx.nack == r.sent_of_type(rc::T_NACK));
+  // The ladder input is per tick window: NaN once a window holds no frames,
+  // so look at it while the bodies (snr 40) are still arriving.
+  const uint64_t t0 = r.clk.now_us();
+  for (auto m : gen_bodies(20, 10, 0, 2400, 0)) {
+    m.mono_us += t0;
+    m.rx_channel = r.card(0).channel();
+    r.video.push_back(std::move(m));
+  }
+  bool snr_seen = false;
+  while (!r.video.empty()) {
+    r.step();
+    snr_seen = snr_seen || !std::isnan(r.core.link_health().rf_snr_db);
+  }
+  CHECK(snr_seen);
+}
+
+TEST(rz_nonce_pins_the_first_disc) {
+  Rig r(/*rz_nonce=*/7); r.no_drone = true; r.run_ms(1500);
+  REQUIRE(r.sent_total() > 0);
+  const auto disc = rc::parse_disc(r.first_sent().data(), r.first_sent().size());
+  REQUIRE(disc.has_value());
+  CHECK(disc->vrx_nonce == 7);
+}
+
+TEST(param_refresh_starts_a_list_round) {
+  Rig r; r.link_up(); r.run_ms(500);
+  // The rig's drone answers no parameter requests, so the list is still
+  // Pending and ParamClient::refresh leaves seq() as it is: count the list
+  // request it sends instead.
+  REQUIRE(r.core.parameters().client().state().list == maburgs::ParamListState::Pending);
+  const uint64_t tx = r.core.parameters().client().stats().tx;
+  r.core.param_refresh(r.clk.now_ms());
+  CHECK(r.core.parameters().client().stats().tx == tx + 1);
 }
 
 MTEST_MAIN

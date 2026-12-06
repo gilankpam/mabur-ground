@@ -39,6 +39,7 @@ struct GsOpts {
   bool threaded = true;    // false: no scout or sampler thread, ChannelCore steps inline (tests)
   std::string store_name;  // what the "could not write" line calls the remembered-channel store
   std::string cal_log_path;  // where cal.log is, named on the calibration start line
+  uint32_t rz_nonce = 0;   // nonzero pins the rendezvous nonce (a replay); 0: the core draws it from the random device
 };
 
 // The host's own counters the link logic reports (the stderr stats line, the
@@ -65,8 +66,8 @@ struct GsHost {
   // A dwell's observation window: on the scout and in-flight threads, and on
   // the core thread inside tick when a burst runs there (one card, unthreaded).
   std::function<void(int ms)> sleep_ms;
-  // The automatic wall run's run nonces. Not the rendezvous nonce: that one
-  // still comes from the random device inside the core (VrxCfg::rz_nonce = 0).
+  // The automatic wall run's run nonces. Not the rendezvous nonce: GsOpts::rz_nonce
+  // pins that one when nonzero, else the core draws it from the random device.
   std::function<uint32_t()> random_u32;
   std::function<bool(uint8_t ch)> store_channel;  // the remembered channel; false = could not write
 };

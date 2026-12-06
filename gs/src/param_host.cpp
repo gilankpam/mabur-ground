@@ -88,6 +88,8 @@ void ParamHost::tick(bool in_session, uint32_t vtx_nonce, uint64_t now_ms) {
   note_terminal(before);
 }
 
+void ParamHost::refresh(uint64_t now_ms) { client_.refresh(now_ms); }
+
 void ParamHost::on_packet(const uint8_t* p, size_t n, uint64_t now_ms) {
   const int before = client_.state().pending_row;
   client_.on_packet(p, n, now_ms);
