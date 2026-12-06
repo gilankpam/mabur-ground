@@ -46,7 +46,6 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
   // width: it drives no ladder, so it needs no MCS (the readout comes off
   // the air, air_mcs_), and the drone's applied-op echo has left Telem.
   op_.bw = width;
-  io_.send = nullptr;   // no transmit path exists
   if (!cards_.empty()) {
     SpotterFollowCfg fc;
     fc.channels = cfg.radio.channels;
@@ -149,7 +148,6 @@ void Spotter::tick(uint64_t now_us) {
   in.op = op_;
   const auto lh = lha_.tick(now_ms, rx_.agg(), in);
   last_health_ = lh.health;
-  if (io_.on_control_tick) io_.on_control_tick(now_ms, lh.health, -1, nullptr);
 }
 
 Stats Spotter::stats() {

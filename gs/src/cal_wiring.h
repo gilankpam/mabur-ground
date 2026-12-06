@@ -2,9 +2,9 @@
 // The glue between maburgs' core loop and its CalSession that is worth a
 // test of its own: the drone's calibration replies out of the MAVLink
 // tunnel into the session, the sideport's link.cal block, and the stderr
-// lines that narrate a run in /tmp/maburgs.log. maburgs-only (the web GS
-// does not run calibration), but free of any socket or radio so the tests
-// drive it with plain snapshots.
+// lines that narrate a run in /tmp/maburgs.log. GsCore's (the web GS hosts
+// it with no calibration control), but free of any socket or radio so the
+// tests drive it with plain snapshots.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>

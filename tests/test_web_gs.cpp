@@ -1,18 +1,20 @@
-// WebGs (web/src/web_gs.h): the web GS core. Pins the Gs rendezvous/RCF
-// cadence and the wiring into the shared units (the spotter's tests are in
-// test_spotter.cpp).
+// WebGs (web/src/web_gs.h): the browser GS's host of GsCore. Pins what the
+// page sees -- Stats and stats_json, params_json, AUs, the OSD, the
+// MAVLink ring, the CHANNEL store -- and that every page request reaches
+// the core. The link rules themselves are the core's (test_gs_core_e2e.cpp,
+// test_channel_core.cpp, test_param_host.cpp); the spotter's tests are in
+// test_spotter.cpp.
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 #include "body_gen.h"
-#include "channel_core.h"
 #include "fake_link_card.h"
 #include "mav_ring.h"
 #include "mtest.h"
-#include "nhm_busy.h"
 #include "param_client.h"
 #include "web_gs.h"
 #include "mabur/config_params.h"
@@ -30,18 +32,6 @@ void rx(Engine& g, const mabur::node::RxBody& m) { g.on_rx(m, m.mono_us); }
 maburgs::Config cfg() {
   return maburgs::load_config(MABUR_SOURCE_DIR "/gs/bundle/maburgs.default.toml");
 }
-// Feed a fresh gen_bodies run (new drone encoder: new seqs, frame_ids from 0)
-// shifted to start at t0_us, ticking after every body. Returns the last stamp.
-uint64_t feed(WebGs& g, int n_aus, uint64_t t0_us, int drop_every = 0) {
-  uint64_t t = t0_us;
-  for (auto& b : gen_bodies(n_aus, 16.0, drop_every)) {
-    b.mono_us += t0_us;
-    t = b.mono_us;
-    rx(g, b);
-    g.tick(t);
-  }
-  return t;
-}
 mabur::node::RxBody rc_body(std::vector<uint8_t> wire, uint64_t mono_us, uint8_t rx_ch = 0) {
   mabur::node::RxBody m;
   m.card_id = 0;
@@ -52,21 +42,6 @@ mabur::node::RxBody rc_body(std::vector<uint8_t> wire, uint64_t mono_us, uint8_t
   m.body = std::move(wire);
   return m;
 }
-mabur::node::RxBody telem_body(uint16_t tlm_seq, uint64_t mono_us) {
-  mabur::rc::Telem t;
-  t.tlm_seq = tlm_seq;
-  return rc_body(mabur::rc::pack_telem(t), mono_us);
-}
-// A verified DISC_ACK from a drone at RC_VERSION 18, answering a DISC the
-// page records as sent at now_ms.
-std::vector<uint8_t> other_version_ack(WebGs& g, const mabur::LinkKey& key, double now_ms) {
-  mabur::rc::DiscAck ack;
-  ack.vrx_nonce = g.vrx()->rz_nonce();
-  ack.vtx_nonce = 7;
-  ack.channel = 136;
-  ack.seq = g.vrx()->stamp_disc(now_ms);
-  return rc_test::ack_at_version(mabur::rc::pack_disc_ack(ack, key), 18, key);
-}
 // A wire-exact MAVLink 2 heartbeat (as the drone's component would send),
 // for feeding the web core's T_MAV_UP rc-sink branch.
 std::vector<uint8_t> mav_heartbeat_bytes(uint8_t sysid, uint8_t compid) {
@@ -76,18 +51,6 @@ std::vector<uint8_t> mav_heartbeat_bytes(uint8_t sysid, uint8_t compid) {
   uint8_t buf[MAVLINK_MAX_PACKET_LEN];
   const uint16_t n = mavlink_msg_to_send_buffer(buf, &msg);
   return std::vector<uint8_t>(buf, buf + n);
-}
-// A T_MAV_UP frame (drone -> GS) carrying one packet, tagged under the
-// GS's live session and the default bundle key; the GS must be linked.
-mabur::node::RxBody mav_body(const WebGs& g, const std::vector<uint8_t>& payload,
-                              uint32_t counter, uint64_t mono_us) {
-  mabur::rc::Mav m;
-  m.type = mabur::rc::T_MAV_UP;
-  m.counter = counter;
-  m.payload = payload;
-  mabur::rc::TagCtx ctx = g.vrx()->session_ctx();
-  ctx.seq32 = counter;
-  return rc_body(mabur::rc::pack_mav(m, cfg().link.key, ctx), mono_us);
 }
 // A PARAM_EXT_VALUE packet from the drone (1/191), as test_mav_tunnel.cpp's
 // param_ext_value_bytes but with a real id/count/index.
@@ -101,25 +64,12 @@ std::vector<uint8_t> param_ext_value_pkt(const char* id, uint8_t type, const cha
   const uint16_t n = mavlink_msg_to_send_buffer(buf, &msg);
   return std::vector<uint8_t>(buf, buf + n);
 }
-// How many of `sent`'s T_MAV frames (tag-stripped) carry a whole
-// PARAM_EXT_REQUEST_LIST packet.
-int count_param_list_requests(const std::vector<std::vector<uint8_t>>& sent) {
-  int n = 0;
-  for (auto& s : sent) {
-    if (mabur::rc::frame_type(s.data(), s.size()) != mabur::rc::T_MAV) continue;
-    const auto m = mabur::rc::parse_mav(s.data(), s.size());
-    if (!m) continue;
-    mavlink_reset_channel_status(MAVLINK_COMM_1);
-    mavlink_message_t msg{};
-    mavlink_status_t st{};
-    for (uint8_t c : m->payload) {
-      if (mavlink_parse_char(MAVLINK_COMM_1, c, &msg, &st) == MAVLINK_FRAMING_OK &&
-          msg.msgid == MAVLINK_MSG_ID_PARAM_EXT_REQUEST_LIST) {
-        ++n;
-      }
-    }
-  }
-  return n;
+std::vector<uint8_t> venc_mode_value_pkt() {
+  char wire[128] = {};
+  std::strncpy(wire, "60@1920x1080/binned", sizeof wire);
+  return param_ext_value_pkt(
+      "VENC_MODE", mabur::cfgparam::mav_type(mabur::cfgparam::Type::Str), wire,
+      mabur::cfgparam::kCount, static_cast<uint16_t>(mabur::cfgparam::kVencModeRow));
 }
 // One full DisplayPort screen: CLEAR, optional SET_OPTIONS (hd_option),
 // `text` at row 0 col 0, then DRAW_SCREEN unless `finish` is false.
@@ -160,35 +110,270 @@ std::vector<mabur::node::RxBody> msp_bodies(const std::string& text, uint64_t mo
   src.on_serial_bytes(blob.data(), blob.size(), mono_us / 1000);
   return out;
 }
+int count_type(const std::vector<std::vector<uint8_t>>& sent, int type) {
+  int n = 0;
+  for (const auto& b : sent) n += mabur::rc::frame_type(b.data(), b.size()) == type ? 1 : 0;
+  return n;
+}
+std::vector<uint8_t> last_of_type(const std::vector<std::vector<uint8_t>>& sent, int type) {
+  for (auto it = sent.rbegin(); it != sent.rend(); ++it)
+    if (mabur::rc::frame_type(it->data(), it->size()) == type) return *it;
+  return {};
+}
+
+// GS mode on one fake USB card, the bundle config with a channel set, the
+// core unthreaded: its channel steps run inside tick() and their sleeps
+// advance WebGs's clock (and, through Opts::sleep_hook, the rig's clock and
+// the card's energy clock with it). A pass is begin_pass, the bodies, tick,
+// on the rig's clock t. Pinned, the card cannot scout, so no search ever
+// owns it and every frame the core sends reaches it; auto, the card is the
+// boot scout's and its frames leave only inside the scout's own beacon
+// windows, which an unthreaded core opens and closes within one tick.
+struct GsRig {
+  maburgs::Config c = cfg();
+  FakeClock clk;
+  FakeCard card;
+  std::vector<std::string> logs;
+  std::vector<uint8_t> stored;
+  std::vector<Au> aus;
+  std::vector<Pub> osd;
+  std::unique_ptr<WebGs> g;
+  uint64_t t = 1'000'000;
+  const uint8_t start;
+  // link_up() turns it on: a Telem every telem_us, every RCF sent so far heard.
+  bool telem = false;
+  uint64_t telem_us = 100'000;
+  uint64_t next_telem = 0;
+  uint16_t tlm_seq = 0;
+  explicit GsRig(uint8_t start_ch = 40, bool pinned = false) : start(start_ch) {
+    c.radio.channels = {40, 64, 112, 144};
+    if (pinned) c.radio.pin = start;
+    card.scout_ok = !pinned;
+    card.ch = start;
+    card.width_mhz = 20;
+    card.clk = &clk;
+    clk.ms = t / 1000;
+    rebuild();
+  }
+  GsRig(const GsRig&) = delete;
+  GsRig& operator=(const GsRig&) = delete;
+  // A fresh WebGs on `c` (after a test changed it).
+  void rebuild() {
+    g.reset();
+    Io io;
+    io.on_au = [this](Au&& a) { aus.push_back(std::move(a)); };
+    io.on_osd = collect(osd);
+    io.on_log = [this](const std::string& l) { logs.push_back(l); };
+    io.on_channel_store = [this](uint8_t ch) { stored.push_back(ch); };
+    Opts o;
+    o.core_threads = false;
+    o.sleep_hook = [this](int ms) {
+      clk.ms += static_cast<uint64_t>(ms);
+      t += static_cast<uint64_t>(ms) * 1000;
+    };
+    g = std::make_unique<WebGs>(c, start, std::vector<maburgs::LinkCard*>{&card}, 1, io, o);
+  }
+  bool has_log(const std::string& needle) const {
+    for (auto& l : logs) if (l.find(needle) != std::string::npos) return true;
+    return false;
+  }
+  void telem_due() {
+    if (!telem || t < next_telem) return;
+    mabur::rc::Telem tm;
+    tm.tlm_seq = ++tlm_seq;
+    tm.state = 2;
+    tm.rcf_rx = static_cast<uint32_t>(g->core().tx_counts().rcf);
+    rx(*g, rc_body(mabur::rc::pack_telem(tm), t));
+    next_telem = t + telem_us;
+  }
+  // One pass carrying `b` (none when null), on max(t, its stamp).
+  void pass(const mabur::node::RxBody* b = nullptr) {
+    if (b) t = std::max(t, b->mono_us);
+    clk.ms = t / 1000;
+    g->begin_pass(t);
+    if (b) rx(*g, *b);
+    telem_due();
+    g->tick(t);
+  }
+  void pass(const mabur::node::RxBody& b) { pass(&b); }
+  void ticks(int n, int step_ms = 10) {
+    for (int i = 0; i < n; ++i) {
+      t += static_cast<uint64_t>(step_ms) * 1000;
+      pass();
+    }
+  }
+  // A gen_bodies run (a new drone encoder) shifted to start now, one pass
+  // per body.
+  void feed(std::vector<mabur::node::RxBody> bodies) {
+    const uint64_t t0 = t;
+    for (auto& b : bodies) {
+      b.mono_us += t0;
+      pass(b);
+    }
+  }
+  // The newest DISC on the card, answered as the drone would: its nonce and
+  // seq, the card's channel.
+  std::optional<mabur::rc::DiscAck> ack_for_last_disc(uint32_t vtx_nonce) const {
+    for (auto it = card.sent.rbegin(); it != card.sent.rend(); ++it) {
+      if (mabur::rc::frozen_type(it->data(), it->size()) != mabur::rc::T_DISC) continue;
+      const auto d = mabur::rc::parse_disc(it->data(), it->size());
+      if (!d) continue;
+      mabur::rc::DiscAck ack;
+      ack.vrx_nonce = d->vrx_nonce;
+      ack.vtx_nonce = vtx_nonce;
+      ack.channel = card.ch;
+      ack.seq = d->seq;
+      return ack;
+    }
+    return std::nullopt;
+  }
+  // Answers the next DISC on the card, then feeds a Telem every telem_us.
+  void link_up(uint32_t vtx_nonce = 1) {
+    const size_t from = card.sent.size();
+    for (int i = 0; i < 500 && count_type({card.sent.begin() + static_cast<long>(from),
+                                           card.sent.end()},
+                                          mabur::rc::T_DISC) == 0;
+         ++i)
+      ticks(1);
+    const auto ack = ack_for_last_disc(vtx_nonce);
+    REQUIRE(ack.has_value());
+    pass(rc_body(mabur::rc::pack_disc_ack(*ack, c.link.key), t, card.ch));
+    for (int i = 0; i < 100 && !g->stats().session; ++i) ticks(1);
+    REQUIRE(g->stats().session);
+    telem = true;
+    next_telem = t;
+  }
+  // A T_MAV_UP frame (drone -> GS) carrying one packet, tagged under the
+  // GS's live session.
+  mabur::node::RxBody mav_body(const std::vector<uint8_t>& payload, uint32_t counter,
+                               int type = mabur::rc::T_MAV_UP,
+                               const mabur::LinkKey* key = nullptr) const {
+    mabur::rc::Mav m;
+    m.type = static_cast<uint8_t>(type);
+    m.counter = counter;
+    m.payload = payload;
+    mabur::rc::TagCtx ctx = g->core().vrx_controller().session_ctx();
+    ctx.seq32 = counter;
+    return rc_body(mabur::rc::pack_mav(m, key ? *key : c.link.key, ctx), t);
+  }
+};
 }  // namespace
 
-// The replay's synthetic ack is tagged under the configured link key, so a
-// non-default key still opens SESSION.
+// ---- the host contract ----
+
+// GsCore calls every GsHost callback without a null check: an unlinked
+// core (beacons, polls) and video before a session must find each one set.
+TEST(every_host_callback_is_set) {
+  GsRig r(40, /*pinned=*/true);
+  r.ticks(300);                               // unlinked: beacons, polls, no crash
+  r.feed(gen_bodies(3, 10, 0));               // video before a session: gated, no crash
+  CHECK(r.aus.empty());
+  CHECK(r.g->stats().sends > 0);
+}
+
+// A drone restart (its Telem sequence steps back past the detector's
+// tolerance) reaches the host's drone_restarted inside on_rx: the page has
+// no log session to rotate, but the core must carry on over it.
+TEST(a_drone_restart_reaches_the_host_and_the_core_carries_on) {
+  GsRig r(40, true);
+  r.tlm_seq = 500;                            // a drone that has flown a while
+  r.link_up();
+  r.ticks(5);
+  r.tlm_seq = 0;                              // a new maburd counts from 0 again
+  r.ticks(30);                                // past the next Telem
+  REQUIRE(r.g->core().telem().has_value());
+  CHECK(r.g->core().telem()->tlm_seq < 10);   // the new drone's Telem was taken
+  r.feed(gen_bodies(30, 16.0, 0));
+  CHECK(r.g->stats().session);
+  CHECK(!r.aus.empty());
+}
+
+// The page's requests while no drone is linked: nothing but beacons leaves,
+// a parameter set is refused with a reason, the IDR count is kept.
+TEST(page_requests_while_unlinked) {
+  GsRig r(40, true);
+  r.g->set_vtx_rec(true);
+  r.g->set_idr_requests(1);
+  const uint8_t junk[4] = {0xFD, 0, 0, 0};
+  r.g->mav_push_outbound(junk, sizeof junk);
+  std::string why;
+  CHECK(!r.g->param_set("RADIO_PWR_MODE", "offset", &why));
+  CHECK(!why.empty());
+  CHECK(!r.g->param_set("NO_SUCH_PARAM", "1", &why));
+  CHECK(why == "no such parameter");
+  r.ticks(200);
+  for (const auto& b : r.card.sent)
+    CHECK(mabur::rc::frozen_type(b.data(), b.size()) == mabur::rc::T_DISC);
+  CHECK(r.g->stats().idr_req == 1);
+}
+
+// stats() takes the core's NACK window: a second call right after the first
+// reports an empty window, not the same one again. link_up()'s own stats()
+// calls opened the window, so the first call here spans the run and has a
+// fill rate; the second spans nothing (interval 0) and has none.
+TEST(stats_twice_reports_the_nack_window_once) {
+  GsRig r(40, true); r.c.link.nack.enable = true; r.rebuild();
+  r.link_up();                                // answers the card's DISC, feeds Telem
+  r.feed(gen_bodies(60, 10, /*drop_every=*/5));
+  r.ticks(120);
+  const auto a = r.g->stats();
+  const auto b = r.g->stats();
+  REQUIRE(a.nack.has_value());
+  REQUIRE(b.nack.has_value());
+  CHECK(b.nack->cum.requests == a.nack->cum.requests);   // cumulative, not windowed
+  REQUIRE(a.nack->fill_pps.has_value());
+  CHECK(!b.nack->fill_pps.has_value());
+}
+
+TEST(gs_needs_a_card) {
+  maburgs::Config c = cfg();
+  bool threw = false;
+  try { WebGs g(c, 40, {}, 0, Io{}); } catch (const std::invalid_argument&) { threw = true; }
+  CHECK(threw);
+}
+
+// The page's RADIO_WIDTH row is the core's to set: a page set is refused.
+TEST(param_set_refuses_radio_width) {
+  GsRig r(40, true);
+  r.link_up();
+  std::string why;
+  CHECK(!r.g->param_set("RADIO_WIDTH", "20", &why));
+  CHECK(why.find("managed by the GS") != std::string::npos);
+}
+
+// The core's 1 Hz "stats:" line is not the page's: it never reaches on_log.
+TEST(core_stats_line_stays_off_the_page_log) {
+  GsRig r(40, true);
+  r.ticks(300);
+  CHECK(r.has_log("maburgs radio card 0"));
+  for (const auto& l : r.logs) CHECK(l.rfind("stats:", 0) != 0);
+}
+
+// ---- link state on the page ----
+
+// The ack is tagged under the configured link key, so a non-default key
+// still opens SESSION.
 TEST(replay_ack_links_under_a_non_default_key) {
-  auto c = cfg();
-  c.link.key[0] ^= 0x5a;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(c, 136, 40, {}, 0, io);
-  g.inject_disc_ack_for_replay(1'000'000);
-  REQUIRE(g.vrx() != nullptr);
-  CHECK(g.vrx()->link_state() == maburgs::VrxState::SESSION);
+  GsRig r(40, true);
+  r.c.link.key[0] ^= 0x5a;
+  r.rebuild();
+  r.link_up();
+  CHECK(r.g->stats().session);
 }
 
 TEST(web_state_reports_version_mismatch) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  auto c = cfg();
-  WebGs g(c, 136, 40, {}, 0, io);
-  REQUIRE(g.vrx() != nullptr);
-  CHECK(stats_json(g.stats()).find("\"version_mismatch\":false") != std::string::npos);
+  GsRig r(40, true);
+  CHECK(stats_json(r.g->stats()).find("\"version_mismatch\":false") != std::string::npos);
+  r.ticks(30);
   // A genuine ack from a drone at another RC version, tagged under our key,
   // through the page's receive path (aggregator -> rc sink).
-  rx(g, rc_body(other_version_ack(g, c.link.key, 1000.0), 1'000'000));
-  g.tick(1'001'000);
-  const std::string j = stats_json(g.stats());
+  const auto ack = r.ack_for_last_disc(7);
+  REQUIRE(ack.has_value());
+  r.pass(rc_body(rc_test::ack_at_version(mabur::rc::pack_disc_ack(*ack, r.c.link.key), 18,
+                                         r.c.link.key),
+                 r.t, 40));
+  r.ticks(1);
+  const std::string j = stats_json(r.g->stats());
   CHECK(j.find("\"version_mismatch\":true") != std::string::npos);
   CHECK(j.find("\"drone_rc_version\":18") != std::string::npos);
   CHECK(j.find("\"rc_version\":" + std::to_string(mabur::rc::RC_VERSION)) != std::string::npos);
@@ -199,71 +384,419 @@ TEST(web_state_reports_version_mismatch) {
 // session. Here the session is lost to silence (BEACONING with the nonce
 // held), and a stream of RC 18 Telem must leave it there.
 TEST(other_version_telem_never_reopens_a_session) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  REQUIRE(g.vrx()->link_state() == maburgs::VrxState::SESSION);
-  for (int i = 0; i < 150; ++i) g.tick(t += 10'000);   // 1.5 s of silence
-  REQUIRE(g.vrx()->link_state() == maburgs::VrxState::BEACONING);
+  GsRig r(40, true);
+  r.link_up();
+  r.telem = false;
+  r.ticks(150);                               // 1.5 s of silence
+  REQUIRE(!r.g->stats().session);
   mabur::rc::Telem tl;
   for (int i = 0; i < 20; ++i) {
     tl.tlm_seq = static_cast<uint16_t>(i);
-    rx(g, rc_body(rc_test::untagged_at_version(mabur::rc::pack_telem(tl), 18), t));
-    g.tick(t += 10'000);
+    r.t += 10'000;
+    r.pass(rc_body(rc_test::untagged_at_version(mabur::rc::pack_telem(tl), 18), r.t));
   }
-  CHECK(g.vrx()->link_state() == maburgs::VrxState::BEACONING);
+  CHECK(!r.g->stats().session);
 }
 
 TEST(gs_beacons_then_rcf_after_ack) {
-  std::vector<std::vector<uint8_t>> sent;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [&](const std::vector<uint8_t>& b) { sent.push_back(b); };
-  auto c = cfg();
-  WebGs g(c, 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  for (int i = 0; i < 50; ++i) g.tick(t += 10000);    // 500 ms, no drone
-  REQUIRE(!sent.empty());
-  for (auto& s : sent) CHECK(mabur::rc::frame_type(s.data(), s.size()) == mabur::rc::T_DISC);
+  GsRig r(40, true);
+  r.ticks(50);                                // 500 ms, no drone
+  REQUIRE(!r.card.sent.empty());
+  for (auto& s : r.card.sent) CHECK(mabur::rc::frame_type(s.data(), s.size()) == mabur::rc::T_DISC);
   // Beacons are sends but not RCFs: "RCF heard %" divides the drone's
   // RCF-only rcf_rx by rcf_sent, never by sends.
-  CHECK(g.stats().sends == sent.size());
-  CHECK(g.stats().rcf_sent == 0);
-  const uint64_t sends_before = g.stats().sends;
-  g.inject_disc_ack_for_replay(t);
-  sent.clear();
-  auto bodies = gen_bodies(120, 16.0, 0);
-  for (auto& b : bodies) { b.mono_us += t; rx(g, b); g.tick(b.mono_us); }
-  int rcf = 0;
-  for (auto& s : sent) rcf += mabur::rc::frame_type(s.data(), s.size()) == mabur::rc::T_RCF;
+  CHECK(r.g->stats().sends == r.card.sent.size());
+  CHECK(r.g->stats().rcf_sent == 0);
+  r.link_up();
+  const size_t from = r.card.sent.size();
+  r.feed(gen_bodies(120, 16.0, 0));
+  const int rcf = count_type({r.card.sent.begin() + static_cast<long>(from), r.card.sent.end()},
+                             mabur::rc::T_RCF);
   // ~1.9 s at link.feedback_ms: at least half the nominal count gets out
-  const int nominal = static_cast<int>(1900 / c.link.feedback_ms);
+  const int nominal = static_cast<int>(1900 / r.c.link.feedback_ms);
   CHECK(rcf >= nominal / 2);
-  CHECK(g.stats().session);
-  CHECK(g.stats().rcf_sent == static_cast<uint64_t>(rcf));
-  CHECK(g.stats().sends == sends_before + sent.size());
-  CHECK(g.stats().rcf_sent < g.stats().sends);
-  CHECK(stats_json(g.stats()).find("\"rcf_sent\":" + std::to_string(rcf)) != std::string::npos);
+  const Stats st = r.g->stats();
+  CHECK(st.session);
+  CHECK(st.rcf_sent == static_cast<uint64_t>(count_type(r.card.sent, mabur::rc::T_RCF)));
+  CHECK(st.sends == r.card.sent.size());
+  CHECK(st.rcf_sent < st.sends);
+  CHECK(stats_json(st).find("\"rcf_sent\":" + std::to_string(st.rcf_sent)) != std::string::npos);
 }
 
-TEST(probe_expectation_wired_from_frame_stream) {
-  // AU begin must reach LinkHealthAssembler::on_au_begin: with a probe
-  // commanded, every video AU books bpb expected blocks after finalize.
-  // Gs mode after ack, ladder below top -> probe commanded.
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  for (auto& b : gen_bodies(300, 16.0, 0)) { b.mono_us += t; rx(g, b); g.tick(b.mono_us); }
-  // The ladder starts at rung 0, so a probe is always commanded here.
-  REQUIRE(g.health().probe_commanded() != mabur::rc::kNoProbeProfile);
-  CHECK(g.health().probe_track().union_counts().expected_blocks > 0);
+TEST(no_cap_without_offset) {
+  GsRig r(40, true);
+  r.link_up();                                // its Telem echo no RCF: no RTT offset
+  r.feed(gen_bodies(30, 16.0, 0));
+  REQUIRE(!r.aus.empty());
+  CHECK(!r.aus.back().cap_to_complete_us.has_value());
 }
+
+// Uplink delivery (UplinkDelivery): fed only RCFs that left and the
+// drone's Telem. With every RCF heard the window reads 100 % even though
+// DISC beacons went out too -- they are sends, not RCFs.
+TEST(gs_uplink_counts_only_rcfs) {
+  GsRig r(40, true);
+  r.ticks(50);                                // beacons only
+  CHECK(r.g->stats().uplink == "none");
+  CHECK(!r.g->stats().uplink_pct);
+  r.telem_us = 1'000'000;                     // the drone's 1 Hz Telem: the window holds 16
+  r.link_up();                                // its Telem hears every RCF sent
+  r.feed(gen_bodies(760, 16.0, 0));           // ~12 s of video
+  const Stats st = r.g->stats();
+  CHECK(st.sends > st.rcf_sent);
+  REQUIRE(st.uplink_pct);
+  CHECK(*st.uplink_pct == 100);
+  CHECK(st.uplink == "ok");
+  const std::string j = stats_json(st);
+  CHECK(j.find("\"uplink_pct\":100") != std::string::npos);
+  CHECK(j.find("\"uplink\":\"ok\"") != std::string::npos);
+}
+
+TEST(cap_to_complete_from_telem_offset) {
+  // A Telem echoing a sent RCF's seq gives the RttEstimator an RTT and a pts
+  // offset; AUs completed afterwards carry cap_to_complete_us.
+  GsRig r(40, true);
+  r.link_up();
+  r.telem = false;
+  // One drone run: 90 AUs, the Telem lands after AU 59. The drone's pts is
+  // gen's 0-based t_ms, so pts = mono - t0: offset = -t0 (mod 2^32).
+  const uint64_t t0 = r.t;
+  auto bodies = gen_bodies(90, 16.0, 0);
+  const uint64_t split_us = 60 * 16'000;
+  std::vector<uint8_t> last_sent;
+  uint64_t last_sent_us = 0;
+  size_t i = 0;
+  for (; i < bodies.size() && bodies[i].mono_us < split_us; ++i) {
+    bodies[i].mono_us += t0;
+    const size_t before = r.card.sent.size();
+    r.pass(bodies[i]);
+    for (size_t k = before; k < r.card.sent.size(); ++k)
+      if (mabur::rc::frame_type(r.card.sent[k].data(), r.card.sent[k].size()) == mabur::rc::T_RCF) {
+        last_sent = r.card.sent[k];
+        last_sent_us = r.t;
+      }
+  }
+  CHECK(r.aus.size() > 50);
+  REQUIRE(!last_sent.empty());
+  const auto rcf = mabur::rc::parse_rcf(last_sent.data(), last_sent.size());
+  REQUIRE(rcf.has_value());
+  // Telem 4 ms after the send, aged 0: rtt ~4 ms.
+  const uint64_t rx_us = last_sent_us + 4000;
+  const int64_t off = (int64_t{1} << 32) - static_cast<int64_t>(t0);
+  const int64_t rtt_us = static_cast<int64_t>(rx_us - last_sent_us);
+  mabur::rc::Telem tm;
+  tm.tlm_seq = 1;
+  tm.flags = 0x08;
+  tm.rcf_seq_echo = rcf->seq;
+  tm.rcf_age_ms = 0;
+  tm.pts_at_build = static_cast<uint64_t>(static_cast<int64_t>(rx_us) + off - rtt_us / 2);
+  r.pass(rc_body(mabur::rc::pack_telem(tm), rx_us));
+  REQUIRE(r.g->stats().pts_off_us.has_value());
+  CHECK(r.g->stats().rtt_ms.has_value());
+  r.aus.clear();
+  for (; i < bodies.size(); ++i) {
+    bodies[i].mono_us += t0;
+    r.pass(bodies[i]);
+  }
+  CHECK(r.aus.size() > 25);
+  REQUIRE(r.aus.back().cap_to_complete_us.has_value());
+  // Bodies land at their capture stamp, so capture->complete is ~0 (+/- the
+  // ms quantization of the send stamp and the RTT/2 split).
+  CHECK(*r.aus.back().cap_to_complete_us > -3000);
+  CHECK(*r.aus.back().cap_to_complete_us < 50'000);
+}
+
+// ---- page requests ----
+
+TEST(vtx_rec_wish_reaches_rcf_byte) {
+  GsRig r(40, true);
+  r.link_up();
+  r.feed(gen_bodies(30, 16.0, 0));
+  auto r0 = last_of_type(r.card.sent, mabur::rc::T_RCF);
+  REQUIRE(!r0.empty());
+  CHECK(mabur::rc::parse_rcf(r0.data(), r0.size())->rec == 0);   // never pressed: unknown
+
+  r.g->set_vtx_rec(true);
+  r.feed(gen_bodies(30, 16.0, 0));
+  auto r1 = last_of_type(r.card.sent, mabur::rc::T_RCF);
+  CHECK(mabur::rc::parse_rcf(r1.data(), r1.size())->rec ==
+        (mabur::rc::kRecKnown | mabur::rc::kRecOn));
+
+  r.g->set_vtx_rec(false);
+  r.feed(gen_bodies(30, 16.0, 0));
+  auto r2 = last_of_type(r.card.sent, mabur::rc::T_RCF);
+  CHECK(mabur::rc::parse_rcf(r2.data(), r2.size())->rec == mabur::rc::kRecKnown);
+}
+
+// The page's IDR count is a refresh request to the core: a change moves the
+// RCF's idr_epoch (the core decides the byte), and idr_req reports the count.
+TEST(idr_requests_reach_rcf_epoch_byte) {
+  GsRig r(40, true);
+  r.link_up();
+  r.feed(gen_bodies(30, 16.0, 0));
+  auto r0 = last_of_type(r.card.sent, mabur::rc::T_RCF);
+  REQUIRE(!r0.empty());
+  const uint8_t e0 = mabur::rc::parse_rcf(r0.data(), r0.size())->idr_epoch;
+  CHECK(e0 == 0);
+
+  r.g->set_idr_requests(3);
+  CHECK(r.has_log("maburgs: refresh request from the player: decoder"));
+  r.ticks(10);
+  auto r1 = last_of_type(r.card.sent, mabur::rc::T_RCF);
+  const uint8_t e1 = mabur::rc::parse_rcf(r1.data(), r1.size())->idr_epoch;
+  CHECK(e1 != e0);
+
+  r.g->set_idr_requests(256 + 5);
+  CHECK(r.g->stats().idr_req == 261u);
+  CHECK(stats_json(r.g->stats()).find("\"idr_req\":261") != std::string::npos);
+}
+
+// The T_MAV_UP rc-sink branch (mav_tunnel.h, drone -> GS, tagged under the
+// live session): one whole heartbeat packet in one frame reaches
+// mav_take_inbound byte for byte, and nothing is left queued after it is
+// drained. A second packet queued ahead of any take() call still comes out
+// one at a time (mav_take_inbound's contract: at most one packet per call),
+// not merged.
+TEST(mav_inbound_frame_delivers_whole_packet_to_take) {
+  GsRig r(40, true);
+  r.link_up();
+  const auto hb = mav_heartbeat_bytes(1, 191);
+  r.pass(r.mav_body(hb, 1));
+  uint8_t buf[256];
+  const size_t n = r.g->mav_take_inbound(buf, sizeof buf);
+  REQUIRE(n == hb.size());
+  CHECK(std::vector<uint8_t>(buf, buf + n) == hb);
+  CHECK(r.g->mav_take_inbound(buf, sizeof buf) == 0);   // nothing left queued
+
+  const auto hb2 = mav_heartbeat_bytes(2, 192);
+  rx(*r.g, r.mav_body(hb, 2));
+  rx(*r.g, r.mav_body(hb2, 3));
+  r.pass();
+  const size_t n1 = r.g->mav_take_inbound(buf, sizeof buf);
+  REQUIRE(n1 == hb.size());
+  CHECK(std::vector<uint8_t>(buf, buf + n1) == hb);
+  const size_t n2 = r.g->mav_take_inbound(buf, sizeof buf);
+  REQUIRE(n2 == hb2.size());
+  CHECK(std::vector<uint8_t>(buf, buf + n2) == hb2);
+  CHECK(r.g->mav_take_inbound(buf, sizeof buf) == 0);
+}
+
+// Outbound bytes pushed before any session exists never reach the air: the
+// rendezvous beacon still goes out (unrelated to MAVLink), so the check is
+// "no T_MAV frame", not "nothing sent".
+TEST(mav_outbound_drops_while_unlinked) {
+  GsRig r(40, true);
+  CHECK(!r.g->stats().session);
+  const auto hb = mav_heartbeat_bytes(255, 190);
+  r.g->mav_push_outbound(hb.data(), hb.size());
+  r.ticks(10);
+  REQUIRE(!r.card.sent.empty());
+  CHECK(count_type(r.card.sent, mabur::rc::T_MAV) == 0);
+}
+
+// A T_MAV (the GS's own uplink heard on another card) tagged under the live
+// session is never delivered; a T_MAV_UP forged under another key is not
+// delivered either.
+TEST(own_uplink_heard_and_forged_up_are_not_delivered) {
+  GsRig r(40, true);
+  r.link_up();
+  const auto hb = mav_heartbeat_bytes(1, 191);
+  r.pass(r.mav_body(hb, 1, mabur::rc::T_MAV));
+  uint8_t buf[256];
+  CHECK(r.g->mav_take_inbound(buf, sizeof buf) == 0);
+  auto other = r.c.link.key;
+  other[0] ^= 0xff;
+  r.pass(r.mav_body(hb, 2, mabur::rc::T_MAV_UP, &other));
+  CHECK(r.g->mav_take_inbound(buf, sizeof buf) == 0);
+}
+
+// ---- the VTX tab ----
+
+// A drone PARAM_EXT_VALUE lands on the right row and shows up in the page's
+// params_json, keyed by its MAVLink id.
+TEST(drone_values_reach_the_client) {
+  GsRig r(40, true);
+  r.link_up();
+  REQUIRE(r.g->params() != nullptr);
+  r.pass(r.mav_body(venc_mode_value_pkt(), 1));
+  CHECK(r.g->params()->state().rows[mabur::cfgparam::kVencModeRow].value.s == "60@1920x1080/binned");
+  const std::string j = params_json(r.g->params(), r.t / 1000);
+  CHECK(j.find("\"id\":\"VENC_MODE\"") != std::string::npos);
+  CHECK(j.find("\"value\":\"60@1920x1080/binned\"") != std::string::npos);
+}
+
+// "alive" is null between link-up and the drone's first HEARTBEAT (no
+// verdict yet, so a page shows no "no heartbeat" flash), then a bool.
+TEST(params_json_alive_is_null_until_the_first_heartbeat) {
+  GsRig r(40, true);
+  CHECK(params_json(r.g->params(), r.t / 1000).find("\"alive\":null") != std::string::npos);   // unlinked
+  r.link_up();
+  REQUIRE(r.g->params()->state().linked);
+  CHECK(params_json(r.g->params(), r.t / 1000).find("\"alive\":null") != std::string::npos);
+  r.pass(r.mav_body(mav_heartbeat_bytes(1, 191), 1));
+  CHECK(params_json(r.g->params(), r.t / 1000).find("\"alive\":true") != std::string::npos);
+  // 3.5 s with no further heartbeat
+  CHECK(params_json(r.g->params(), r.t / 1000 + 3500).find("\"alive\":false") != std::string::npos);
+}
+
+// The page's refresh reaches the core: a new list round (the drone here
+// answers nothing, so the list is still pending and the round is a second
+// PARAM_EXT_REQUEST_LIST on the air).
+TEST(param_refresh_reaches_the_core) {
+  GsRig r(40, true);
+  r.link_up();
+  r.ticks(10);
+  const uint64_t tx = r.g->params()->stats().tx;
+  r.g->param_refresh();
+  CHECK(r.g->params()->stats().tx == tx + 1);
+}
+
+// A page set reaches the client: the row goes to sending.
+TEST(param_set_reaches_the_client) {
+  GsRig r(40, true);
+  r.link_up();
+  r.pass(r.mav_body(venc_mode_value_pkt(), 1));
+  std::string why;
+  CHECK(r.g->param_set("VENC_MODE", "90@1920x1080/binned", &why));
+  CHECK(r.g->params()->state().rows[mabur::cfgparam::kVencModeRow].st ==
+        maburgs::ParamRowState::Sending);
+  r.ticks(1);
+  CHECK(r.has_log("maburgs: vtx set VENC_MODE 90@1920x1080/binned"));
+}
+
+// drone_lp (Telem flags bit7, low_power): true/false while the Telem that
+// set it is <= 3 s old on the pass clock, else null -- never left pointing
+// at a drone that went quiet.
+TEST(stats_report_drone_low_power) {
+  GsRig r(40, true);
+  mabur::rc::Telem t;
+  t.tlm_seq = 1;
+  t.flags = 0x80;
+  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
+  CHECK(stats_json(r.g->stats()).find("\"drone_lp\":true") != std::string::npos);
+  r.ticks(100);
+  t.tlm_seq = 2;
+  t.flags = 0;
+  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
+  CHECK(stats_json(r.g->stats()).find("\"drone_lp\":false") != std::string::npos);
+  r.ticks(350);                               // 3.5 s past the last Telem: stale
+  CHECK(stats_json(r.g->stats()).find("\"drone_lp\":null") != std::string::npos);
+}
+
+// ---- the OSD ----
+
+TEST(gs_mode_shows_osd_before_session) {
+  // MSP is independent of the video gate: the OSD shows while rendezvous
+  // is still beaconing.
+  GsRig r(40, true);
+  for (const auto& b : msp_bodies("GS", r.t)) r.pass(b);
+  CHECK(!r.g->stats().peer_acked);
+  REQUIRE(r.osd.size() == 1);
+  CHECK(r.osd[0].cells[1] == 'S');
+  CHECK(r.g->stats().osd_snaps == 1);
+  CHECK(r.g->stats().osd_screens == 1);
+}
+
+// ---- the channel on the page ----
+
+// One card, auto: the core's boot pick commits off a blocked start channel,
+// retunes the card and stores the pick (the page's CHANNEL line).
+TEST(gs_roster_builds_core_and_one_card_prelude_commits_and_stores) {
+  GsRig r;
+  r.card.nhm_busy_pct_on[40] = 100;           // the start pair is blocked
+  CHECK(r.g->stats().chan.has_value());
+  CHECK(r.g->stats().chan->scan_state == "scouting");
+  for (int i = 0; i < 800 && !r.has_log("one-card prelude ranking picks"); ++i) r.ticks(1);
+  REQUIRE(r.has_log("one-card prelude ranking picks"));
+  // the prelude committed away from 40: the card was retuned and CHANNEL fired
+  bool retuned = false;
+  for (auto& call : r.card.calls) retuned = retuned || call.rfind("retune", 0) == 0;
+  CHECK(retuned);
+  REQUIRE(!r.stored.empty());
+  CHECK(r.stored.back() != 40);
+  // "channel" is the card's LIVE channel: with one card that can be a scout
+  // dwell channel rather than op -- intended, and what the page shows.
+  CHECK(r.g->stats().channel == r.card.ch);
+  CHECK(stats_json(r.g->stats()).find("\"channel\":" + std::to_string(r.card.ch)) != std::string::npos);
+}
+
+TEST(stats_json_carries_channel_fields_gs) {
+  GsRig r(40, true);                          // pinned: the card stays on 40
+  r.ticks(2);
+  const std::string js = stats_json(r.g->stats());
+  CHECK(js.find("\"channel\":40") != std::string::npos);
+  CHECK(js.find("\"scan_state\":\"off\"") != std::string::npos);     // pinned
+  CHECK(js.find("\"scan_pick\":40") != std::string::npos);
+  CHECK(js.find("\"hop\":{") != std::string::npos);
+  CHECK(js.find("\"state\":\"idle\"") != std::string::npos);
+  CHECK(js.find("\"target\":null") != std::string::npos);
+}
+
+TEST(stats_json_follow_fields_null_in_gs) {
+  GsRig g(40, true);
+  g.ticks(1);
+  const std::string js = stats_json(g.g->stats());
+  CHECK(js.find("\"follow_state\":null") != std::string::npos);
+  CHECK(js.find("\"follows\":null") != std::string::npos);
+}
+
+// ---- the software NACK on the page ----
+
+namespace {
+mabur::node::RxBody telem_nack_body(uint16_t tlm_seq, uint16_t rx, uint16_t syms, uint16_t refused,
+                                   uint64_t mono_us) {
+  mabur::rc::Telem t;
+  t.tlm_seq = tlm_seq;
+  t.nack_rx = rx;
+  t.retx_syms = syms;
+  t.retx_refused = refused;
+  return rc_body(mabur::rc::pack_telem(t), mono_us);
+}
+}  // namespace
+
+TEST(gs_nack_stats_block_tracker_counters_and_drone_telem_once_per_tlm_seq) {
+  GsRig r(40, true);
+  r.c.link.nack.enable = true;
+  r.rebuild();
+  r.link_up();
+  r.telem = false;
+  r.feed(gen_bodies(120, 16.0, 2));
+  const auto st = r.g->stats();
+  REQUIRE(st.nack.has_value());
+  CHECK(st.nack->cum.requests >= 1);
+  CHECK(st.nack->cum.syms_requested >= st.nack->cum.requests);
+  CHECK(st.nack->sent == static_cast<uint64_t>(count_type(r.card.sent, mabur::rc::T_NACK)));
+  CHECK(st.nack->settle_ms >= r.c.link.nack.settle_min_ms);
+  CHECK(st.nack->settle_ms <= r.c.link.nack.settle_max_ms);
+  // Telem is repeated per record on the sideport; here the drone's per-period
+  // counters are summed once per tlm_seq (as flightreport.py does).
+  r.t += 1000;
+  r.pass(telem_nack_body(7, 3, 5, 1, r.t));
+  r.t += 1000;
+  r.pass(telem_nack_body(7, 3, 5, 1, r.t));   // same period again: not re-added
+  r.t += 1000;
+  r.pass(telem_nack_body(8, 1, 2, 0, r.t));
+  const auto s2 = r.g->stats();
+  REQUIRE(s2.nack.has_value());
+  CHECK(s2.nack->drone_rx == 4);
+  CHECK(s2.nack->drone_retx_syms == 7);
+  CHECK(s2.nack->drone_retx_refused == 1);
+  const std::string js = stats_json(s2);
+  CHECK(js.find("\"nack\":{") != std::string::npos);
+  CHECK(js.find("\"drone_rx\":4") != std::string::npos);
+  CHECK(js.find("\"req\":" + std::to_string(s2.nack->cum.requests)) != std::string::npos);
+  CHECK(js.find("\"settle_ms\":") != std::string::npos);
+}
+
+TEST(nack_stats_null_with_nack_off) {
+  GsRig r(40, true);
+  r.c.link.nack.enable = false;
+  r.rebuild();
+  CHECK(!r.g->stats().nack.has_value());
+  CHECK(stats_json(r.g->stats()).find("\"nack\":null") != std::string::npos);
+}
+
+// ---- pure page helpers ----
 
 TEST(cap_to_complete_basic_and_wrap) {
   // pts clock = GS-mono + off. Captured at mono 1000 us -> pts = 1000 + off.
@@ -274,21 +807,6 @@ TEST(cap_to_complete_basic_and_wrap) {
   const uint64_t cap_mono = 10'000;                   // pts = 2^32 - 10'000 (pre-wrap)
   const uint32_t pts = static_cast<uint32_t>(cap_mono + off2);
   CHECK(cap_to_complete_us(pts, cap_mono + 35'000, off2) == 35'000);
-}
-
-TEST(no_cap_without_offset) {
-  Au last;
-  Io io;
-  io.send = [](const std::vector<uint8_t>&) {};
-  int n = 0;
-  io.on_au = [&](Au&& a) { ++n; last = std::move(a); };
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  feed(g, 30, t);
-  CHECK(n > 0);
-  CHECK(!last.cap_to_complete_us.has_value());   // no Telem -> no RTT offset
 }
 
 TEST(stats_json_has_mode_and_nulls) {
@@ -303,458 +821,65 @@ TEST(stats_json_has_mode_and_nulls) {
   CHECK(j.find('\n') == std::string::npos);
 }
 
-// Uplink delivery (UplinkDelivery): fed only RCFs that left and the
-// drone's Telem, on the tick clock. With every RCF heard the window reads
-// 100 % even though DISC beacons went out too -- they are sends, not RCFs.
-TEST(gs_uplink_counts_only_rcfs) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
+TEST(channel_width_override_validation) {
   auto c = cfg();
-  WebGs g(c, 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  for (int i = 0; i < 50; ++i) g.tick(t += 10000);    // beacons only
-  CHECK(g.stats().uplink == "none");
-  CHECK(!g.stats().uplink_pct);
-  g.inject_disc_ack_for_replay(t);
-  uint16_t tlm_seq = 0;
-  uint64_t next_telem = t + 1'000'000;
-  for (auto& b : gen_bodies(760, 16.0, 0)) {          // ~12 s of video
-    b.mono_us += t;
-    rx(g, b);
-    g.tick(b.mono_us);
-    if (b.mono_us >= next_telem) {
-      mabur::rc::Telem tm;
-      tm.tlm_seq = ++tlm_seq;
-      tm.state = 2;
-      tm.rcf_rx = static_cast<uint32_t>(g.stats().rcf_sent);   // every RCF heard
-      rx(g, rc_body(mabur::rc::pack_telem(tm), b.mono_us));
-      next_telem += 1'000'000;
-    }
-  }
-  const Stats st = g.stats();
-  CHECK(st.sends > st.rcf_sent);
-  REQUIRE(st.uplink_pct);
-  CHECK(*st.uplink_pct == 100);
-  CHECK(st.uplink == "ok");
-  const std::string j = stats_json(st);
-  CHECK(j.find("\"uplink_pct\":100") != std::string::npos);
-  CHECK(j.find("\"uplink\":\"ok\"") != std::string::npos);
+  c.link.ladder_cfg.ladder = {{0, 0.5, 0.25, 20}, {3, 0.5, 0.25, 40}};   // one 40 MHz rung
+  c.radio.channels = {136};   // the start channel must be a member (set checks: the test below)
+  CHECK(!channel_width_error(c, Mode::Gs, 136, 40));
+  CHECK(!channel_width_error(c, Mode::Spotter, 136, 40));
+  CHECK(channel_width_error(c, Mode::Gs, 0, 20).has_value());
+  CHECK(channel_width_error(c, Mode::Gs, 201, 20).has_value());
+  CHECK(channel_width_error(c, Mode::Spotter, 136, 80).has_value());
+  // Gs mode's width isn't an independent pick: c's ladder has a 40 MHz
+  // rung, so the link settings derive 40, and a page width of 20 is
+  // refused as disagreeing with it.
+  auto g = channel_width_error(c, Mode::Gs, 136, 20);      // c has a 40 rung → derives 40
+  REQUIRE(g.has_value());
+  CHECK(*g == "page width 20 but the link settings derive 40");
+
+  c.radio.channels = {165};
+  auto e = channel_width_error(c, Mode::Spotter, 165, 40);   // no HT40 pair: the set check says so
+  REQUIRE(e.has_value());
+  CHECK(e->find("radio.channels") != std::string::npos && e->find("165") != std::string::npos);
+  CHECK(!channel_width_error(c, Mode::Spotter, 165, 20));  // spotter: the pick stands
 }
 
-TEST(cap_to_complete_from_telem_offset) {
-  // A Telem echoing a sent RCF's seq gives the RttEstimator an RTT and a pts
-  // offset; AUs completed afterwards carry cap_to_complete_us.
-  std::vector<uint8_t> last_sent;
-  uint64_t last_sent_us = 0;
-  Au last;
-  int n = 0;
-  Io io;
-  io.on_au = [&](Au&& a) { ++n; last = std::move(a); };
-  io.send = [](const std::vector<uint8_t>&) {};
-  io.on_control_tick = [&](double now_ms, const maburgs::LinkHealth&, int,
-                           const std::vector<uint8_t>* sent) {
-    if (sent && mabur::rc::frame_type(sent->data(), sent->size()) == mabur::rc::T_RCF) {
-      last_sent = *sent;
-      last_sent_us = static_cast<uint64_t>(now_ms) * 1000;
-    }
-  };
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  // One drone run: 90 AUs, the Telem lands after AU 59. The drone's pts is
-  // gen's 0-based t_ms, so pts = mono - t0: offset = -t0 (mod 2^32).
-  const uint64_t t0 = 1'000'000;
-  g.inject_disc_ack_for_replay(t0);
-  g.tick(t0);
-  auto bodies = gen_bodies(90, 16.0, 0);
-  const uint64_t split_us = 60 * 16'000;
-  size_t i = 0;
-  uint64_t t = t0;
-  for (; i < bodies.size() && bodies[i].mono_us < split_us; ++i) {
-    bodies[i].mono_us += t0;
-    t = bodies[i].mono_us;
-    rx(g, bodies[i]);
-    g.tick(t);
-  }
-  CHECK(n > 50);
-  REQUIRE(!last_sent.empty());
-  const auto rcf = mabur::rc::parse_rcf(last_sent.data(), last_sent.size());
-  REQUIRE(rcf.has_value());
-  // Telem 4 ms after the send, aged 0: rtt ~4 ms.
-  const uint64_t rx_us = last_sent_us + 4000;
-  const int64_t off = (int64_t{1} << 32) - static_cast<int64_t>(t0);
-  const int64_t rtt_us = static_cast<int64_t>(rx_us - last_sent_us);
-  mabur::rc::Telem tm;
-  tm.tlm_seq = 1;
-  tm.flags = 0x08;
-  tm.rcf_seq_echo = rcf->seq;
-  tm.rcf_age_ms = 0;
-  tm.pts_at_build = static_cast<uint64_t>(static_cast<int64_t>(rx_us) + off - rtt_us / 2);
-  rx(g, rc_body(mabur::rc::pack_telem(tm), rx_us));
-  g.tick(std::max(t, rx_us));
-  REQUIRE(g.stats().pts_off_us.has_value());
-  CHECK(g.stats().rtt_ms.has_value());
-  n = 0;
-  last = Au{};
-  for (; i < bodies.size(); ++i) {
-    bodies[i].mono_us += t0;
-    rx(g, bodies[i]);
-    g.tick(bodies[i].mono_us);
-  }
-  CHECK(n > 25);
-  REQUIRE(last.cap_to_complete_us.has_value());
-  // Bodies land at their capture stamp, so capture->complete is ~0 (+/- the
-  // ms quantization of the send stamp and the RTT/2 split).
-  CHECK(*last.cap_to_complete_us > -3000);
-  CHECK(*last.cap_to_complete_us < 50'000);
+TEST(channel_width_error_checks_the_set_membership_and_pin) {
+  auto c = cfg();
+  c.link.ladder_cfg.ladder = {{0, 0.5, 0.25, 20}, {3, 0.5, 0.25, 40}};   // derives 40: the Gs checks below use width 40
+  c.radio.channels = {40, 64, 112, 144};
+  CHECK(!channel_width_error(c, Mode::Gs, 40, 40).has_value());
+  CHECK(!channel_width_error(c, Mode::Spotter, 144, 20).has_value());
+  // Review Focus 2: a non-member start
+  auto e = channel_width_error(c, Mode::Gs, 136, 40);
+  REQUIRE(e.has_value());
+  CHECK(e->find("136") != std::string::npos && e->find("member") != std::string::npos);
+  // Review Focus 1: pinned, --ch is a stale remembered member
+  c.radio.pin = 40;
+  e = channel_width_error(c, Mode::Gs, 64, 40);
+  REQUIRE(e.has_value());
+  CHECK(e->find("pinned to 40") != std::string::npos);
+  CHECK(!channel_width_error(c, Mode::Gs, 40, 40).has_value());
+  // the set itself vs the PAGE width: 40 needs pairs on one offset
+  c.radio.pin.reset();
+  c.radio.channels = {40, 44};                // 44 is HT40-, 40 is HT40+
+  e = channel_width_error(c, Mode::Gs, 40, 40);
+  REQUIRE(e.has_value());
+  CHECK(e->find("radio.channels") != std::string::npos);
+  CHECK(!channel_width_error(c, Mode::Spotter, 40, 20).has_value());   // fine at 20 (Spotter: the ladder's 40 MHz rung refuses a 20 MHz GS)
 }
 
-TEST(gs_no_video_before_ack) {
-  // maburgs parity: FrameStream is fed only while in SESSION with a peer
-  // that advertised CAP_FRAME_WIRE.
-  int n = 0;
-  Io io;
-  io.on_au = [&](Au&&) { ++n; };
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  uint64_t t = feed(g, 60, 1'000'000);
-  CHECK(n == 0);
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  feed(g, 60, t + 16'000);
-  CHECK(n > 50);
-}
-
-TEST(gs_session_loss_then_reack_resets_and_flows) {
-  int n = 0;
-  Io io;
-  io.on_au = [&](Au&&) { ++n; };
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  t = feed(g, 60, t);
-  CHECK(n > 50);
-  const uint64_t r0 = g.resets();
-  for (int i = 0; i < 150; ++i) g.tick(t += 10000);   // 1.5 s silence: session lost
-  CHECK(g.vrx()->link_state() == maburgs::VrxState::BEACONING);
-  CHECK(g.resets() == r0 + 1);                        // leaving session resets
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  CHECK(g.resets() == r0 + 2);                        // new session resets
-  n = 0;
-  feed(g, 60, t + 16'000);                            // new encoder: seqs/ids restart
-  CHECK(n > 50);
-}
-
-namespace {
-// Last RCF the core sent after feeding n AUs from t0.
-std::vector<uint8_t> last_rcf_after(WebGs& g, std::vector<uint8_t>& last, int n, uint64_t t0) {
-  last.clear();
-  feed(g, n, t0);
-  return last;
-}
-}  // namespace
-
-TEST(vtx_rec_wish_reaches_rcf_byte) {
-  std::vector<uint8_t> last;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  io.on_control_tick = [&](double, const maburgs::LinkHealth&, int,
-                           const std::vector<uint8_t>* sent) {
-    if (sent && mabur::rc::frame_type(sent->data(), sent->size()) == mabur::rc::T_RCF)
-      last = *sent;
-  };
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  const uint64_t t0 = 1'000'000;
-  g.inject_disc_ack_for_replay(t0);
-  g.tick(t0);
-
-  auto r0 = last_rcf_after(g, last, 30, t0);
-  REQUIRE(!r0.empty());
-  CHECK(mabur::rc::parse_rcf(r0.data(), r0.size())->rec == 0);   // never pressed: unknown
-
-  g.set_vtx_rec(true);
-  auto r1 = last_rcf_after(g, last, 30, t0 + 1'000'000);
-  REQUIRE(!r1.empty());
-  CHECK(mabur::rc::parse_rcf(r1.data(), r1.size())->rec ==
-        (mabur::rc::kRecKnown | mabur::rc::kRecOn));
-
-  g.set_vtx_rec(false);
-  auto r2 = last_rcf_after(g, last, 30, t0 + 2'000'000);
-  REQUIRE(!r2.empty());
-  CHECK(mabur::rc::parse_rcf(r2.data(), r2.size())->rec == mabur::rc::kRecKnown);
-}
-
-TEST(idr_requests_reach_rcf_epoch_byte) {
-  std::vector<uint8_t> last;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  io.on_control_tick = [&](double, const maburgs::LinkHealth&, int,
-                           const std::vector<uint8_t>* sent) {
-    if (sent && mabur::rc::frame_type(sent->data(), sent->size()) == mabur::rc::T_RCF)
-      last = *sent;
-  };
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  const uint64_t t0 = 1'000'000;
-  g.inject_disc_ack_for_replay(t0);
-  g.tick(t0);
-  auto r0 = last_rcf_after(g, last, 30, t0);
-  REQUIRE(!r0.empty());
-  CHECK(mabur::rc::parse_rcf(r0.data(), r0.size())->idr_epoch == 0);
-
-  g.set_idr_requests(3);
-  auto r1 = last_rcf_after(g, last, 30, t0 + 1'000'000);
-  REQUIRE(!r1.empty());
-  CHECK(mabur::rc::parse_rcf(r1.data(), r1.size())->idr_epoch == 3);
-
-  g.set_idr_requests(256 + 5);                 // count wraps into the byte
-  auto r2 = last_rcf_after(g, last, 30, t0 + 2'000'000);
-  REQUIRE(!r2.empty());
-  CHECK(mabur::rc::parse_rcf(r2.data(), r2.size())->idr_epoch == 5);
-  CHECK(g.stats().idr_req == 261u);
-  CHECK(stats_json(g.stats()).find("\"idr_req\":261") != std::string::npos);
-}
-
-// The T_MAV_UP rc-sink branch (mav_tunnel.h, drone -> GS, tagged under the
-// live session): one whole heartbeat packet in one frame reaches mav_take_inbound byte
-// for byte, and nothing is left queued after it is drained. A second
-// packet queued ahead of any take() call still comes out one at a time
-// (mav_take_inbound's contract: at most one packet per call), not merged.
-TEST(mav_inbound_frame_delivers_whole_packet_to_take) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  REQUIRE(g.mav() != nullptr);
-  const auto hb = mav_heartbeat_bytes(1, 191);
-  const uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  rx(g, mav_body(g, hb, 1, t));
-  g.tick(t);
-  CHECK(g.mav()->stats().rx_frames == 1);
-  CHECK(g.mav()->stats().rx_packets == 1);
-  uint8_t buf[256];
-  const size_t n = g.mav_take_inbound(buf, sizeof buf);
-  REQUIRE(n == hb.size());
-  CHECK(std::vector<uint8_t>(buf, buf + n) == hb);
-  CHECK(g.mav_take_inbound(buf, sizeof buf) == 0);   // nothing left queued
-
-  const auto hb2 = mav_heartbeat_bytes(2, 192);
-  rx(g, mav_body(g, hb, 2, t));
-  rx(g, mav_body(g, hb2, 3, t));
-  g.tick(t);
-  CHECK(g.mav()->stats().rx_packets == 3);
-  const size_t n1 = g.mav_take_inbound(buf, sizeof buf);
-  REQUIRE(n1 == hb.size());
-  CHECK(std::vector<uint8_t>(buf, buf + n1) == hb);
-  const size_t n2 = g.mav_take_inbound(buf, sizeof buf);
-  REQUIRE(n2 == hb2.size());
-  CHECK(std::vector<uint8_t>(buf, buf + n2) == hb2);
-  CHECK(g.mav_take_inbound(buf, sizeof buf) == 0);
-}
-
-// Outbound bytes pushed before any session exists are dropped (and
-// counted) by push_outbound itself, the moment it sees no live session --
-// not deferred to the following flush(), which has nothing left to drop.
-// The rendezvous beacon still goes out on that tick (unrelated to
-// MAVLink), so the check is "no T_MAV frame left", not "nothing sent".
-TEST(mav_outbound_drops_while_unlinked) {
-  std::vector<std::vector<uint8_t>> sent;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [&](const std::vector<uint8_t>& b) { sent.push_back(b); };
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  REQUIRE(g.mav() != nullptr);
-  CHECK(!g.stats().session);
-  const auto hb = mav_heartbeat_bytes(255, 190);
-  g.mav_push_outbound(hb.data(), hb.size());
-  CHECK(g.mav()->stats().drop_unlinked == 1);   // already dropped, before any tick()
-  const uint64_t t = 1'000'000;
-  g.tick(t);   // the beacon's own send; flush() has nothing queued to drop
-  CHECK(g.mav()->stats().drop_unlinked == 1);
-  for (auto& s : sent) CHECK(mabur::rc::frame_type(s.data(), s.size()) != mabur::rc::T_MAV);
-}
-
-// ParamClient (gs/src/param_client.h): the core lists the drone's
-// parameters as soon as the session links, alongside the raw mav_in_ seam.
-TEST(gs_lists_parameters_after_disc_ack) {
-  std::vector<std::vector<uint8_t>> sent;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [&](const std::vector<uint8_t>& b) { sent.push_back(b); };
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  REQUIRE(g.params() != nullptr);
-  CHECK(g.params()->state().list == maburgs::ParamListState::None);
-  const uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  CHECK(count_param_list_requests(sent) == 1);
-  CHECK(g.params()->state().list == maburgs::ParamListState::Pending);
-}
-
-// A T_MAV (the GS's own uplink heard on another card) tagged under the live
-// session is counted apart and never delivered; a T_MAV_UP forged under
-// another key is dropped as auth, not delivered.
-TEST(own_uplink_heard_and_forged_up_are_not_delivered) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  const uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  REQUIRE(g.mav() != nullptr);
-  const auto hb = mav_heartbeat_bytes(1, 191);
-  mabur::rc::Mav m;
-  m.type = mabur::rc::T_MAV;
-  m.counter = 1;
-  m.payload = hb;
-  mabur::rc::TagCtx ctx = g.vrx()->session_ctx();
-  ctx.seq32 = 1;
-  rx(g, rc_body(mabur::rc::pack_mav(m, cfg().link.key, ctx), t));
-  g.tick(t);
-  CHECK(g.mav()->stats().rx_uplink_heard == 1);
-  uint8_t buf[256];
-  CHECK(g.mav_take_inbound(buf, sizeof buf) == 0);
-  m.type = mabur::rc::T_MAV_UP;
-  m.counter = 2;
-  ctx.seq32 = 2;
-  auto other = cfg().link.key;
-  other[0] ^= 0xff;
-  rx(g, rc_body(mabur::rc::pack_mav(m, other, ctx), t));
-  g.tick(t);
-  CHECK(g.mav()->stats().drop_auth == 1);
-  CHECK(g.mav_take_inbound(buf, sizeof buf) == 0);
-}
-
-// A drone PARAM_EXT_VALUE lands on the right row and shows up in the page's
-// params_json, keyed by its MAVLink id.
-TEST(drone_values_reach_the_client) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  const uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  REQUIRE(g.params() != nullptr);
-  char wire[128] = {};
-  std::strncpy(wire, "60@1920x1080/binned", sizeof wire);
-  const auto pkt = param_ext_value_pkt(
-      "VENC_MODE", mabur::cfgparam::mav_type(mabur::cfgparam::Type::Str), wire,
-      mabur::cfgparam::kCount, static_cast<uint16_t>(mabur::cfgparam::kVencModeRow));
-  rx(g, mav_body(g, pkt, 1, t));
-  g.tick(t);
-  CHECK(g.params()->state().rows[mabur::cfgparam::kVencModeRow].value.s == "60@1920x1080/binned");
-  const std::string j = params_json(g.params(), t / 1000);
-  CHECK(j.find("\"id\":\"VENC_MODE\"") != std::string::npos);
-  CHECK(j.find("\"value\":\"60@1920x1080/binned\"") != std::string::npos);
-}
-
-// "alive" is null between link-up and the drone's first HEARTBEAT (no
-// verdict yet, so a page shows no "no heartbeat" flash), then a bool.
-TEST(params_json_alive_is_null_until_the_first_heartbeat) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  CHECK(params_json(g.params(), t / 1000).find("\"alive\":null") != std::string::npos);   // unlinked
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  REQUIRE(g.params()->state().linked);
-  CHECK(params_json(g.params(), t / 1000).find("\"alive\":null") != std::string::npos);
-  const auto hb = mav_heartbeat_bytes(1, 191);
-  rx(g, mav_body(g, hb, 1, t));
-  g.tick(t);
-  CHECK(params_json(g.params(), t / 1000).find("\"alive\":true") != std::string::npos);
-  t += 3'500'000;   // 3.5 s with no further heartbeat
-  CHECK(params_json(g.params(), t / 1000).find("\"alive\":false") != std::string::npos);
-}
-
-// A session lost then re-acked (gs_session_loss_then_reack_resets_and_flows'
-// pattern) re-lists: the drop to BEACONING unlinks the client (clearing
-// every row) and the fresh ack links it again, sending a second
-// PARAM_EXT_REQUEST_LIST -- never just one, reverted or not.
-TEST(new_session_nonce_relists) {
-  std::vector<std::vector<uint8_t>> sent;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [&](const std::vector<uint8_t>& b) { sent.push_back(b); };
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  t = feed(g, 60, t);
-  REQUIRE(g.params() != nullptr);
-  CHECK(count_param_list_requests(sent) == 1);
-  char wire[128] = {};
-  std::strncpy(wire, "60@1920x1080/binned", sizeof wire);
-  const auto pkt = param_ext_value_pkt(
-      "VENC_MODE", mabur::cfgparam::mav_type(mabur::cfgparam::Type::Str), wire,
-      mabur::cfgparam::kCount, static_cast<uint16_t>(mabur::cfgparam::kVencModeRow));
-  rx(g, mav_body(g, pkt, 1, t));
-  g.tick(t);
-  REQUIRE(g.params()->state().rows[mabur::cfgparam::kVencModeRow].have_value);
-
-  for (int i = 0; i < 150; ++i) g.tick(t += 10000);   // 1.5 s silence: session lost
-  CHECK(g.vrx()->link_state() == maburgs::VrxState::BEACONING);
-  CHECK(!g.params()->state().linked);
-  CHECK(!g.params()->state().rows[mabur::cfgparam::kVencModeRow].have_value);   // cleared
-
-  g.inject_disc_ack_for_replay(t);
-  g.tick(t);
-  CHECK(g.params()->state().linked);
-  CHECK(count_param_list_requests(sent) == 2);
-}
-
-// A drone restart whose fresh DISC_ACK beats the video-silence timeout
-// adopts a new vtx_nonce without ever leaving SESSION: VrxRendezvous::
-// feed_disc_ack sets state_ = SESSION unconditionally on every unflagged
-// ack (rendezvous.cpp), so link_state() shows no edge here -- only the
-// nonce clause in WebGs::tick() catches it, and it must still re-list.
-TEST(vtx_nonce_change_while_linked_relists) {
-  std::vector<std::vector<uint8_t>> sent;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [&](const std::vector<uint8_t>& b) { sent.push_back(b); };
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);   // vtx_nonce 1 (inject_disc_ack_for_replay's constant)
-  g.tick(t);
-  REQUIRE(g.params() != nullptr);
-  CHECK(count_param_list_requests(sent) == 1);
-  char wire[128] = {};
-  std::strncpy(wire, "60@1920x1080/binned", sizeof wire);
-  const auto pkt = param_ext_value_pkt(
-      "VENC_MODE", mabur::cfgparam::mav_type(mabur::cfgparam::Type::Str), wire,
-      mabur::cfgparam::kCount, static_cast<uint16_t>(mabur::cfgparam::kVencModeRow));
-  rx(g, mav_body(g, pkt, 1, t));
-  g.tick(t);
-  REQUIRE(g.params()->state().rows[mabur::cfgparam::kVencModeRow].have_value);
-
-  // A second, differently-nonced DISC_ACK, fed straight to VrxController as
-  // inject_disc_ack_for_replay does (replay has no drone to answer a real
-  // DISC): the rendezvous adopts the new nonce and stays in SESSION the
-  // whole time -- never BEACONING in between.
-  REQUIRE(g.vrx() != nullptr);
-  mabur::rc::DiscAck ack;
-  ack.vrx_nonce = g.vrx()->rz_nonce();
-  ack.vtx_nonce = 2;
-  ack.channel = g.vrx()->proposal();
-  ack.seq = g.vrx()->stamp_disc(static_cast<double>(t) / 1000.0);
-  const auto wire2 = mabur::rc::pack_disc_ack(ack);
-  g.vrx()->on_rc_frame(wire2.data(), wire2.size(), static_cast<double>(t) / 1000.0);
-  REQUIRE(g.vrx()->link_state() == maburgs::VrxState::SESSION);   // no BEACONING edge
-
-  g.tick(t);
-  CHECK(g.vrx()->link_state() == maburgs::VrxState::SESSION);
-  CHECK(count_param_list_requests(sent) == 2);
-  CHECK(!g.params()->state().rows[mabur::cfgparam::kVencModeRow].have_value);   // cleared
+TEST(relay_stats_fields_keeps_the_page_keys) {
+  maburgs::RelayStatsIn r;
+  r.state = 0; r.ch = 136; r.sec = 2; r.owned = true; r.frames = 1000; r.gaps = 3;
+  r.your_drops = 4; r.tx = 20; r.tx_fail = 1; r.tx_refused = 2; r.reconnects = 0;
+  r.you_own = true; r.rx_drops = 5; r.tx_drops = 6;
+  r.tx_scan_drop = 7; r.sweeps = 8;
+  const std::string s = relay_stats_fields(r);
+  CHECK(s == ",\"radio\":\"relay\",\"relay_state\":0,\"relay_ch\":136,\"relay_sec\":2,"
+             "\"relay_owned\":1,\"relay_you_own\":1,\"relay_frames\":1000,\"relay_gaps\":3,"
+             "\"relay_rx_drops\":5,\"relay_tx_ring_drops\":6,\"relay_tx\":20,\"relay_tx_fail\":1,"
+             "\"relay_tx_refused\":2,\"relay_your_drops\":4,\"relay_tx_scan_drop\":7,\"relay_sweeps\":8");
 }
 
 // MavRing (web_main.cpp's page bridge, and WebGs's own inbound buffer):
@@ -796,78 +921,6 @@ TEST(mav_ring_drops_oldest_when_full) {
   CHECK(!r.empty());
   CHECK(r.take(buf, sizeof buf) == a.size());
 }
-
-// drone_lp (Telem flags bit7, low_power): true/false while the Telem that
-// set it is <= 3 s old on WebGs's own tick clock, else null -- never left
-// pointing at a drone that went quiet.
-TEST(stats_report_drone_low_power) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  mabur::rc::Telem t;
-  t.tlm_seq = 1;
-  t.flags = 0x80;
-  rx(g, rc_body(mabur::rc::pack_telem(t), 1'000'000));
-  g.tick(1'000'000);
-  CHECK(stats_json(g.stats()).find("\"drone_lp\":true") != std::string::npos);
-  t.tlm_seq = 2;
-  t.flags = 0;
-  rx(g, rc_body(mabur::rc::pack_telem(t), 2'000'000));
-  g.tick(2'000'000);
-  CHECK(stats_json(g.stats()).find("\"drone_lp\":false") != std::string::npos);
-  g.tick(2'000'000 + 3'500'000);   // 3.5 s past the last Telem: stale
-  CHECK(stats_json(g.stats()).find("\"drone_lp\":null") != std::string::npos);
-}
-
-TEST(gs_without_send_throws) {
-  Io io;
-  bool threw = false;
-  try {
-    WebGs g(cfg(), 136, 40, {}, 0, io);
-  } catch (const std::invalid_argument&) {
-    threw = true;
-  }
-  CHECK(threw);
-}
-
-TEST(channel_width_override_validation) {
-  auto c = cfg();
-  c.link.ladder_cfg.ladder = {{0, 0.5, 0.25, 20}, {3, 0.5, 0.25, 40}};   // one 40 MHz rung
-  c.radio.channels = {136};   // the start channel must be a member (set checks: the test below)
-  CHECK(!channel_width_error(c, Mode::Gs, 136, 40));
-  CHECK(!channel_width_error(c, Mode::Spotter, 136, 40));
-  CHECK(channel_width_error(c, Mode::Gs, 0, 20).has_value());
-  CHECK(channel_width_error(c, Mode::Gs, 201, 20).has_value());
-  CHECK(channel_width_error(c, Mode::Spotter, 136, 80).has_value());
-  // Gs mode's width isn't an independent pick: c's ladder has a 40 MHz
-  // rung, so the link settings derive 40, and a page width of 20 is
-  // refused as disagreeing with it.
-  auto g = channel_width_error(c, Mode::Gs, 136, 20);      // c has a 40 rung → derives 40
-  REQUIRE(g.has_value());
-  CHECK(*g == "page width 20 but the link settings derive 40");
-
-  c.radio.channels = {165};
-  auto e = channel_width_error(c, Mode::Spotter, 165, 40);   // no HT40 pair: the set check says so
-  REQUIRE(e.has_value());
-  CHECK(e->find("radio.channels") != std::string::npos && e->find("165") != std::string::npos);
-  CHECK(!channel_width_error(c, Mode::Spotter, 165, 20));  // spotter: the pick stands
-}
-
-TEST(relay_stats_fields_keeps_the_page_keys) {
-  maburgs::RelayStatsIn r;
-  r.state = 0; r.ch = 136; r.sec = 2; r.owned = true; r.frames = 1000; r.gaps = 3;
-  r.your_drops = 4; r.tx = 20; r.tx_fail = 1; r.tx_refused = 2; r.reconnects = 0;
-  r.you_own = true; r.rx_drops = 5; r.tx_drops = 6;
-  r.tx_scan_drop = 7; r.sweeps = 8;
-  const std::string s = relay_stats_fields(r);
-  CHECK(s == ",\"radio\":\"relay\",\"relay_state\":0,\"relay_ch\":136,\"relay_sec\":2,"
-             "\"relay_owned\":1,\"relay_you_own\":1,\"relay_frames\":1000,\"relay_gaps\":3,"
-             "\"relay_rx_drops\":5,\"relay_tx_ring_drops\":6,\"relay_tx\":20,\"relay_tx_fail\":1,"
-             "\"relay_tx_refused\":2,\"relay_your_drops\":4,\"relay_tx_scan_drop\":7,\"relay_sweeps\":8");
-}
-
-MTEST_MAIN
 
 TEST(osd_screen_publishes_one_snapshot) {
   std::vector<Pub> pubs;
@@ -944,508 +997,6 @@ TEST(osd_screen_sd_canvas_from_set_options) {
   CHECK(pubs[1].cols == 50);
 }
 
-TEST(gs_mode_shows_osd_before_session) {
-  // MSP is independent of the video gate: the OSD shows while rendezvous
-  // is still beaconing.
-  std::vector<Pub> pubs;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  io.on_osd = collect(pubs);
-  WebGs g(cfg(), 136, 40, {}, 0, io);
-  const uint64_t t = 1'000'000;
-  for (const auto& b : msp_bodies("GS", t)) { rx(g, b); g.tick(t); }
-  CHECK(!g.stats().peer_acked);   // no DISC_ACK yet: rendezvous starts in SESSION, so peer_acked is the gate
-  REQUIRE(pubs.size() == 1);
-  CHECK(pubs[0].cells[1] == 'S');
-}
-
-namespace {
-// GS mode on fake USB cards, bundle config with the channel set, no core
-// threads: each tick() runs one scout step; the scout's sleeps advance the
-// WebGs clock (and, through Opts::sleep_hook, the rig's clock and the fake
-// cards' energy clock with it). One card: `card` is the scout and opens at
-// 20 MHz like maburgs's boot scout card. Two cards: `card` is the link card
-// at the derived receiver width, `card2` the scout at 20.
-//
-// No threads means the scout's beacon windows open and close inside one
-// tick()'s scout step, so the send path (after the core tick) never sees
-// the scout beaconing: a one-card rig never offers a DISC, and the scout
-// card's own sends are always gated. Tests that need frames on the air use
-// two cards (the link card's DISCs pass) or a session (RCFs to card 0).
-struct GsRig {
-  maburgs::Config c = cfg();
-  FakeClock clk;
-  FakeCard card, card2;
-  std::vector<std::string> logs;
-  std::vector<uint8_t> stored;
-  std::vector<std::vector<uint8_t>> io_sends;
-  std::unique_ptr<WebGs> g;
-  uint64_t t = 1'000'000;
-  uint64_t ticks_with_sent = 0;
-  // Called from inside the scout's sleeps (mid-dwell / mid-beacon): where the
-  // production core thread would be running the send path.
-  std::function<void()> on_sleep;
-  explicit GsRig(uint8_t start = 40, bool pinned = false, int n_usb = 1) {
-    c.radio.channels = {40, 64, 112, 144};
-    if (pinned) c.radio.pin = start;
-    card.ch = start; card.width_mhz = n_usb == 1 ? 20 : 40;
-    card.relay = n_usb == 0;
-    card2.ch = start; card2.width_mhz = 20;
-    card.clk = card2.clk = &clk;
-    clk.ms = t / 1000;
-    Io io;
-    io.on_au = [](Au&&) {};
-    io.send = [this](const std::vector<uint8_t>& b) { io_sends.push_back(b); };
-    io.on_log = [this](const std::string& l) { logs.push_back(l); };
-    io.on_channel_store = [this](uint8_t ch) { stored.push_back(ch); };
-    io.on_control_tick = [this](double, const maburgs::LinkHealth&, int,
-                                const std::vector<uint8_t>* sent) { if (sent) ++ticks_with_sent; };
-    Opts o; o.core_threads = false;
-    o.sleep_hook = [this](int ms) {
-      clk.ms += static_cast<uint64_t>(ms);
-      t += static_cast<uint64_t>(ms) * 1000;
-      if (on_sleep && g) on_sleep();
-    };
-    std::vector<maburgs::LinkCard*> roster{&card};
-    if (n_usb == 2) roster.push_back(&card2);
-    g = std::make_unique<WebGs>(c, start, 40, roster, n_usb, io, o);
-  }
-  GsRig(const GsRig&) = delete;
-  GsRig& operator=(const GsRig&) = delete;
-  bool has_log(const std::string& needle) const {
-    for (auto& l : logs) if (l.find(needle) != std::string::npos) return true;
-    return false;
-  }
-  void ticks(int n, int step_ms = 10) {
-    for (int i = 0; i < n; ++i) {
-      t += static_cast<uint64_t>(step_ms) * 1000;
-      clk.ms = t / 1000;
-      g->tick(t);
-    }
-  }
-};
-}  // namespace
-
-TEST(gs_roster_builds_core_and_one_card_prelude_commits_and_stores) {
-  GsRig r;
-  r.card.nhm_busy_pct_on[40] = 100;           // the start pair is blocked
-  REQUIRE(r.g->channel_core() != nullptr);
-  CHECK(r.g->stats().chan.has_value());
-  CHECK(r.g->stats().chan->scan_state == "scouting");
-  for (int i = 0; i < 800 && !r.has_log("one-card prelude ranking picks"); ++i) r.ticks(1);
-  REQUIRE(r.has_log("one-card prelude ranking picks"));
-  // the prelude committed away from 40: the card was retuned and CHANNEL fired
-  bool retuned = false;
-  for (auto& call : r.card.calls) retuned = retuned || call.rfind("retune", 0) == 0;
-  CHECK(retuned);
-  REQUIRE(!r.stored.empty());
-  CHECK(r.stored.back() != 40);
-  CHECK(r.stored.back() == r.g->channel_core()->op());
-  // "channel" is the card's LIVE channel: with one card that can be a scout
-  // dwell channel rather than op -- intended, and what the page shows.
-  CHECK(r.g->stats().channel == r.card.ch);
-  CHECK(stats_json(r.g->stats()).find("\"channel\":" + std::to_string(r.card.ch)) != std::string::npos);
-}
-
-// A version-mismatched drone counts as found: the page's channel search
-// stops on it, as maburgs's does.
-TEST(gs_roster_version_mismatch_stops_the_search) {
-  GsRig r(40, /*pinned=*/true);
-  REQUIRE(r.g->channel_core() != nullptr);
-  r.ticks(5);
-  REQUIRE(r.g->channel_core()->lease_state() == maburgs::LeaseState::Search);
-  rx(*r.g, rc_body(other_version_ack(*r.g, r.c.link.key, static_cast<double>(r.t) / 1000.0),
-                     r.t, 40));
-  r.ticks(100);   // 1 s: inside the mismatch hold
-  REQUIRE(r.g->vrx()->version_mismatch());
-  CHECK(r.g->channel_core()->lease_state() != maburgs::LeaseState::Search);
-}
-
-// Pin is static: it reaches the browser GS through the shared core:
-// the page's Link channel select becomes `channel = N` in the [radio]
-// overlay, the loader sets radio.pin, WebGs hands cfg.radio to ChannelCore.
-// Same interference on the one card, two rigs: auto (pick frozen at
-// link-up) orders a one-card reactive hop; pinned never does.
-// Detection is NHM occupancy only, so the op's air is held for the call:
-// NHM 100 % busy at the core's op-window arm period on a USB card, SURVEY
-// 97 % busy on a relay; restored afterwards. A first jam needs the
-// occupied_windows lead-in (occ_lead) before its trigger. Every window
-// also decodes one frame (a telemetry body walks the card's seq): the
-// window fill gives a card that decoded nothing no busy reading at all.
-static int occ_lead(const GsRig& r) { return r.c.hop.verdict.occupied_windows - 1; }
-static void interfere_one_card(GsRig& r, int windows) {
-  static uint16_t tlm_seq = 1000;
-  r.card.cca_per_ms_on[r.card.ch] = 50;
-  const bool arm_ok = r.card.nhm_arm_ok;
-  const maburgs::NhmBusyRead read = r.card.nhm_read;
-  const maburgs::SurveyWindow survey = r.card.survey_win;
-  if (r.card.relay) {
-    r.card.survey_win = maburgs::SurveyWindow{true, 97.0, 2.0};
-  } else {
-    maburgs::NhmBusyRead full; full.valid = true;
-    full.period = maburgs::nhm_period_4us(r.c.hop.window_ms - 10);
-    full.buckets[11] = 100;
-    r.card.nhm_arm_ok = true; r.card.nhm_read = full;
-  }
-  for (int w = 0; w < windows; ++w) {
-    r.card.fr.foreign += 40;
-    for (int i = 0; i < r.c.hop.window_ms / 10 + 1; ++i) {
-      r.g->vrx()->on_video(static_cast<double>(r.t) / 1000.0);   // keep SESSION alive (no drone here)
-      rx(*r.g, telem_body(tlm_seq++, r.t));
-      r.ticks(1);
-    }
-  }
-  r.card.nhm_arm_ok = arm_ok; r.card.nhm_read = read; r.card.survey_win = survey;
-}
-TEST(gs_one_card_auto_hops_on_interference_but_pinned_never) {
-  GsRig a;                                    // auto, one card
-  for (int i = 0; i < 800 && !a.has_log("one-card prelude ranking picks"); ++i) a.ticks(1);
-  REQUIRE(a.has_log("one-card prelude ranking picks"));
-  a.g->inject_disc_ack_for_replay(a.t);       // SESSION on op
-  a.g->vrx()->test_set_move_edge();           // the drone linked: the link edge fires once
-  REQUIRE(a.g->stats().session);
-  for (int i = 0; i < 20 && !a.has_log("one-card linked"); ++i) { a.g->vrx()->on_video(static_cast<double>(a.t) / 1000.0); a.ticks(1); }
-  REQUIRE(a.has_log("one-card linked"));
-  a.card.ch = a.g->channel_core()->op();      // the sole card sits on op once the scout parks
-  interfere_one_card(a, occ_lead(a) + 8);
-  REQUIRE(a.g->stats().session);
-  REQUIRE(a.has_log("maburgs hop: order"));   // the injection is strong enough to trigger
-
-  GsRig p(40, /*pinned=*/true, /*n_usb=*/1);
-  p.ticks(1);
-  p.g->inject_disc_ack_for_replay(p.t);
-  p.g->vrx()->test_set_move_edge();
-  REQUIRE(p.g->stats().session);
-  for (int i = 0; i < 20; ++i) { p.g->vrx()->on_video(static_cast<double>(p.t) / 1000.0); p.ticks(1); }
-  interfere_one_card(p, occ_lead(p) + 8);
-  REQUIRE(p.g->stats().session);              // judged while linked, not after a drop
-  CHECK(!p.has_log("maburgs hop:"));          // no order, no hold, nothing
-  CHECK(std::string(p.g->stats().chan->hop.state) == "idle");
-  CHECK(p.g->stats().chan->hop.hops == 0 && p.g->stats().chan->hop.holds == 0);
-  CHECK(p.card.ch == 40);
-  CHECK(std::string(p.g->stats().chan->hop.verdict) == "interfered");   // still measured for the page
-}
-
-// The web GS on a CPE relay (auto): no boot measure
-// (search-only), but in flight interference makes the core ask the relay to
-// sweep; the result ranks every candidate in one burst and the page hops.
-TEST(gs_relay_page_sweeps_and_hops_on_interference) {
-  GsRig a(40, /*pinned=*/false, /*n_usb=*/0);
-  a.ticks(5);
-  a.g->inject_disc_ack_for_replay(a.t);       // SESSION on op
-  a.g->vrx()->test_set_move_edge();
-  REQUIRE(a.g->stats().session);
-  for (int i = 0; i < 20; ++i) { a.g->vrx()->on_video(static_cast<double>(a.t) / 1000.0); a.ticks(1); }
-  a.card.ch = a.g->channel_core()->op();
-  interfere_one_card(a, occ_lead(a) + 4);
-  REQUIRE(a.card.sweeps.size() == 1);
-  CHECK((a.card.sweeps[0] == std::vector<uint8_t>{64, 112, 144}));
-  maburgs::SweepResult res;
-  for (int pass = 0; pass < 2; ++pass)
-    for (auto [ch, busy] : std::vector<std::pair<uint8_t, uint16_t>>{{64, 20}, {112, 1}, {144, 4}}) {
-      maburgs::SweepEntry e; e.ch = ch; e.pass = static_cast<uint8_t>(pass); e.valid = true;
-      e.active_ms = 20; e.busy_ms = busy;
-      res.entries.push_back(e);
-    }
-  a.card.pending_result = res;
-  interfere_one_card(a, 3);                   // still occupied: the streak held through the sweep
-  REQUIRE(a.has_log("maburgs hop: order"));
-  for (int i = 0; i < 400 && a.card.ch != 112; ++i) { a.g->vrx()->on_video(static_cast<double>(a.t) / 1000.0); a.ticks(1); }
-  CHECK(a.card.ch == 112);                    // blocked 64 skipped; least-busy 112 won
-}
-
-TEST(gs_roster_sends_through_the_card_not_io_send) {
-  GsRig r(40, /*pinned=*/true, /*n_usb=*/2);   // card 0 = the link card on op
-  r.ticks(60);                                // beaconing
-  CHECK(r.io_sends.empty());
-  CHECK(!r.card.sent.empty());                // DISCs went to the card
-  CHECK(r.g->sends() == r.card.sent.size() + r.card2.sent.size());
-  for (auto& s : r.card.sent) CHECK(mabur::rc::frame_type(s.data(), s.size()) == mabur::rc::T_DISC);
-}
-
-// Review Focus 3: an RCF due while the scout owns the card off a beacon is
-// dropped by may_send(); rcf_sent and the RTT estimator never see it.
-TEST(send_gate_drops_rcf_and_skips_rtt_stamp) {
-  GsRig r;                                    // auto, one card: the scout owns it (pick open)
-  r.ticks(1);
-  r.g->inject_disc_ack_for_replay(r.t);       // SESSION: RCFs are due, all to card 0
-  REQUIRE(r.g->stats().session);
-  const uint64_t gated_before = r.g->channel_core()->scout_gated_sends();
-  const auto seq_before = r.g->vrx()->rcf_seq();
-  r.ticks(3);                                 // RCFs offered while the scout is not beaconing
-  REQUIRE(r.g->stats().session);
-  CHECK(r.g->vrx()->rcf_seq() != seq_before);  // RCFs were built...
-  CHECK(r.g->channel_core()->scout_gated_sends() > gated_before);   // ...and gated
-  CHECK(r.card.sent.empty());
-  CHECK(r.ticks_with_sent == 0);   // a gated frame is not reported as `sent`
-  CHECK(r.g->stats().rcf_sent == 0);
-  CHECK(r.g->stats().sends == r.card.sent.size());   // sends counts frames handed to the card only
-}
-
-TEST(stats_json_carries_channel_fields_gs) {
-  // Two cards so card 0 (the stats card) stays on the pin and "channel" is
-  // deterministic; the one-card live-channel case is in the prelude test.
-  GsRig r(40, true, 2);
-  r.ticks(2);
-  const std::string js = stats_json(r.g->stats());
-  CHECK(js.find("\"channel\":40") != std::string::npos);
-  CHECK(js.find("\"scan_state\":\"off\"") != std::string::npos);     // pinned
-  CHECK(js.find("\"scan_pick\":40") != std::string::npos);
-  CHECK(js.find("\"hop\":{") != std::string::npos);
-  CHECK(js.find("\"state\":\"idle\"") != std::string::npos);
-  CHECK(js.find("\"target\":null") != std::string::npos);
-}
-
-TEST(channel_width_error_checks_the_set_membership_and_pin) {
-  auto c = cfg();
-  c.link.ladder_cfg.ladder = {{0, 0.5, 0.25, 20}, {3, 0.5, 0.25, 40}};   // derives 40: the Gs checks below use width 40
-  c.radio.channels = {40, 64, 112, 144};
-  CHECK(!channel_width_error(c, Mode::Gs, 40, 40).has_value());
-  CHECK(!channel_width_error(c, Mode::Spotter, 144, 20).has_value());
-  // Review Focus 2: a non-member start
-  auto e = channel_width_error(c, Mode::Gs, 136, 40);
-  REQUIRE(e.has_value());
-  CHECK(e->find("136") != std::string::npos && e->find("member") != std::string::npos);
-  // Review Focus 1: pinned, --ch is a stale remembered member
-  c.radio.pin = 40;
-  e = channel_width_error(c, Mode::Gs, 64, 40);
-  REQUIRE(e.has_value());
-  CHECK(e->find("pinned to 40") != std::string::npos);
-  CHECK(!channel_width_error(c, Mode::Gs, 40, 40).has_value());
-  // the set itself vs the PAGE width: 40 needs pairs on one offset
-  c.radio.pin.reset();
-  c.radio.channels = {40, 44};                // 44 is HT40-, 40 is HT40+
-  e = channel_width_error(c, Mode::Gs, 40, 40);
-  REQUIRE(e.has_value());
-  CHECK(e->find("radio.channels") != std::string::npos);
-  CHECK(!channel_width_error(c, Mode::Spotter, 40, 20).has_value());   // fine at 20 (Spotter: the ladder's 40 MHz rung refuses a 20 MHz GS)
-}
-
-// The page's own shape: ONE card, owned by the scout. Its frames leave only
-// while the scout beacons (disc_targets(0) == {0} and may_send(0) passes);
-// without threads that window lives inside the scout step, so the gate is
-// sampled from the scout's sleeps (test_channel_core.cpp's gate_obs idiom),
-// where the production core thread would be sending. Each sample builds the
-// DISC copy the send path would hand the card and checks it proposes the
-// channel the card is on.
-TEST(one_card_frames_pass_to_the_card_while_the_scout_beacons) {
-  GsRig r;
-  r.card.cca_per_ms_on[40] = 5;
-  struct Obs { std::vector<int> targets; bool pass; uint8_t ch; };
-  std::vector<Obs> obs;
-  r.on_sleep = [&] {
-    const auto* core = r.g->channel_core();
-    Obs o;
-    o.targets = core->disc_targets(0);
-    if (o.targets.empty()) return;            // not beaconing: the send path offers nothing
-    o.pass = core->may_send(0);
-    o.ch = r.card.ch;
-    obs.push_back(o);
-  };
-  for (int i = 0; i < 800 && !r.has_log("one-card prelude ranking picks"); ++i) r.ticks(1);
-  REQUIRE(r.has_log("one-card prelude ranking picks"));
-  r.ticks(20);
-  REQUIRE(!obs.empty());
-  bool on_op = false, on_other = false;
-  for (const auto& o : obs) {
-    CHECK(o.targets == std::vector<int>{0});  // the one card, never Io::send
-    CHECK(o.pass);                            // the gate lets a beaconing card send
-    (o.ch == r.g->channel_core()->op() ? on_op : on_other) = true;
-  }
-  CHECK(on_op);                               // the one-card op window
-  CHECK(on_other);                            // a search burst on another member
-  CHECK(r.io_sends.empty());
-  CHECK(r.g->sends() == r.card.sent.size());
-}
-
-TEST(stats_json_follow_fields_null_in_gs) {
-  GsRig g(40, true, 2);
-  g.ticks(1);
-  const std::string js = stats_json(g.g->stats());
-  CHECK(js.find("\"follow_state\":null") != std::string::npos);
-  CHECK(js.find("\"follows\":null") != std::string::npos);
-}
-
-// ---- software NACK (fec-nack, web port) ----
-// Same tracker and send rule as maburgs (gs/src/main.cpp): base-layer seqs
-// the FEC cannot repair are asked back over a direct, tagged T_NACK.
-namespace {
-std::vector<std::vector<uint8_t>> nacks_of(const std::vector<std::vector<uint8_t>>& sent) {
-  std::vector<std::vector<uint8_t>> out;
-  for (auto& s : sent)
-    if (mabur::rc::frame_type(s.data(), s.size()) == mabur::rc::T_NACK) out.push_back(s);
-  return out;
-}
-}
-
-TEST(gs_nack_requests_unrepairable_base_loss_with_a_tagged_counter_1_frame) {
-  std::vector<std::vector<uint8_t>> sent;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [&](const std::vector<uint8_t>& b) { sent.push_back(b); };
-  auto c = cfg();
-  c.link.nack.enable = true;
-  WebGs g(c, 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  // Every 2nd body gone: 50 % loss against 0.5 overhead leaves holes the
-  // sliding window never fills, so they age past settle and get requested.
-  feed(g, 120, t, /*drop_every=*/2);
-  const auto nacks = nacks_of(sent);
-  REQUIRE(!nacks.empty());
-  const auto n = mabur::rc::parse_nack(nacks[0].data(), nacks[0].size());
-  REQUIRE(n.has_value());
-  CHECK(n->counter == 1);
-  CHECK(n->sid == 0);
-  CHECK(n->n >= 1);
-  // Tagged like the drone verifies it: session nonces + the counter as seq32.
-  mabur::rc::TagCtx ctx = g.vrx()->session_ctx();
-  ctx.seq32 = n->counter;
-  CHECK(mabur::rc::verify_control(nacks[0].data(), nacks[0].size(), c.link.key, ctx));
-  // Counters climb by one per frame.
-  if (nacks.size() > 1) {
-    const auto n2 = mabur::rc::parse_nack(nacks[1].data(), nacks[1].size());
-    REQUIRE(n2.has_value());
-    CHECK(n2->counter == 2);
-  }
-  // NACKs are sends but never RCFs (rcf_sent is the "RCF heard %" denominator).
-  CHECK(g.stats().sends == sent.size());
-  CHECK(g.stats().rcf_sent + nacks.size() <= g.stats().sends);
-}
-
-TEST(gs_nack_disabled_never_sends_one) {
-  std::vector<std::vector<uint8_t>> sent;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [&](const std::vector<uint8_t>& b) { sent.push_back(b); };
-  auto c = cfg();
-  c.link.nack.enable = false;
-  WebGs g(c, 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  feed(g, 120, t, /*drop_every=*/2);
-  CHECK(nacks_of(sent).empty());
-}
-
-namespace {
-// A DISC_ACK from a drone with the given vtx nonce (inject_disc_ack_for_replay
-// always says 1), through on_rx like a real one.
-void ack_with_nonce(WebGs& g, uint32_t vtx_nonce, uint64_t t_us) {
-  mabur::rc::DiscAck ack;
-  ack.vrx_nonce = g.vrx()->rz_nonce();
-  ack.vtx_nonce = vtx_nonce;
-  ack.channel = g.vrx()->proposal();
-  ack.seq = g.vrx()->stamp_disc(static_cast<double>(t_us) / 1000.0);
-  rx(g, rc_body(mabur::rc::pack_disc_ack(ack), t_us));
-  g.tick(t_us);
-}
-uint32_t last_counter(const std::vector<std::vector<uint8_t>>& sent) {
-  const auto n = nacks_of(sent);
-  REQUIRE(!n.empty());
-  return mabur::rc::parse_nack(n.back().data(), n.back().size())->counter;
-}
-}
-
-TEST(gs_nack_counter_continues_over_a_same_nonce_rejoin_and_restarts_on_a_new_nonce) {
-  std::vector<std::vector<uint8_t>> sent;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [&](const std::vector<uint8_t>& b) { sent.push_back(b); };
-  auto c = cfg();
-  c.link.nack.enable = true;
-  WebGs g(c, 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  ack_with_nonce(g, 1, t);
-  t = feed(g, 120, t, 2);
-  const uint32_t c1 = last_counter(sent);
-  CHECK(c1 >= 1);
-  // 1.5 s of silence: session lost (BEACONING), video tail reset. The drone
-  // kept its nonce, so its accept_nack_counter still holds our last value:
-  // the next NACK must count on from c1, never from 1.
-  for (int i = 0; i < 150; ++i) g.tick(t += 10000);
-  REQUIRE(g.vrx()->link_state() == maburgs::VrxState::BEACONING);
-  ack_with_nonce(g, 1, t);
-  sent.clear();
-  t = feed(g, 120, t + 16'000, 2);
-  const auto first = nacks_of(sent);
-  REQUIRE(!first.empty());
-  CHECK(mabur::rc::parse_nack(first[0].data(), first[0].size())->counter == c1 + 1);
-  // A rebooted drone (new vtx nonce) starts its count over: so do we.
-  for (int i = 0; i < 150; ++i) g.tick(t += 10000);
-  REQUIRE(g.vrx()->link_state() == maburgs::VrxState::BEACONING);
-  ack_with_nonce(g, 2, t);
-  sent.clear();
-  feed(g, 120, t + 16'000, 2);
-  const auto fresh = nacks_of(sent);
-  REQUIRE(!fresh.empty());
-  const auto n = mabur::rc::parse_nack(fresh[0].data(), fresh[0].size());
-  CHECK(n->counter == 1);
-  mabur::rc::TagCtx ctx = g.vrx()->session_ctx();
-  CHECK(ctx.vtx_nonce == 2);
-  ctx.seq32 = 1;
-  CHECK(mabur::rc::verify_control(fresh[0].data(), fresh[0].size(), c.link.key, ctx));
-}
-
-namespace {
-mabur::node::RxBody telem_nack_body(uint16_t tlm_seq, uint16_t rx, uint16_t syms, uint16_t refused,
-                                   uint64_t mono_us) {
-  mabur::rc::Telem t;
-  t.tlm_seq = tlm_seq;
-  t.nack_rx = rx;
-  t.retx_syms = syms;
-  t.retx_refused = refused;
-  return rc_body(mabur::rc::pack_telem(t), mono_us);
-}
-}
-
-TEST(gs_nack_stats_block_tracker_counters_and_drone_telem_once_per_tlm_seq) {
-  std::vector<std::vector<uint8_t>> sent;
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [&](const std::vector<uint8_t>& b) { sent.push_back(b); };
-  auto c = cfg();
-  c.link.nack.enable = true;
-  WebGs g(c, 136, 40, {}, 0, io);
-  uint64_t t = 1'000'000;
-  g.inject_disc_ack_for_replay(t);
-  t = feed(g, 120, t, 2);
-  const auto st = g.stats();
-  REQUIRE(st.nack.has_value());
-  CHECK(st.nack->cum.requests >= 1);
-  CHECK(st.nack->cum.syms_requested >= st.nack->cum.requests);
-  CHECK(st.nack->sent == nacks_of(sent).size());
-  CHECK(st.nack->settle_ms >= c.link.nack.settle_min_ms);
-  CHECK(st.nack->settle_ms <= c.link.nack.settle_max_ms);
-  // Telem is repeated per record on the sideport; here the drone's per-period
-  // counters are summed once per tlm_seq (as flightreport.py does).
-  rx(g, telem_nack_body(7, 3, 5, 1, t += 1000));
-  rx(g, telem_nack_body(7, 3, 5, 1, t += 1000));   // same period again: not re-added
-  rx(g, telem_nack_body(8, 1, 2, 0, t += 1000));
-  g.tick(t);
-  const auto s2 = g.stats();
-  REQUIRE(s2.nack.has_value());
-  CHECK(s2.nack->drone_rx == 4);
-  CHECK(s2.nack->drone_retx_syms == 7);
-  CHECK(s2.nack->drone_retx_refused == 1);
-  const std::string js = stats_json(s2);
-  CHECK(js.find("\"nack\":{") != std::string::npos);
-  CHECK(js.find("\"drone_rx\":4") != std::string::npos);
-  CHECK(js.find("\"req\":" + std::to_string(s2.nack->cum.requests)) != std::string::npos);
-  CHECK(js.find("\"settle_ms\":") != std::string::npos);
-}
-
-TEST(nack_stats_null_with_nack_off) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
-  auto off = cfg();
-  off.link.nack.enable = false;
-  WebGs g(off, 136, 40, {}, 0, io);
-  CHECK(!g.stats().nack.has_value());
-  CHECK(stats_json(g.stats()).find("\"nack\":null") != std::string::npos);
-}
-
 // The page's overlay (web/ui/src/lib/config.js toOverlayToml, GS mode) carries
 // [link.nack] between [link] and the ladder; the loader must take the switch
 // and leave the bundle's other NACK keys alone. The string matches the JS
@@ -1472,3 +1023,5 @@ TEST(web_overlay_link_nack_switch_loads_over_the_bundle) {
   CHECK(!maburgs::load_config(MABUR_SOURCE_DIR "/gs/bundle/maburgs.default.toml", nullptr, path).link.nack.enable);
   std::remove(path.c_str());
 }
+
+MTEST_MAIN

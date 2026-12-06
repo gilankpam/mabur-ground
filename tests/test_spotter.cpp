@@ -88,8 +88,6 @@ TEST(spotter_never_sends_over_lossy_replay) {
   int aus = 0;
   Io io;
   io.on_au = [&](Au&&) { ++aus; };
-  bool called = false;
-  io.send = [&](const std::vector<uint8_t>&) { called = true; };
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 0;
   for (auto& b : gen_bodies(/*aus=*/600, /*dt_ms=*/16.0, /*drop_every=*/7)) {
@@ -98,7 +96,6 @@ TEST(spotter_never_sends_over_lossy_replay) {
     g.tick(t);
   }
   for (int i = 0; i < 400; ++i) g.tick(t += 10000);   // 4 s idle: no keep-alive
-  CHECK(!called);
   CHECK(g.stats().sends == 0);
   CHECK(aus > 500);
 }
@@ -170,7 +167,6 @@ TEST(trunc_base_counts_sid0_truncations) {
 TEST(spotter_uplink_stays_none) {
   Io io;
   io.on_au = [](Au&&) {};
-  io.send = [](const std::vector<uint8_t>&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 1'000'000;
   for (uint16_t i = 1; i <= 12; ++i) {
@@ -514,7 +510,7 @@ TEST(spotter_relay_style_card_dwell_counts_from_ready) {
 
 TEST(spotter_needs_no_send) {
   Io io;
-  Spotter s(cfg(), 136, 40, {}, io, {});   // no Io::send: never throws for one
+  Spotter s(cfg(), 136, 40, {}, io, {});   // there is no send path to supply
   CHECK(s.stats().sends == 0);
 }
 

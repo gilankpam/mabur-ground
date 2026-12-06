@@ -263,8 +263,16 @@ LogRows log_rows(const std::string& path, uint64_t cutoff_ms) {
 // --- the rig ---------------------------------------------------------------
 
 struct Rig {
+  // The roster: n_cards_arg fake cards (1 or 2); pinned_arg false leaves
+  // radio.channel auto.
+  const int n_cards_arg;
+  const bool pinned_arg;
   FakeClock clk;
-  maburgs::Config cfg = gs_config();
+  maburgs::Config cfg = [this] {
+    maburgs::Config c = gs_config();
+    if (!pinned_arg) c.radio.pin.reset();
+    return c;
+  }();
   const uint8_t width = maburgs::derived_width(cfg.link);
   std::array<FakeCard, 2> cards;
   int cards_set = [this] {
@@ -286,14 +294,18 @@ struct Rig {
   maburgs::GsHost host = make_host();
   maburgs::GsLogs logs;
   uint32_t rz_nonce_arg;
-  explicit Rig(uint32_t rz_nonce = 0) : rz_nonce_arg(rz_nonce) {}
+  explicit Rig(uint32_t rz_nonce = 0, int n_cards = 2, bool pinned = true)
+      : n_cards_arg(n_cards), pinned_arg(pinned), rz_nonce_arg(rz_nonce) {}
   maburgs::GsOpts opts = [this] {
     maburgs::GsOpts o;
     o.threaded = false;
     o.rz_nonce = rz_nonce_arg;
     return o;
   }();
-  maburgs::GsCore core{cfg, 136, 2, {&cards[0], &cards[1]}, host, logs, opts};
+  maburgs::GsCore core{cfg, 136, n_cards_arg,
+                       n_cards_arg == 1 ? std::vector<maburgs::LinkCard*>{&cards[0]}
+                                        : std::vector<maburgs::LinkCard*>{&cards[0], &cards[1]},
+                       host, logs, opts};
 
   // The drone.
   mabur::Config dcfg = drone_cfg();
@@ -313,6 +325,7 @@ struct Rig {
   bool no_drone = false;
   int host_reports_dead = -1;  // step() reports this card dead before begin_pass
   int mute_card = -1;          // the air reaches the GS on the other card only
+  bool gs_deaf = false;        // nothing reaches the GS; the drone still hears it
   bool dump_next = false;      // the next tick runs with dump_now
 
   // The air.
@@ -495,7 +508,8 @@ struct Rig {
     return m;
   }
   void deliver(const mabur::node::RxBody& m) {
-    for (int c = 0; c < 2; ++c) {
+    if (gs_deaf) return;
+    for (int c = 0; c < n_cards_arg; ++c) {
       if (c == mute_card) continue;
       mabur::node::RxBody copy = m;
       copy.card_id = static_cast<uint8_t>(c);
@@ -535,7 +549,7 @@ struct Rig {
     const size_t sent_before = sent_total();
     core.tick(clk.now_ms(), dump_next);
     dump_next = false;
-    for (int c = 0; c < 2; ++c) {
+    for (int c = 0; c < n_cards_arg; ++c) {
       auto& sent = card(c).sent;
       for (; forwarded[static_cast<size_t>(c)] < sent.size(); ++forwarded[static_cast<size_t>(c)])
         if (c != mute_card) to_drone(sent[forwarded[static_cast<size_t>(c)]], clk.now_ms());
@@ -581,14 +595,14 @@ struct Rig {
     return false;
   }
 
-  // gen_bodies(n, 10, 0) from now on, both cards; the last AU's timeout has
-  // run when it returns.
-  void feed_video(int n) {
+  // gen_bodies(n, 10, drop_every) from now on, both cards; the last AU's
+  // timeout has run when it returns.
+  void feed_video(int n, int drop_every = 0) {
     fed_aus = n;
     const uint64_t t0 = clk.now_us();
     const uint8_t flags = video_discont ? mabur::framewire::kFlagDiscont : 0;
     video_discont = false;
-    for (auto m : gen_bodies(n, 10, 0, 2400, flags)) {
+    for (auto m : gen_bodies(n, 10, drop_every, 2400, flags)) {
       m.mono_us += t0;
       m.rx_channel = card(0).channel();
       video.push_back(std::move(m));
@@ -896,6 +910,185 @@ TEST(param_refresh_starts_a_list_round) {
   const uint64_t tx = r.core.parameters().client().stats().tx;
   r.core.param_refresh(r.clk.now_ms());
   CHECK(r.core.parameters().client().stats().tx == tx + 1);
+}
+
+// Every video AU's begin reaches the ladder's probe tracker: with a probe
+// commanded (the ladder starts at rung 0, below its top), each AU books the
+// probe's expected blocks.
+TEST(probe_expectation_wired_from_frame_stream) {
+  Rig r;
+  r.link_up();
+  r.feed_video(60);
+  const auto s = r.stats();
+  REQUIRE(s.probe.on);
+  CHECK(s.probe.exp > 0);
+}
+
+// A version-mismatched drone counts as found: the channel search stops on
+// it, so the spare card stops retuning onto the other members. Without a
+// drone the same rig keeps searching.
+TEST(version_mismatch_stops_the_search) {
+  auto retunes_after = [](bool drone) {
+    Rig r;
+    r.version = rc::RC_VERSION - 1;
+    r.no_drone = !drone;
+    r.run_ms(3000);
+    if (drone) REQUIRE(r.stats().version_mismatch);
+    for (auto& c : r.cards) c.calls.clear();
+    r.run_ms(10000);
+    int n = 0;
+    for (auto& c : r.cards)
+      for (auto& call : c.calls) n += call.rfind("retune", 0) == 0 ? 1 : 0;
+    return n;
+  };
+  CHECK(retunes_after(false) > 0);
+  CHECK(retunes_after(true) == 0);
+}
+
+// ---- the software NACK: base-layer seqs the FEC cannot repair are asked
+// back over a direct, tagged T_NACK (the drone's gate drops them here) ----
+
+namespace {
+std::vector<rc::Nack> nacks_on(const Rig& r) {
+  std::vector<rc::Nack> out;
+  for (const auto& c : r.cards)
+    for (const auto& b : c.sent)
+      if (rc::frame_type(b.data(), b.size()) == rc::T_NACK)
+        if (auto n = rc::parse_nack(b.data(), b.size())) out.push_back(*n);
+  return out;
+}
+const std::vector<uint8_t>* first_nack_frame(const Rig& r) {
+  for (const auto& c : r.cards)
+    for (const auto& b : c.sent)
+      if (rc::frame_type(b.data(), b.size()) == rc::T_NACK) return &b;
+  return nullptr;
+}
+void clear_sent(Rig& r) {
+  for (auto& c : r.cards) c.sent.clear();
+  r.forwarded = {};
+}
+}  // namespace
+
+TEST(nack_requests_unrepairable_base_loss_with_a_tagged_counter_from_1) {
+  Rig r;
+  REQUIRE(r.cfg.link.nack.enable);
+  r.link_up();
+  // Every 2nd body gone: 50 % loss against 0.5 overhead leaves holes the
+  // sliding window never fills, so they age past settle and get requested.
+  r.feed_video(120, /*drop_every=*/2);
+  const auto nacks = nacks_on(r);
+  REQUIRE(!nacks.empty());
+  CHECK(nacks[0].counter == 1);
+  CHECK(nacks[0].sid == 0);
+  CHECK(nacks[0].n >= 1);
+  // Tagged as the drone verifies it: the session nonces, the counter as seq32.
+  const auto* f = first_nack_frame(r);
+  REQUIRE(f != nullptr);
+  rc::TagCtx ctx = r.core.vrx_controller().session_ctx();
+  ctx.seq32 = nacks[0].counter;
+  CHECK(rc::verify_control(f->data(), f->size(), r.cfg.link.key, ctx));
+  if (nacks.size() > 1) CHECK(nacks[1].counter == 2);
+  CHECK(r.core.tx_counts().nack == nacks.size());
+}
+
+TEST(nack_off_never_sends_one) {
+  Rig r;
+  r.core.set_nack(false);
+  r.link_up();
+  r.feed_video(120, /*drop_every=*/2);
+  CHECK(r.sent_of_type(rc::T_NACK) == 0);
+}
+
+// The drone takes counter > last under one vtx nonce and starts over only on
+// a new one: the GS's counter continues over a same-drone re-link and
+// restarts at 1 for a new drone.
+TEST(nack_counter_continues_over_a_same_nonce_relink_and_restarts_on_a_new_nonce) {
+  Rig r;
+  r.link_up();
+  r.feed_video(120, 2);
+  REQUIRE(!nacks_on(r).empty());
+  const uint32_t nonce = r.core.vrx_controller().session_ctx().vtx_nonce;
+  // The GS hears nothing past link_lost_ms: its session drops, while the
+  // drone, still LINKED on our last RCFs, answers the next DISC with the
+  // same nonce.
+  r.gs_deaf = true;
+  r.run_ms(1100);
+  REQUIRE(!r.stats().in_session);
+  r.gs_deaf = false;
+  r.link_up();
+  REQUIRE(r.core.vrx_controller().session_ctx().vtx_nonce == nonce);
+  // Clean video first: the first run's loss left the ladder's util above
+  // down_util, where the NACK's stop rule asks for nothing.
+  r.feed_video(100);
+  const uint32_t c1 = nacks_on(r).back().counter;   // the last one sent, whenever
+  clear_sent(r);
+  r.feed_video(120, 2);
+  const auto second_run = nacks_on(r);
+  REQUIRE(!second_run.empty());
+  CHECK(second_run[0].counter == c1 + 1);
+  // A new drone (new vtx nonce): the count starts over.
+  r.no_drone = true;
+  r.run_ms(1500);
+  r.replace_drone();
+  r.no_drone = false;
+  r.run_until([&] {
+    return r.agent->state() == RcAgent::State::LINKED && r.stats().in_session;
+  }, 30000);
+  REQUIRE(r.stats().in_session);
+  r.feed_video(100);
+  clear_sent(r);
+  r.feed_video(120, 2);
+  const auto third_run = nacks_on(r);
+  REQUIRE(!third_run.empty());
+  CHECK(third_run[0].counter == 1);
+  const auto* f = first_nack_frame(r);
+  REQUIRE(f != nullptr);
+  rc::TagCtx ctx = r.core.vrx_controller().session_ctx();
+  ctx.seq32 = 1;
+  CHECK(rc::verify_control(f->data(), f->size(), r.cfg.link.key, ctx));
+}
+
+// The scout's send gate (ChannelCore::may_send) drops a control frame in
+// GsCore's one send path before anything counts it: one card, auto, so the
+// boot scout owns the card while the pick is open, and a session opened
+// from an ack makes RCFs due to that card. They are built and dropped: no
+// RCF on the card, nothing in tx_counts(), and no RTT stamp, so a Telem
+// echoing one yields no RTT sample.
+TEST(a_frame_the_scout_gate_drops_is_neither_counted_nor_rtt_stamped) {
+  Rig r(/*rz_nonce=*/7, /*n_cards=*/1, /*pinned=*/false);
+  r.no_drone = true;
+  r.run_ms(100);
+  // The core's DISCs are stamped but never reach the scouting card, so the
+  // ack answers whichever stamped DISC seq is current, as a drone's would.
+  for (uint16_t seq = 1; seq <= 200; ++seq) {
+    rc::DiscAck ack;
+    ack.vrx_nonce = 7;
+    ack.vtx_nonce = 1;
+    ack.channel = 136;
+    ack.seq = seq;
+    r.to_gs.push_back(rc::pack_disc_ack(ack, r.cfg.link.key));
+  }
+  r.step();
+  REQUIRE(r.stats().in_session);
+  const uint16_t seq0 = r.core.vrx_controller().rcf_seq();
+  r.run_ms(300);
+  r.dump_next = true;  // a stats line now, with the scout gate's count
+  r.step();
+  REQUIRE(r.stats().in_session);
+  CHECK(r.core.vrx_controller().rcf_seq() != seq0);   // RCFs were built...
+  CHECK(r.sent_of_type(rc::T_RCF) == 0);              // ...and none reached the card
+  CHECK(r.core.tx_counts().rcf == 0);
+  CHECK(r.core.tx_counts().sends == r.sent_total());
+  CHECK(r.has_line("scoutgate="));
+  rc::Telem tm;
+  tm.tlm_seq = 1;
+  tm.flags = 0x08;  // rcf_seq_echo valid
+  tm.rcf_seq_echo = r.core.vrx_controller().rcf_seq();
+  tm.rcf_age_ms = 0;
+  r.to_gs.push_back(rc::pack_telem(tm));
+  r.step();
+  REQUIRE(r.core.telem().has_value());
+  CHECK(!r.core.rtt().has_rtt());
 }
 
 MTEST_MAIN

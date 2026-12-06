@@ -11,9 +11,7 @@
 #include "json.hpp"
 #include "mabur/channel_set.h"
 #include "mabur/config_params.h"
-#include "mabur/profile.h"
 #include "mabur/sw_wire.h"
-#include "vrx_cfg.h"
 #include "width_param.h"
 
 namespace webgs {
@@ -69,186 +67,92 @@ maburgs::LinkHealthCfg link_health_cfg(const maburgs::Config& cfg) {
           static_cast<int>(mabur::sw::kSwHeaderLen) + enh.fec.symbol_size};
 }
 
-// ChannelSink for the page: the stderr-style lines go to Io::on_log; the
-// scan.log records have no home here and are dropped.
-struct WebGs::Sink final : maburgs::ChannelSink {
-  WebGs* w;
-  explicit Sink(WebGs* o) : w(o) {}
-  void dwell(double, int, const maburgs::ScoutDwell&) override {}
-  void pick(double, std::optional<uint8_t>, uint64_t, const std::vector<maburgs::RankEntry>&,
-            int) override {}
-  void move(const maburgs::MoveEvent&) override {}
-  void verdict(double, const maburgs::VerdictOut&, const std::vector<maburgs::VerdictCardIn>&,
-               const maburgs::VerdictLinkIn&) override {}
-  void hop(const maburgs::HopEvent&) override {}
-  void log(const std::string& line) override {
-    if (w->io_.on_log) w->io_.on_log(line);
-  }
-};
+namespace {
+const std::vector<maburgs::LinkCard*>& need_a_card(const std::vector<maburgs::LinkCard*>& cards) {
+  if (cards.empty()) throw std::invalid_argument("webgs: Gs mode needs a card");
+  return cards;
+}
+}  // namespace
 
-WebGs::WebGs(const maburgs::Config& cfg, uint8_t start_ch, int width,
-             std::vector<maburgs::LinkCard*> cards, int n_usb, Io io, Opts opts)
+WebGs::WebGs(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::LinkCard*> cards,
+             int n_usb, Io io, Opts opts)
     : io_(std::move(io)),
-      opts_(opts),
-      agg_(cfg.uep_layers(), static_cast<uint32_t>(cfg.fec.seq_horizon), 1,
-           static_cast<uint32_t>(cfg.link.arrival_guard_syms)),
-      fs_({static_cast<uint64_t>(cfg.video.frame_gap_timeout_ms), cfg.video.frame_lookahead},
-          {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: no streamed decode in the browser*/) {
-             cur_ = Au{};
-             cur_.pts_us = h.pts_us;
-             cur_.sid = sid;
-             cur_.flags = h.flags;
-             if (slot_) slot_->on_au_first(now_us_ / 1000);
-             // One probe expectation per video AU (main.cpp begin_frame).
-             lha_.on_au_begin(sid, h.frame_id, static_cast<double>(now_us_ / 1000));
-           },
-           [this](const uint8_t* p, size_t n) { cur_.data.insert(cur_.data.end(), p, p + n); },
-           [this](bool complete, const maburgs::AuLatMeta& lat) {
-             // main.cpp: every AU end, clean or truncated (in-flight scout alignment).
-             if (chan_) chan_->note_au_end();
-             cur_.complete = complete;
-             cur_.salvaged = !complete && lat.slice.salvaged;
-             if (cur_.salvaged) ++aus_salvaged_;
-             cur_.t_first_us = lat.t_first_us;
-             cur_.t_complete_us = now_us_;
-             if (slot_)
-               slot_->on_au_complete(now_us_ / 1000,
-                                     cur_.sid < 2 &&
-                                         lha_.probe_commanded() != mabur::rc::kNoProbeProfile);
-             if (rtt_.has_offset())
-               cur_.cap_to_complete_us =
-                   cap_to_complete_us(cur_.pts_us, cur_.t_complete_us, rtt_.pts_off_us());
-             ++(complete ? aus_complete_ : aus_truncated_);
-             if (!complete && cur_.sid == 0) ++aus_truncated_base_;
-             if (io_.on_au) io_.on_au(std::move(cur_));
-             cur_ = Au{};
-           }}),
-      gap_(cfg.video.frame_gap_timeout_ms, cfg.video.frame_gap_timeout_max_ms),
-      lha_(link_health_cfg(cfg)),
+      opts_(std::move(opts)),
       osd_([this](int rows, int cols, const uint16_t* cells) {
         if (io_.on_osd) io_.on_osd(rows, cols, cells);
       }),
-      cards_(std::move(cards)),
-      n_usb_(n_usb),
-      start_ch_(start_ch) {
-  // The radio is tuned by the glue; the page width is what the drone's
-  // RADIO_WIDTH is kept on.
-  spotter_op_.bw = width;
-  key_fp_ = mabur::key_fingerprint(cfg.link.key);
-  key_ = cfg.link.key;
-  if (!io_.send && cards_.empty())
-    throw std::invalid_argument("webgs: Gs mode needs Io::send or a card");
-  // VrxCfg::op_channel seeds the proposal; with a roster the core owns it
-  // from here on.
-  maburgs::VrxCfg vc = maburgs::vrx_cfg_from(cfg, start_ch);
-  vc.rz_nonce = opts_.rz_nonce;
-  vrx_ = std::make_unique<maburgs::VrxController>(vc);
-  slot_ = std::make_unique<maburgs::RcfSlotter>(
-      maburgs::RcfSlotCfg{cfg.link.rcf_slot_hold_ms, 100, 2, 3, 1});
-  // MAVLink tunnel (mav_tunnel.h): leaves like an RCF, offered to the
-  // same slotter and sent directly only when the slotter has nothing
-  // held. Inbound packets land in mav_in_ (mav_ring.h) for the page to
-  // drain one at a time (mav_take_inbound).
-  mav_ = std::make_unique<maburgs::MavTunnel>(
-      cfg.link.key,
-      [this](std::vector<uint8_t> frame) {
-        maburgs::SlotFrame sf{std::move(frame), 0, 0, false};
-        if (!slot_->offer(sf, now_us_ / 1000, false)) send_(sf);
-      },
-      [this](const uint8_t* b, size_t n) {
-        mav_in_.push(b, n);
-        params_->on_packet(b, n, now_us_ / 1000);
-      });
-  // ParamClient (gs/src/param_client.h): sends by pushing onto the same
-  // tunnel's outbound queue, so its PARAM_EXT_* traffic is tagged and
-  // slotted exactly like a local MAVLink peer's.
-  params_ = std::make_unique<maburgs::ParamClient>(
-      [this](const uint8_t* p, size_t n) { mav_->push_outbound(p, n); });
-  if (cfg.link.nack.enable) {
-    nack_ = std::make_unique<mabur::NackTracker>(cfg.link.nack);
-    nack_lookback_ = static_cast<uint32_t>(cfg.link.nack.lookback);
-    nack_down_util_ = cfg.link.ladder_cfg.down_util;
-  }
-  if (!cards_.empty()) {
-    sink_ = std::make_unique<Sink>(this);
-    maburgs::ChannelCoreCfg cc;
-    cc.radio = cfg.radio;
-    cc.width_mhz = static_cast<uint8_t>(width);
-    cc.hop = cfg.hop;
-    cc.start_ch = start_ch;
-    cc.n_usb = n_usb_;
-    cc.leak_per_frame = 1.0;   // as maburgs (bench row 7, docs/channel-select.md)
-    cc.threaded = opts_.core_threads;
-    cc.store_name = "CHANNEL line";
-    chan_ = std::make_unique<maburgs::ChannelCore>(
-        cc, cards_, *vrx_, *sink_,
-        [this](uint8_t ch) {
-          if (io_.on_channel_store) io_.on_channel_store(ch);
-          return true;
-        },
-        [this] { return now_ms_for_core_(); }, [this] { return now_us_for_core_(); },
-        [this](int ms) { sleep_(ms); });
-  }
-  agg_.set_frag_sink([this](const mabur::DecodedFrag& f) {
-    if (!frame_wire_) return;
-    fs_.push_fragment(f.stream_id, f.frag.data(), f.frag.size(), now_us_ / 1000,
-                      {f.body_mono_us, f.q_ms, f.enc_us, f.air_ms, f.sw_seq, true, f.retx});
-  });
-  agg_.set_rc_sink([this](uint8_t, const std::vector<uint8_t>& f, uint64_t us) {
-    if (mav_ && maburgs::is_mav_frame(mabur::rc::frame_type(f.data(), f.size()))) {
-      mav_->on_rc_frame(f.data(), f.size());
-      return;
-    }
-    if (mabur::rc::frame_type(f.data(), f.size()) == mabur::rc::T_TELEM) {
-      if (auto t = mabur::rc::parse_telem(f.data(), f.size())) {
-        telem_ = t;
-        telem_rx_us_ = us;
-        // RTT pairs telem echoes with our own sends.
-        if (vrx_) {
-          vrx_->note_telem(*t, static_cast<double>(us) / 1000.0);
-          rtt_.on_telem(t->rcf_seq_echo, (t->flags & 0x08) != 0, t->rcf_age_ms,
-                        t->pts_at_build, us);
-          uplink_.on_telem(t->tlm_seq, t->rcf_rx, t->state, us / 1000);
-        }
-        // Drone NACK counters are per Telem period: sum each period once.
-        if (nack_ && (!nack_tlm_seen_ || *nack_tlm_seen_ != t->tlm_seq)) {
-          nack_tlm_seen_ = t->tlm_seq;
-          drone_nack_rx_ += t->nack_rx;
-          drone_retx_syms_ += t->retx_syms;
-          drone_retx_refused_ += t->retx_refused;
-        }
-      }
-      return;
-    }
-    const auto found = [&] {
-      const auto st = vrx_->link_state();
-      return st == maburgs::VrxState::SESSION || st == maburgs::VrxState::VERSION_MISMATCH;
-    };
-    const bool was_found = found();
-    vrx_->on_rc_frame(f.data(), f.size(), static_cast<double>(us) / 1000.0);
-    // As in main.cpp: the link forms on the channel the drone's ack named.
-    if (chan_ && !was_found && found())
-      chan_->on_drone_found(vrx_->agreed_channel(), static_cast<double>(us) / 1000.0);
-  });
-  agg_.set_probe_sink([this](uint8_t card, const mabur::node::RxBody& m) {
-    if (slot_) slot_->on_probe_tail(now_us_ / 1000);
-    lha_.on_probe_body(card, m);
-  });
-  // MSP OSD (maburgs main.cpp's msp sink): receive-only.
-  if (cfg.msp.enable) {
-    msp_ = std::make_unique<maburgs::MspSink>(
-        cfg.msp.symbol_size, cfg.msp.window,
-        [this](const uint8_t* d, size_t n) { osd_.feed(d, n, now_us_ / 1000); });
-    agg_.set_msp_sink([this](const uint8_t* b, size_t n, uint64_t us) {
-      msp_->on_body(b, n, us / 1000);
-    });
-  }
+      cards_(need_a_card(cards)),
+      host_(make_host_()),
+      core_(cfg, start_ch, n_usb, cards_, host_, logs_, [&] {
+        maburgs::GsOpts o;
+        o.threaded = opts_.core_threads;
+        o.store_name = "CHANNEL line";
+        o.cal_log_path = "none";
+        o.rz_nonce = opts_.rz_nonce;
+        return o;
+      }()) {
+  if (cfg.msp.enable) core_.msp_start(cfg.msp);
 }
 
 WebGs::~WebGs() {
-  // Join the core's threads while every member they touch is still alive
-  // (the cards outlive this object).
-  if (chan_) chan_->shutdown();
+  // The core's threads go while the cards they drive are still alive.
+  core_.shutdown();
+}
+
+maburgs::GsHost WebGs::make_host_() {
+  maburgs::GsHost h;
+  h.video.begin_frame = [this](const mabur::framewire::FrameHdr& hdr, uint8_t sid,
+                               uint8_t /*nslices: no streamed decode in the browser*/) {
+    cur_ = Au{};
+    cur_.pts_us = hdr.pts_us;
+    cur_.sid = sid;
+    cur_.flags = hdr.flags;
+  };
+  h.video.frame_data = [this](const uint8_t* p, size_t n) {
+    cur_.data.insert(cur_.data.end(), p, p + n);
+  };
+  // A passthrough remainder (it may end mid-NAL) is part of the page's AU,
+  // as it was before the core passed it apart from frame_data.
+  h.video.frame_tail = [this](const uint8_t* p, size_t n) {
+    cur_.data.insert(cur_.data.end(), p, p + n);
+  };
+  h.video.end_frame = [this](bool complete, const maburgs::AuLatMeta& lat) {
+    cur_.complete = complete;
+    cur_.salvaged = !complete && lat.slice.salvaged;
+    if (cur_.salvaged) ++aus_salvaged_;
+    cur_.t_first_us = lat.t_first_us;
+    cur_.t_complete_us = now_us_for_core_();
+    if (core_.rtt().has_offset())
+      cur_.cap_to_complete_us =
+          cap_to_complete_us(cur_.pts_us, cur_.t_complete_us, core_.rtt().pts_off_us());
+    ++(complete ? aus_complete_ : aus_truncated_);
+    if (!complete && cur_.sid == 0) ++aus_truncated_base_;
+    if (io_.on_au) io_.on_au(std::move(cur_));
+    cur_ = Au{};
+  };
+  h.drone_restarted = [](uint16_t, uint16_t) {};
+  h.log = [this](const std::string& line) {
+    if (io_.on_log && line.rfind("stats:", 0) != 0) io_.on_log(line);
+  };
+  h.mav_to_peer = [this](const uint8_t* p, size_t n) { mav_in_.push(p, n); };
+  h.msp_out = [this](const uint8_t* p, size_t n) {
+    ++osd_snaps_;
+    osd_.feed(p, n, now_ms_());
+  };
+  // The page's requests reach the core through WebGs's methods, between passes.
+  h.poll_cal = [] {};
+  h.poll_mav = [] {};
+  h.poll_ctl = [](uint64_t) {};
+  h.counters = [] { return maburgs::HostCounters{}; };
+  h.now_us = [this] { return now_us_for_core_(); };
+  h.now_ms = [this] { return now_us_for_core_() / 1000; };
+  h.sleep_ms = [this](int ms) { sleep_(ms); };
+  h.random_u32 = [this] { return opts_.rz_nonce ? opts_.rz_nonce : static_cast<uint32_t>(rd_()); };
+  h.store_channel = [this](uint8_t ch) {
+    if (io_.on_channel_store) io_.on_channel_store(ch);
+    return true;
+  };
+  return h;
 }
 
 uint64_t WebGs::now_us_for_core_() const {
@@ -257,8 +161,6 @@ uint64_t WebGs::now_us_for_core_() const {
                                    std::chrono::steady_clock::now().time_since_epoch())
                                    .count());
 }
-
-uint64_t WebGs::now_ms_for_core_() const { return now_us_for_core_() / 1000; }
 
 void WebGs::sleep_(int ms) {
   if (ms <= 0) return;
@@ -269,356 +171,132 @@ void WebGs::sleep_(int ms) {
   if (opts_.sleep_hook) opts_.sleep_hook(ms);
 }
 
-void WebGs::on_rx(const mabur::node::RxBody& m, uint64_t) {
+void WebGs::begin_pass(uint64_t now_us) {
+  if (now_us > now_us_) now_us_ = now_us;
+  for (auto* c : cards_) c->tick(now_ms_());
+  core_.begin_pass(now_ms_());
+}
+
+void WebGs::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   if (m.mono_us > now_us_) now_us_ = m.mono_us;
   ++bodies_;
-  if (chan_) chan_->on_rc_body(m.rx_channel);   // read by the rc sink inside on_rx_body()
-  agg_.on_rx_body(m);
-  if (!m.crc_ok) return;
-  if (maburgs::is_video_body(m.body.data(), m.body.size())) {
-    // Only real video heard where the link lives refreshes the rendezvous
-    // silence timer (main.cpp, ChannelPlan::is_link_video).
-    if (!chan_ || chan_->is_link_video(m.rx_channel))
-      vrx_->on_video(static_cast<double>(m.mono_us) / 1000.0);
-    if (chan_) chan_->note_video(m.rx_channel);   // hop confirmation reads the stamp
-  }
-}
-
-void WebGs::reset_video_() {
-  agg_.decoder().reset_continuity();
-  fs_.reset();   // closes in-flight frames as truncated AUs (end_frame)
-  if (nack_) nack_->clear();   // tracked seqs dropped; the counter is kept (nack_vtx_seen_)
-  cur_ = Au{};
-  ++resets_;
-}
-
-// maburgs main.cpp's NACK block: base-layer
-// selective repeat. Direct send, mid-burst -- never the RcfSlotter (bench:
-// slotted fill p50 44 ms, past the gap timeout). Option A: the retransmit
-// fixes the video only; every ladder input still books the loss. No
-// calibration radio-silence gate here: the page has no calibration.
-void WebGs::poll_nack_(uint64_t now_ms) {
-  const auto sctx = vrx_->session_ctx();
-  // != 0: session_ctx() keeps reporting the held nonce in BEACONING.
-  if (sctx.vtx_nonce != 0 && sctx.vtx_nonce != nack_vtx_seen_) {
-    nack_vtx_seen_ = sctx.vtx_nonce;
-    nack_->restart_counter();
-  }
-  if (sctx.vtx_nonce == 0 || !frame_wire_) {
-    nack_->clear();
-    return;
-  }
-  mabur::NackInputs ni;
-  ni.missing = [&] { return agg_.decoder().missing_sources(0, nack_lookback_); };
-  ni.state = [&](uint32_t s) { return agg_.decoder().source_state(0, s); };
-  ni.tail = [&]() -> std::optional<mabur::NackTailView> {
-    auto tv = fs_.tail_view(0);
-    if (!tv) return std::nullopt;
-    return mabur::NackTailView{tv->count, tv->max_idx, tv->seq_at_max, tv->last_progress_ms};
-  };
-  // The stop rule's util is the ladder's own demote input (LadderController::u_).
-  ni.util = [&] { return vrx_->ctl().util(); };
-  ni.down_util = nack_down_util_;
-  ni.gap_timeout_ms = fs_.gap_ms(0);
-  if (auto n = nack_->poll(now_ms, ni)) {
-    mabur::rc::TagCtx ctx = sctx;
-    ctx.seq32 = n->counter;
-    maburgs::SlotFrame sf{mabur::rc::pack_nack(*n, key_, ctx), 0, 0, false};
-    sf.offered_ms = now_ms;
-    if (send_(sf)) ++nack_sent_;
-  }
-}
-
-// Drain the tracker's window once a second into the stats readout
-// (nearest-rank percentiles, as the sideport exporter computes them).
-void WebGs::drain_nack_window_(uint64_t now_ms) {
-  if (nack_win_t0_ms_ == 0) { nack_win_t0_ms_ = now_ms; return; }
-  if (now_ms < nack_win_t0_ms_ + 1000) return;
-  auto w = nack_->take_window();
-  const double secs = static_cast<double>(now_ms - nack_win_t0_ms_) / 1000.0;
-  nack_win_t0_ms_ = now_ms;
-  nack_fill_pps_ = static_cast<double>(w.filled) / secs;
-  nack_late_max_ = w.late_ms_max;
-  std::sort(w.fill_ms.begin(), w.fill_ms.end());
-  auto pct = [&w](double p) -> std::optional<uint32_t> {
-    if (w.fill_ms.empty()) return std::nullopt;
-    const double rank = std::ceil(p * static_cast<double>(w.fill_ms.size()));
-    const size_t i = rank < 1.0 ? 0 : static_cast<size_t>(rank) - 1;
-    return w.fill_ms[std::min(w.fill_ms.size() - 1, i)];
-  };
-  nack_fill_p50_ = pct(0.5);
-  nack_fill_p90_ = pct(0.9);
-  nack_fill_max_ = w.fill_ms.empty() ? std::nullopt : std::optional<uint32_t>(w.fill_ms.back());
-}
-
-bool WebGs::send_(const maburgs::SlotFrame& f) {
-  if (chan_ && !chan_->may_send(f.card)) return false;   // the scout gate: dropped, counted by the core
-  bool ok = true;
-  if (!cards_.empty())
-    ok = cards_[static_cast<size_t>(f.card)]->send_control(f.frame);
-  else
-    io_.send(f.frame);
-  ++sends_;
-  // stamp_rtt is set exactly for RCFs (tick(): `!out->is_disc`).
-  if (f.stamp_rtt) {
-    ++rcf_sent_;
-    rtt_.on_rcf_sent(f.seq, now_us_);
-    uplink_.on_rcf_sent(now_us_ / 1000);
-  }
-  if (chan_) chan_->note_sent(ok, f.stamp_rtt);
-  return true;
+  core_.on_rx(m, batch_drain_us);
 }
 
 void WebGs::tick(uint64_t now_us) {
   if (now_us > now_us_) now_us_ = now_us;
-  const uint64_t now_ms_u = now_us_ / 1000;
-  const double now_ms = static_cast<double>(now_ms_u);
-  for (auto* c : cards_) c->tick(now_ms_u);
-  if (opts_.adaptive_gap && now_ms_u >= gap_update_ms_ + 1000) {
-    gap_update_ms_ = now_ms_u;
-    for (int s = 0; s < 2; ++s) {
-      gap_.update(s, agg_.decoder().newest_seq(s), agg_.decoder().repair_window_recent(s), now_ms_u);
-      fs_.set_gap_timeout(s, static_cast<uint64_t>(gap_.timeout_ms(s)));
-      fs_.set_gap_frame_span(s, gap_.us_per_symbol(s), gap_.margin_ms(), gap_.cap_ms());
-    }
+  core_.tick(now_ms_(), false);
+  osd_.tick(now_ms_());   // publishes a held screen once its 30 ms is up
+  // The drone's NACK counters are per Telem period: sum each period once.
+  if (const auto& t = core_.telem(); t && (!tlm_seen_ || *tlm_seen_ != t->tlm_seq)) {
+    tlm_seen_ = t->tlm_seq;
+    drone_nack_rx_ += t->nack_rx;
+    drone_retx_syms_ += t->retx_syms;
+    drone_retx_refused_ += t->retx_refused;
   }
-  if (msp_ && now_ms_u >= msp_tick_ms_ + 1000) {
-    msp_tick_ms_ = now_ms_u;
-    msp_->tick(now_ms_u);   // expire stale repair rows (~1 Hz, as maburgs)
-  }
-  osd_.tick(now_ms_u);      // publishes a held screen once its 30 ms is up
-  if (chan_) {
-    // maburgs main.cpp's per-tick block (gs/src/channel_core.h). One TX
-    // card: card 0 (the page has no TxSelector and no calibration).
-    maburgs::ChannelTickIn cin;
-    cin.now_ms = now_ms;
-    cin.in_session = vrx_->link_state() == maburgs::VrxState::SESSION;
-    cin.version_mismatch = vrx_->version_mismatch();   // found: the search stops
-    cin.cal_running = false;
-    cin.tx_card = 0;
-    cin.agg = &agg_;
-    chan_->tick(cin);
-    chan_->note_tx_card(0);
-  }
-  if (vrx_) {
-    // Video tail only while in SESSION (as maburgs does); any change drops
-    // FRAG-seq continuity and half-assembled frames -- the new session's
-    // seqs/frame_ids are unrelated to the old one's.
-    const bool fw = vrx_->link_state() == maburgs::VrxState::SESSION;
-    if (fw != frame_wire_) {
-      frame_wire_ = fw;
-      reset_video_();
-    }
-  }
-  if (frame_wire_) fs_.poll(now_ms_u);
-  if (nack_) {
-    poll_nack_(now_ms_u);
-    drain_nack_window_(now_ms_u);
-  }
-  if (mav_) {
-    // Tag outbound frames under the live session only: session_ctx() keeps
-    // reporting the held nonce while BEACONING, so an unlinked tick tags
-    // nothing and the tunnel drops (and counts) whatever is queued.
-    const bool mav_linked = vrx_->link_state() == maburgs::VrxState::SESSION;
-    mav_->set_session(mav_linked ? vrx_->session_ctx() : mabur::rc::TagCtx{});
-    // ParamClient re-lists on every session edge, and on a vtx_nonce
-    // change while still linked (a re-rendezvous that never drops through
-    // BEACONING) -- its held rows would otherwise go on describing a
-    // drone that is no longer the one on the other end. Checked before
-    // flush() so a fresh set_linked(true)'s PARAM_EXT_REQUEST_LIST goes
-    // out this same tick.
-    const uint32_t nonce = vrx_->session_ctx().vtx_nonce;
-    if (mav_linked != param_linked_ || (mav_linked && nonce != param_vtx_seen_)) {
-      if (param_linked_) params_->set_linked(false, now_ms_u);
-      if (mav_linked) params_->set_linked(true, now_ms_u);
-      param_linked_ = mav_linked;
-      param_vtx_seen_ = nonce;
-    }
-    params_->tick(now_ms_u);
-    // The drone's width follows the page's (Gs: the ladder/pin's derived
-    // width), over RADIO_WIDTH. now_ms_u is the clock params_ gets in
-    // on_packet and tick, so row.result_ms compares against it.
-    maburgs::WidthReconcileIn win;
-    win.linked = mav_linked;
-    win.vtx_nonce = mav_linked ? nonce : 0;
-    // The page width: fixed at construction, checked equal to derived_width in Gs mode.
-    win.want = static_cast<uint8_t>(spotter_op_.bw);  // the receiver width the page runs
-    win.drone_width = vrx_->peer_width();
-    const auto& pst = params_->state();
-    win.list = pst.list;
-    win.table_mismatch = pst.table_mismatch;
-    win.pending_row = pst.pending_row;
-    const auto& wrow = pst.rows[mabur::cfgparam::kRadioWidthRow];
-    win.row_st = wrow.st;
-    win.cal_running = false;  // the web GS runs no calibration
-    win.now_ms = now_ms_u;
-    win.row_result_ms = wrow.result_ms;
-    auto log = [this](const std::string& l) { if (io_.on_log) io_.on_log(l); };
-    if (auto text = width_rec_.tick(win)) {
-      std::string why;
-      if (!params_->set(mabur::cfgparam::kRadioWidthRow, *text, now_ms_u, &why)) {
-        width_rec_.note_send_refused();
-        log("webgs: drone width set " + *text + " refused: " + why);
-      }
-    }
-    if (auto held = width_rec_.take_newly_held())
-      log("webgs: drone width " + std::to_string(*held) + " held: " + wrow.status);
-    if (width_rec_.take_mismatch_warning(win))
-      log("webgs: drone width " + std::to_string(win.drone_width) + " MHz differs from the GS's " +
-          std::to_string(win.want) + " MHz for 5 s");
-    mav_->flush();
-  }
-  maburgs::LinkHealthInputs in;
-  if (vrx_) {
-    in.op = vrx_->cur_op();
-    in.probe_profile = vrx_->probe_profile();
-    in.probe_rung = vrx_->ctl().probe_rung();
-  }
-  const auto lh = lha_.tick(now_ms, agg_, in);
-  last_health_ = lh.health;
-  const std::vector<uint8_t>* sent = nullptr;
-  std::vector<uint8_t> sent_copy;
-  if (vrx_) {
-    if (lh.probe_tail_ms) slot_->set_probe_tail_ms(*lh.probe_tail_ms);
-    if (auto out = vrx_->step(now_ms, lh.health)) {
-      if (!out->is_disc) lha_.on_step_sent(agg_);
-      // A DISC follows the scout (scan_disc_targets via the core); an RCF
-      // goes to card 0. rcf_seq() IS this frame's seq (build_rcf bumped
-      // it); DISCs are not matchable RTT sends.
-      const std::vector<int> targets =
-          (out->is_disc && chan_) ? chan_->disc_targets(0) : std::vector<int>{0};
-      for (size_t k = 0; k < targets.size(); ++k) {
-        maburgs::SlotFrame sf{k + 1 == targets.size() ? std::move(out->frame) : out->frame,
-                              vrx_->rcf_seq(), targets[k], !out->is_disc};
-        if (!slot_->offer(sf, now_ms_u, false) && send_(sf)) {
-          sent_copy = sf.frame;
-          sent = &sent_copy;
-        }
-      }
-    }
-    for (const auto& f : slot_->take_due(now_ms_u)) {
-      if (!send_(f)) continue;
-      sent_copy = f.frame;
-      sent = &sent_copy;
-    }
-  }
-  if (io_.on_control_tick)
-    io_.on_control_tick(now_ms, lh.health, vrx_->ctl().rung(), sent);
-}
-
-void WebGs::inject_disc_ack_for_replay(uint64_t now_us) {
-  if (!vrx_) return;
-  mabur::rc::DiscAck ack;
-  ack.vrx_nonce = vrx_->rz_nonce();
-  ack.vtx_nonce = 1;  // replay has no drone: any held vtx_nonce opens SESSION
-  ack.channel = vrx_->proposal();
-  ack.seq = vrx_->stamp_disc(static_cast<double>(now_us) / 1000.0);
-  const auto wire = mabur::rc::pack_disc_ack(ack, key_);
-  vrx_->on_rc_frame(wire.data(), wire.size(), static_cast<double>(now_us) / 1000.0);
 }
 
 void WebGs::set_vtx_rec(bool on) {
-  if (!vrx_) return;
-  vrx_->set_rec_wish(static_cast<uint8_t>(mabur::rc::kRecKnown | (on ? mabur::rc::kRecOn : 0)));
+  core_.set_rec_wish(static_cast<uint8_t>(mabur::rc::kRecKnown | (on ? mabur::rc::kRecOn : 0)));
 }
 
 void WebGs::set_idr_requests(uint32_t n) {
+  if (n == idr_req_) return;
   idr_req_ = n;
-  if (vrx_) vrx_->set_idr_epoch(static_cast<uint8_t>(n));
+  core_.player_refresh("decoder", now_ms_());
 }
 
+void WebGs::set_snr_off(int16_t off) { core_.set_snr_off(off); }
+
 void WebGs::mav_push_outbound(const uint8_t* p, size_t n) {
-  if (mav_) mav_->push_outbound(p, n);
+  core_.mavlink_tunnel().push_outbound(p, n);
 }
 
 size_t WebGs::mav_take_inbound(uint8_t* out, size_t cap) { return mav_in_.take(out, cap); }
 
-bool WebGs::param_set(size_t row, const std::string& text, std::string* why) {
-  if (!params_) {
-    if (why) *why = "not linked";
-    return false;
-  }
-  return params_->set(row, text, now_us_ / 1000, why);
+const maburgs::ParamClient* WebGs::params() const { return &core_.parameters().client(); }
+
+bool WebGs::param_set(const std::string& id, const std::string& text, std::string* why) {
+  const std::string r = core_.extra_verb("vtx", "set " + id + " " + text).value_or("err no reply");
+  if (r == "ok") return true;
+  if (why) *why = r.rfind("err ", 0) == 0 ? r.substr(4) : r;
+  return false;
 }
 
-void WebGs::param_refresh() {
-  if (params_) params_->refresh(now_us_ / 1000);
-}
+void WebGs::param_refresh() { core_.param_refresh(now_ms_()); }
 
 Stats WebGs::stats() {
   Stats s;
-  const double now_ms = static_cast<double>(now_us_ / 1000);
-  if (vrx_) {
-    s.session = vrx_->link_state() == maburgs::VrxState::SESSION;
-    s.peer_acked = vrx_->peer_acked();
-    s.rung = vrx_->ctl().rung();
-    s.mcs = vrx_->cur_op().mcs;
-    s.bw = vrx_->cur_op().bw;
-    s.probe_state = maburgs::to_string(vrx_->ctl().probe_gate(now_ms).state);
-    s.key_mismatch = vrx_->key_mismatch();
-    s.version_mismatch = vrx_->version_mismatch();
-    s.drone_rc_version = vrx_->drone_rc_version();
-    if (nack_) {
-      NackStatsOut n;
-      n.cum = nack_->stats();
-      n.sent = nack_sent_;
-      n.settle_ms = nack_->settle_ms();
-      n.fill_pps = nack_fill_pps_;
-      n.fill_p50_ms = nack_fill_p50_;
-      n.fill_p90_ms = nack_fill_p90_;
-      n.fill_max_ms = nack_fill_max_;
-      n.late_ms_max = nack_late_max_;
-      n.drone_rx = drone_nack_rx_;
-      n.drone_retx_syms = drone_retx_syms_;
-      n.drone_retx_refused = drone_retx_refused_;
-      s.nack = n;
-    }
+  const uint64_t now_ms = now_ms_();
+  maburgs::StatsInput sin;
+  core_.fill_stats(sin, now_ms);
+  s.session = sin.in_session;
+  s.key_mismatch = sin.key_mismatch;
+  s.version_mismatch = sin.version_mismatch;
+  s.drone_rc_version = sin.drone_rc_version;
+  s.key_fp = sin.key_fp;
+  s.channel = sin.channel;
+  s.mcs = sin.op.mcs;
+  s.bw = sin.op.bw;
+  s.pre_fec_loss = sin.pre_fec_loss;
+  s.residual = sin.residual_loss;
+  s.uplink_pct = sin.uplink.pct;
+  s.uplink = maburgs::to_string(sin.uplink.state);
+  s.probe_state = sin.probe.state;
+  s.chan = ChanStats{sin.scan_state, sin.scan_rounds, sin.scan_pick, sin.hop};
+  if (sin.nack.enabled) {
+    NackStatsOut n;
+    n.cum = sin.nack.cum;
+    n.settle_ms = sin.nack.settle_ms;
+    auto& w = sin.nack.win;
+    if (sin.nack.interval_s > 0) n.fill_pps = static_cast<double>(w.filled) / sin.nack.interval_s;
+    n.late_ms_max = w.late_ms_max;
+    // Nearest-rank percentiles, as the sideport exporter computes them.
+    std::sort(w.fill_ms.begin(), w.fill_ms.end());
+    auto pct = [&w](double p) -> std::optional<uint32_t> {
+      if (w.fill_ms.empty()) return std::nullopt;
+      const double rank = std::ceil(p * static_cast<double>(w.fill_ms.size()));
+      const size_t i = rank < 1.0 ? 0 : static_cast<size_t>(rank) - 1;
+      return w.fill_ms[std::min(w.fill_ms.size() - 1, i)];
+    };
+    n.fill_p50_ms = pct(0.5);
+    n.fill_p90_ms = pct(0.9);
+    if (!w.fill_ms.empty()) n.fill_max_ms = w.fill_ms.back();
+    n.sent = core_.tx_counts().nack;
+    n.drone_rx = drone_nack_rx_;
+    n.drone_retx_syms = drone_retx_syms_;
+    n.drone_retx_refused = drone_retx_refused_;
+    s.nack = n;
   }
-  s.key_fp = key_fp_;
-  const auto pre = lha_.pre_all();
-  if (pre.valid) s.pre_fec_loss = pre.loss;
-  s.residual = lha_.residual();
-  s.snr_db = last_health_.rf_snr_db;
-  s.rssi_dbm = last_health_.rf_rssi_dbm;
-  if (rtt_.has_rtt()) {
-    s.rtt_ms = rtt_.rtt_ms();
-    s.rtt_min_ms = rtt_.rtt_min_ms();
+  s.peer_acked = core_.vrx_controller().peer_acked();
+  s.rung = core_.vrx_controller().ctl().rung();
+  s.snr_db = core_.link_health().rf_snr_db;
+  s.rssi_dbm = core_.link_health().rf_rssi_dbm;
+  const auto& rtt = core_.rtt();
+  if (rtt.has_rtt()) {
+    s.rtt_ms = rtt.rtt_ms();
+    s.rtt_min_ms = rtt.rtt_min_ms();
   }
-  if (rtt_.has_offset()) s.pts_off_us = rtt_.pts_off_us();
+  if (rtt.has_offset()) s.pts_off_us = rtt.pts_off_us();
+  const auto tx = core_.tx_counts();
+  s.sends = tx.sends;
+  s.rcf_sent = tx.rcf;
+  if (const auto& t = core_.telem()) {
+    s.drone_rcf_rx = t->rcf_rx;
+    s.drone_state = t->state;
+    s.rec_status = t->rec_status;
+    if (t->soc_temp_c != -128) s.drone_temp_c = t->soc_temp_c;
+    constexpr uint64_t kDroneLpStaleMs = 3000;
+    if (now_ms - core_.telem_rx_ms() <= kDroneLpStaleMs) s.drone_lp = (t->flags & 0x80) != 0;
+  }
   s.bodies = bodies_;
   s.aus_complete = aus_complete_;
   s.aus_truncated = aus_truncated_;
   s.aus_truncated_base = aus_truncated_base_;
   s.aus_salvaged = aus_salvaged_;
-  s.sends = sends_;
-  s.rcf_sent = rcf_sent_;
   s.idr_req = idr_req_;
-  // The tick clock rtt_ and the Telem stamps use -- not now_ms_for_core_(),
-  // which is the channel core's (real-time when threaded).
-  const maburgs::UplinkView up = uplink_.view(now_us_ / 1000);
-  s.uplink_pct = up.pct;
-  s.uplink = maburgs::to_string(up.state);
-  if (telem_) {
-    s.drone_rcf_rx = telem_->rcf_rx;
-    s.drone_state = telem_->state;
-    s.rec_status = telem_->rec_status;
-    if (telem_->soc_temp_c != -128) s.drone_temp_c = telem_->soc_temp_c;
-    constexpr uint64_t kDroneLpStaleUs = 3'000'000;
-    if (vrx_ && now_us_ - telem_rx_us_ <= kDroneLpStaleUs)
-      s.drone_lp = (telem_->flags & 0x80) != 0;
-  }
-  s.osd_snaps = msp_ ? msp_->snapshots_out() : 0;
+  s.osd_snaps = osd_snaps_;
   s.osd_screens = osd_.screens();
-  s.channel = cards_.empty() ? start_ch_ : cards_[0]->channel();
-  if (chan_) {
-    const auto cs = chan_->snapshot(0);
-    ChanStats c;
-    c.scan_state = cs.scan_state;
-    c.scan_rounds = cs.scan_rounds;
-    c.scan_pick = cs.scan_pick;
-    c.hop = cs.hop;
-    s.chan = c;
-  }
   return s;
 }
 
@@ -733,33 +411,12 @@ std::string stats_json(const Stats& s) {
 }
 
 namespace {
-const char* param_list_name(maburgs::ParamListState s) {
-  switch (s) {
-    case maburgs::ParamListState::None: return "none";
-    case maburgs::ParamListState::Pending: return "pending";
-    case maburgs::ParamListState::Complete: return "complete";
-    case maburgs::ParamListState::Partial: return "partial";
-  }
-  return "?";
-}
 const char* param_type_name(mabur::cfgparam::Type t) {
   switch (t) {
     case mabur::cfgparam::Type::Bool: return "bool";
     case mabur::cfgparam::Type::Int32: return "int";
     case mabur::cfgparam::Type::Real32: return "real";
     case mabur::cfgparam::Type::Str: return "str";
-  }
-  return "?";
-}
-const char* param_row_state_name(maburgs::ParamRowState s) {
-  switch (s) {
-    case maburgs::ParamRowState::Idle: return "idle";
-    case maburgs::ParamRowState::Sending: return "sending";
-    case maburgs::ParamRowState::InProgress: return "in_progress";
-    case maburgs::ParamRowState::Accepted: return "accepted";
-    case maburgs::ParamRowState::Failed: return "failed";
-    case maburgs::ParamRowState::Unsupported: return "unsupported";
-    case maburgs::ParamRowState::Timeout: return "timeout";
   }
   return "?";
 }
@@ -803,7 +460,7 @@ std::string params_json(const maburgs::ParamClient* pc, uint64_t now_ms) {
   // clears alive_ms), so a page doesn't flag "no heartbeat" in the moment
   // between link-up and the first one.
   j["alive"] = st.alive_ms == 0 ? nlohmann::json(nullptr) : nlohmann::json(pc->alive(now_ms));
-  j["list"] = param_list_name(st.list);
+  j["list"] = maburgs::param_list_state_name(st.list);
   j["mismatch"] = st.table_mismatch;
   j["pending"] = st.pending_row;
   for (size_t i = 0; i < mabur::cfgparam::kCount; ++i) {
@@ -818,7 +475,7 @@ std::string params_json(const maburgs::ParamClient* pc, uint64_t now_ms) {
     r["help"] = row.help;
     r["value"] = rs.have_value ? nlohmann::json(mabur::paramval::format_text(rs.value))
                                 : nlohmann::json(nullptr);
-    r["state"] = param_row_state_name(rs.st);
+    r["state"] = maburgs::param_row_state_name(rs.st);
     r["status"] = rs.status;
     r["age_ms"] = param_row_terminal(rs.st)
                       ? nlohmann::json(static_cast<int64_t>(now_ms - rs.result_ms))

@@ -5,7 +5,11 @@ one object: the receive path, the link state machine, the ladder, the
 channel and hop wiring (`ChannelCore`, `docs/channel-select.md`), the NACK,
 the calibration session, the MAVLink tunnel and the drone parameter client.
 A **host** owns the process around it and drives it once per loop pass.
-`maburgs` (`run_radio` in `gs/src/main.cpp`) is the host that flies.
+There are two: `maburgs` (`run_radio` in `gs/src/main.cpp`), and the
+browser GS's `webgs::WebGs` (`web/src/web_gs.{h,cpp}`, `docs/web-gs.md`
+"Design"), which runs it on one card (threaded live, unthreaded in its
+replay and tests), shows its AUs, MSP and MAVLink on the page, and reaches
+it from the page's requests between passes instead of from poll callbacks.
 
 ## What it is and is not
 
@@ -205,7 +209,8 @@ for each dwell's observation window (tens of milliseconds per burst).
 `gs/core_sources.cmake` sets `MABUR_GS_CORE_SOURCES`, the portable core's
 source list as absolute paths, so any build tree can `include()` it. In
 this tree `mabur_gs_core` is built from that list alone, and a host that
-wants only the core links only it. `mabur_gs_host` holds the daemon's
+wants only the core links only it; the web GS's WASM page build, a tree of
+its own, compiles the same list. `mabur_gs_host` holds the daemon's
 parts (the AU ring and its doorbell and log, the UDP sink, the debug
 session, the card scan, the live-config applier, the file source, the
 update client and the stats exporter and sink) and links `mabur_gs_core`
@@ -217,9 +222,16 @@ list because the core calls them through `GsLogs`.
 - `test_gs_core_e2e` (`tests/test_gs_core_e2e.cpp`): the real core, unthreaded on
   a fake clock, over two fake cards, against the drone's real `RcAgent`. The
   test is the host. Covers link-up, AU delivery, record and refresh,
-  calibration to done, version mismatch, a dead card, live sets, log swaps
-  between ticks and from inside `poll_ctl`, a drone restart inside and past
-  `link_lost_ms`, and the unlinked core.
+  calibration to done, version mismatch (the update lane, the channel search
+  stopping on the found drone), a dead card, live sets, log swaps between
+  ticks and from inside `poll_ctl`, a drone restart inside and past
+  `link_lost_ms`, the unlinked core, the probe expectation per AU, and the
+  NACK: tagged requests under unrepairable loss, the counter over a
+  same-nonce re-link and a new nonce, none with the switch off; and, on a
+  one-card auto roster, a frame the scout's send gate drops left uncounted
+  and without an RTT stamp.
+- `test_web_gs` (`tests/test_web_gs.cpp`): the browser host on a fake card --
+  every host callback set, page requests while unlinked, what the page reads.
 - `gs_relay_e2e` (`tests/integration/test_gs_relay_e2e.py`): the real
   `maburgs` loop against a fake relay with `--no-usb`.
 - `test_gs_core_boundary` (`tests/integration/check_core_boundary.sh`): the
