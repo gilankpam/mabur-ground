@@ -859,6 +859,22 @@ TEST(two_slots_with_one_frame_id_do_not_nest) {
   CHECK(fs.frames_dropped() >= 1);
 }
 
+TEST(stall_logs_through_the_sink) {
+  Capture cap;
+  FrameStream fs({50, 8, 500}, cap.cbs());
+  std::vector<std::string> lines;
+  fs.set_log([&](const std::string& l) { lines.push_back(l); });
+  mabur::Fragmenter frag;
+  std::vector<uint8_t> pay(100, 0x42);
+  for (uint16_t id = 3000; id <= 3002; ++id)
+    for (auto& p : frag_frame(frag, id, pay)) fs.push_fragment(1, p.data(), p.size(), 10);
+  uint64_t t = 100;
+  for (uint16_t id = 1; id <= 60; ++id, t += 16)
+    for (auto& p : frag_frame(frag, id, pay)) fs.push_fragment(1, p.data(), p.size(), t);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0].rfind("maburgs: frame stall:", 0) == 0);
+}
+
 TEST(forged_frame_ahead_does_not_freeze_the_stream) {
   // A 120 fps stream; one frame with an id 200 ahead arrives on the other
   // layer every 240 ms. Skipping to it would make every real frame late, and

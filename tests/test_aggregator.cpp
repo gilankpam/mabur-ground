@@ -407,6 +407,17 @@ TEST(self_rc_frames_counted_but_never_tracked) {
   CHECK(rc_routed == 1);                           // still routed to the sink
 }
 
+TEST(self_frame_gaplog_goes_to_the_sink) {
+  Aggregator agg(vec_layers(), 512, 1);
+  auto rcf = rcf_fixture_wire();
+  agg.on_rx_body(msg(0, 100, true, rcf));          // no sink: silent, no crash
+  std::vector<std::string> lines;
+  agg.set_gaplog([&](const std::string& l) { lines.push_back(l); });
+  agg.on_rx_body(msg(0, 101, true, rcf));
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0].rfind("self card=", 0) == 0);
+}
+
 // The GS's other uplink types are self frames too. A T_NACK carries the
 // GS's own seq counter, so on the card that hears it point-blank it jumped
 // the walk's high-water mark ahead of the drone's whenever the GS counter
