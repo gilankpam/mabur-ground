@@ -8,7 +8,7 @@ namespace maburgs {
 
 // {arrived, expected} for the ladder's block-4 instant-demote input --
 // post-FEC (residual) loss on the current rung. Extracted from the control
-// step in gs/src/main.cpp so the decoder -> LinkHealth wiring is testable:
+// step in gs/src/gs_core.cpp so the decoder -> LinkHealth wiring is testable:
 // test_vrx_controller.cpp hand-builds LinkHealth, so it cannot cover which
 // of the decoder's two loss measures the demote path actually reads. See
 // tests/test_ladder_residual.cpp.

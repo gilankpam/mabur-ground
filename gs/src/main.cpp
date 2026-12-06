@@ -701,8 +701,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   };
   if (cfg.msp.enable) start_msp(cfg.msp);
 
-  // `observe <ms>`: the goggles' channel picker holding its measure lease
-  // on the channel core; every other verb is the parameter client's.
+  // Verbs beyond set/get on the live-config port (`observe`, `vtx set`) are the core's.
   cfg_ctl.extra_verb = [&](const std::string& v, const std::string& r) -> std::optional<std::string> {
     return core.extra_verb(v, r);
   };

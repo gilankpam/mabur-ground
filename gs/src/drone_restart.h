@@ -6,8 +6,8 @@ namespace maburgs {
 // Detects a drone (maburd) restart from T_TELEM's tlm_seq, which restarts
 // from 0 at every maburd start. DiscAck carries no boot id and a fade or a
 // re-rendezvous keeps the drone's counter climbing, so a large backwards
-// step is the one signal that means "new flight". main.cpp rotates the
-// debug-log session on it.
+// step is the one signal that means "new flight". GsCore reports it to its host
+// (GsHost::drone_restarted), which rotates the debug-log session.
 //
 // - never fires on the first sample (nothing to compare against);
 // - tolerates reorder/late frames up to kTolerance;

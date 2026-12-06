@@ -102,8 +102,8 @@ relay's index is `n_usb + k`, so a second USB card appearing shifts it
 (a pin past the cards found falls back to auto-select) — a relay pin is
 only stable alongside an explicit card list.
 
-**Interface.** `gs/src/link_card.h` `LinkCard` is what `main.cpp` drives
-on every card; `RadioFrontend` and `RemoteCard` both implement it, with no
+**Interface.** `gs/src/link_card.h` `LinkCard` is what `main.cpp` and `GsCore`
+drive on every card; `RadioFrontend` and `RemoteCard` both implement it, with no
 per-card `is_relay` branches. `can_scout()` (energy reads exist) is true
 for USB, false for the relay; `relay_stats()` is `nullopt` except on a
 relay. `can_sweep()` (a `SCAN` the relay can run) is false for USB,

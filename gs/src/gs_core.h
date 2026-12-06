@@ -170,8 +170,8 @@ class GsCore {
   // Demand refresh: decides when the RCF's idr_epoch byte changes (an IDR
   // request). Fed by the FrameStream end_frame callback, the stream's
   // dropped-AU count and the player's `refresh <reason>` lines; every
-  // timestamp it sees is a mono_ms() read, so its heal arithmetic never runs
-  // on a clock older than the arming stamp.
+  // timestamp it sees is a GsHost::now_ms read, so its heal arithmetic never
+  // runs on a clock older than the arming stamp.
   maburgs::RefreshRequester refresh;
 
   // Drone telemetry (T_TELEM): display-only, not rendezvous traffic — held
@@ -339,7 +339,7 @@ class GsCore {
   // debug_log.ctl_period_ms, the stderr line stays at 1 Hz.
   uint64_t last_ctl_sample_ms = 0;
   // Foreign-RC_VERSION warning throttle. Separate `logged` flag rather than a
-  // 0 sentinel: mono_ms() is small but not guaranteed non-zero at startup.
+  // 0 sentinel: now_ms() is small but not guaranteed non-zero at startup.
   uint64_t last_foreign_rc_ms = 0;
   bool foreign_rc_logged = false;
   uint16_t other_seq = 0;

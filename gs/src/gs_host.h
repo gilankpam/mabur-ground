@@ -25,7 +25,7 @@ struct GsLogs {
   ProbeLog* probe = nullptr;
   FecLog* fec = nullptr;
   ScanLog* scan = nullptr;
-  CalLog* cal = nullptr;  // always on: set before the core is built, never swapped
+  CalLog* cal = nullptr;  // always on: the core reads it only at construction
 };
 
 // Per-process switches the link logic reads instead of the environment.

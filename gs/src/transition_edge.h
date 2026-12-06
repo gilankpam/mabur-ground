@@ -1,6 +1,6 @@
 #pragma once
 // Rung-transition edge-detect for loss attribution, extracted from the
-// control step in gs/src/main.cpp so the wiring is testable: the dry-run
+// control step in gs/src/gs_core.cpp so the wiring is testable: the dry-run
 // e2e never runs the ladder, so without this nothing on the host could pin
 // which decision windows get settle-blanked at an edge.
 //

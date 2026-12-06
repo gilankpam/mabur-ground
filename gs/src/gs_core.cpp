@@ -210,7 +210,7 @@ void GsCore::rx_frame_tail(const uint8_t* d, size_t n) {
   host.video.frame_tail(d, n);
 }
 
-  // R-line snapshot of every rung with any data.
+// R-line snapshot of every rung with any data.
 void GsCore::emit_rung_lines(double t_ms) {
   if (!logs.ctl) return;
   const maburgs::RungStore& st = vrx.ctl().rungs();
@@ -234,9 +234,9 @@ void GsCore::mav_live_send(std::vector<uint8_t> frame) {
     send_control_frame(sf);
 }
 
-  // Every packet from the drone reaches the ground app; the
-  // calibration replies among them also reach the session, whatever
-  // its state (it ignores what does not fit).
+// Every packet from the drone reaches the ground app; the
+// calibration replies among them also reach the session, whatever
+// its state (it ignores what does not fit).
 void GsCore::mav_deliver(const uint8_t* b, size_t n) {
   host.mav_to_peer(b, n);
   maburgs::feed_cal_packet(cal_session, b, n, mav_rx_ms);
@@ -250,8 +250,8 @@ void GsCore::mav_cal_send(std::vector<uint8_t> frame) {
   send_control_frame(sf);
 }
 
-  // `observe <ms>`: the goggles' channel picker holding its measure lease
-  // on the channel core; every other verb is the parameter client's.
+// `observe <ms>`: the goggles' channel picker holding its measure lease
+// on the channel core; every other verb is the parameter client's.
 std::optional<std::string> GsCore::extra_verb(const std::string& v, const std::string& r) {
   if (v == "observe") return chan.observe_verb(r);
   return params.handle_verb(v, r, host.now_ms());
@@ -314,11 +314,11 @@ void GsCore::msp_stop() {
   msp_sink.reset();
 }
 
-  // Probe stream bodies (SBI stream 5). Same core-thread contract as the MSP
-  // sink: the aggregator calls this from the drain loop below. Every body is
-  // scored per-card; ProbeTrack merges the cards into the union the ladder
-  // reads. The RF labels are this body's own, not the card's EMA -- a probe
-  // sample must carry the radio conditions it actually flew through.
+// Probe stream bodies (SBI stream 5). Same core-thread contract as the MSP
+// sink: the aggregator calls this from the drain loop below. Every body is
+// scored per-card; ProbeTrack merges the cards into the union the ladder
+// reads. The RF labels are this body's own, not the card's EMA -- a probe
+// sample must carry the radio conditions it actually flew through.
 void GsCore::probe_sink(uint8_t card, const mabur::node::RxBody& m) {
   // The probe is the last PPDU of its ENH burst: seeing it (any card,
   // any profile, parseable or not -- the aggregator routed it here by
@@ -1273,8 +1273,8 @@ void GsCore::fill_stats(StatsInput& sin, uint64_t drained_ms) {
   }
 }
 
-  // Shutdown: both scout threads (ChannelCore) must be gone before the
-  // cards they drive are stopped and destroyed.
+// Shutdown: both scout threads (ChannelCore) must be gone before the
+// cards they drive are stopped and destroyed.
 void GsCore::shutdown() { chan.shutdown(); }
 
 }  // namespace maburgs

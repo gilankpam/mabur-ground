@@ -137,7 +137,7 @@ struct LadderCfg {
 // One feedback sample: measured pre-FEC and residual (post-FEC) loss for the
 // current rung's s1 stream, over the loss window the caller maintains.
 // Fields are APPEND-ONLY with defaults: existing positional brace-inits
-// (LinkHealth{true, 0.0, 0.0, false} in main.cpp / test_vrx_controller.cpp)
+// (LinkHealth{true, 0.0, 0.0, false} in test_vrx_controller.cpp)
 // must keep compiling untouched. A caller that fills only the s1 fields no
 // longer gets the legacy direct promote, though: with ProbeCfg::enable on
 // (the default) the absent probe window reads as NoInfo and HOLDS every

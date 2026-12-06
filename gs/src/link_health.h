@@ -1,11 +1,11 @@
 #pragma once
 // LinkHealthAssembler — the ladder's per-tick input (LinkHealth), assembled
 // from the Aggregator's decoder counters, its per-card RF pools and the
-// probe stream. Extracted verbatim from maburgs main.cpp's control loop
-// so the web GS feeds the SAME windows the same way and its ladder behaves
+// probe stream. Shared by GsCore's control loop and
+// the web GS so the web GS feeds the SAME windows the same way and its ladder behaves
 // exactly like maburgs's.
 //
-// Call order per core-loop iteration, as main.cpp does it:
+// Call order per core-loop iteration, as GsCore does it:
 //   tick(now_ms, agg, inputs)  -- after the drain + fstream.poll
 //   ctl.step(now_ms, health)   -- the caller's controller
 //   on_step_sent(agg)          -- ONLY after a non-DISC step: it is the
@@ -166,7 +166,7 @@ class LinkHealthAssembler {
   // Completed-packet high-water mark at the controller's last non-disc step;
   // the starvation gate diffs against it (see the control step below).
   uint64_t prev_pkts_out_ = 0;
-  // This tick's completed-packet count: main.cpp snapshotted exactly this
+  // This tick's completed-packet count: GsCore snapshotted exactly this
   // value (computed before step()) into prev_pkts_out, so on_step_sent()
   // copies it rather than re-reading the decoder.
   uint64_t pkts_now_ = 0;

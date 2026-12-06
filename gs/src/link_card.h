@@ -1,5 +1,5 @@
 #pragma once
-// LinkCard: what main.cpp drives on every radio card, USB (RadioFrontend)
+// LinkCard: what main.cpp and GsCore drive on every radio card, USB (RadioFrontend)
 // or CPE510 relay (RemoteCard).
 // ScoutRadio supplies retune()/read_energy*()/frames()/nhm.
 #include <cstdint>
