@@ -242,7 +242,7 @@ class WebGs final : public Engine {
   WebGs& operator=(const WebGs&) = delete;
   void begin_pass(uint64_t) override {}        // the cards tick in tick()
   // m.mono_us = core clock; the drain stamp is unused.
-  void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us = 0) override;
+  void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) override;
   void tick(uint64_t now_us) override;         // same clock as on_rx stamps
   Stats stats() override;
   // VTX onboard recorder wish, RecControl

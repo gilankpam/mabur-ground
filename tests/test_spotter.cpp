@@ -18,6 +18,8 @@
 using namespace webgs;
 
 namespace {
+// One body as its own batch: the drain stamp is the body's own.
+void rx(Engine& g, const mabur::node::RxBody& m) { g.on_rx(m, m.mono_us); }
 maburgs::Config cfg() {
   return maburgs::load_config(MABUR_SOURCE_DIR "/gs/bundle/maburgs.default.toml");
 }
@@ -28,7 +30,7 @@ uint64_t feed(Spotter& g, int n_aus, uint64_t t0_us, int drop_every = 0) {
   for (auto& b : gen_bodies(n_aus, 16.0, drop_every)) {
     b.mono_us += t0_us;
     t = b.mono_us;
-    g.on_rx(b);
+    rx(g, b);
     g.tick(t);
   }
   return t;
@@ -92,7 +94,7 @@ TEST(spotter_never_sends_over_lossy_replay) {
   uint64_t t = 0;
   for (auto& b : gen_bodies(/*aus=*/600, /*dt_ms=*/16.0, /*drop_every=*/7)) {
     t = b.mono_us;
-    g.on_rx(b);
+    rx(g, b);
     g.tick(t);
   }
   for (int i = 0; i < 400; ++i) g.tick(t += 10000);   // 4 s idle: no keep-alive
@@ -115,7 +117,7 @@ TEST(spotter_loss_row_reads_real_loss) {
     for (auto& b : gen_bodies(/*aus=*/600, /*dt_ms=*/16.0, drop_every)) {
       b.mcs = 4;
       t = b.mono_us;
-      g.on_rx(b);
+      rx(g, b);
       g.tick(t);
     }
     return g.stats();
@@ -153,7 +155,7 @@ TEST(trunc_base_counts_sid0_truncations) {
   for (auto& b : gen_bodies(/*aus=*/600, /*dt_ms=*/16.0, /*drop_every=*/3,
                             /*payload_bytes=*/45000)) {
     t = b.mono_us;
-    g.on_rx(b);
+    rx(g, b);
     g.tick(t);
   }
   REQUIRE(base_trunc > 0);
@@ -176,7 +178,7 @@ TEST(spotter_uplink_stays_none) {
     tm.tlm_seq = i;
     tm.state = 2;
     tm.rcf_rx = 20u * i;
-    g.on_rx(rc_body(mabur::rc::pack_telem(tm), t += 1'000'000));
+    rx(g, rc_body(mabur::rc::pack_telem(tm), t += 1'000'000));
     g.tick(t);
   }
   CHECK(g.stats().uplink == "none");
@@ -190,11 +192,11 @@ constexpr bool takes_vtx_rec = requires(T& t) { t.set_vtx_rec(true); };
 template <class T>
 constexpr bool takes_idr_requests = requires(T& t) { t.set_idr_requests(4u); };
 
-TEST(vtx_rec_wish_is_noop_in_spotter) {
+TEST(spotter_has_no_vtx_rec_call) {
   static_assert(takes_vtx_rec<WebGs> && !takes_vtx_rec<Spotter>);
 }
 
-TEST(idr_requests_are_noop_in_spotter) {
+TEST(spotter_has_no_idr_request_call) {
   static_assert(takes_idr_requests<WebGs> && !takes_idr_requests<Spotter>);
 }
 
@@ -228,7 +230,7 @@ TEST(spotter_op_is_configured_width_no_mcs) {
   CHECK(g.stats().mcs == -1);
   mabur::rc::Telem t;
   t.tlm_seq = 1;
-  g.on_rx(rc_body(mabur::rc::pack_telem(t), 1'000'000));
+  rx(g, rc_body(mabur::rc::pack_telem(t), 1'000'000));
   g.tick(1'000'000);
   CHECK(g.stats().bw == 40);
   CHECK(g.stats().mcs == -1);
@@ -252,7 +254,7 @@ TEST(spotter_mcs_is_base_stream_rx_mcs) {
     const int sid = mabur::sbi_peek_stream_id(b.body.data(), b.body.size());
     b.mcs = sid == 0 ? 4 : 7;                          // enh at a different rate
     b.mono_us += t;
-    g.on_rx(b);
+    rx(g, b);
   }
   CHECK(g.stats().mcs == 4);
   auto bodies = gen_bodies(2, 16.0, 0);
@@ -260,13 +262,13 @@ TEST(spotter_mcs_is_base_stream_rx_mcs) {
   for (auto& b : bodies)
     if (mabur::sbi_peek_stream_id(b.body.data(), b.body.size()) == 0) base = b;
   base.mcs = 2; base.crc_ok = false;                   // corrupt: ignored
-  g.on_rx(base);
+  rx(g, base);
   CHECK(g.stats().mcs == 4);
   base.mcs = 255; base.crc_ok = true;                  // unknown rate: ignored
-  g.on_rx(base);
+  rx(g, base);
   CHECK(g.stats().mcs == 4);
   base.mcs = 3;                                        // a real change lands
-  g.on_rx(base);
+  rx(g, base);
   CHECK(g.stats().mcs == 3);
 }
 
@@ -277,12 +279,12 @@ TEST(drone_temp_from_telem_in_stats_json) {
   CHECK(stats_json(g.stats()).find("\"drone_temp_c\":null") != std::string::npos);
   mabur::rc::Telem t;
   t.tlm_seq = 1;   // soc_temp_c defaults to -128 = unavailable
-  g.on_rx(rc_body(mabur::rc::pack_telem(t), 1'000'000));
+  rx(g, rc_body(mabur::rc::pack_telem(t), 1'000'000));
   g.tick(1'000'000);
   CHECK(stats_json(g.stats()).find("\"drone_temp_c\":null") != std::string::npos);
   t.tlm_seq = 2;
   t.soc_temp_c = 67;
-  g.on_rx(rc_body(mabur::rc::pack_telem(t), 2'000'000));
+  rx(g, rc_body(mabur::rc::pack_telem(t), 2'000'000));
   g.tick(2'000'000);
   CHECK(stats_json(g.stats()).find("\"drone_temp_c\":67") != std::string::npos);
 }
@@ -296,7 +298,7 @@ TEST(rec_status_from_telem_in_stats_json) {
   mabur::rc::Telem t;
   t.tlm_seq = 1;
   t.rec_status = static_cast<uint8_t>(2 | (5 << 2));   // Error, LowSpace
-  g.on_rx(rc_body(mabur::rc::pack_telem(t), 1'000'000));
+  rx(g, rc_body(mabur::rc::pack_telem(t), 1'000'000));
   g.tick(1'000'000);
   REQUIRE(g.stats().rec_status.has_value());
   const std::string j = stats_json(g.stats());
@@ -310,13 +312,13 @@ TEST(spotter_drone_restart_resets_and_flows) {
   io.on_au = [&](Au&&) { ++n; };
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 1'000'000;
-  g.on_rx(telem_body(5000, t));
+  rx(g, telem_body(5000, t));
   t = feed(g, 60, t);
-  g.on_rx(telem_body(5001, t));
+  rx(g, telem_body(5001, t));
   CHECK(n > 50);
   CHECK(g.resets() == 0);
   t += 100'000;
-  g.on_rx(telem_body(0, t));                           // maburd restarted
+  rx(g, telem_body(0, t));                           // maburd restarted
   g.tick(t);
   CHECK(g.resets() == 1);
   n = 0;
@@ -334,7 +336,7 @@ TEST(spotter_msp_bodies_reach_on_osd) {
   const uint64_t t = 1'000'000;
   const auto bodies = msp_bodies("HELLO", t);
   REQUIRE(!bodies.empty());
-  for (const auto& b : bodies) { g.on_rx(b); g.tick(t); }
+  for (const auto& b : bodies) { rx(g, b); g.tick(t); }
   REQUIRE(pubs.size() == 1);
   CHECK(pubs[0].rows == 18);
   CHECK(pubs[0].cells[0] == 'H');
@@ -355,7 +357,7 @@ TEST(msp_disabled_publishes_nothing) {
   c.msp.enable = false;
   Spotter g(c, 136, 40, {}, io, {});
   const uint64_t t = 1'000'000;
-  for (const auto& b : msp_bodies("OFF", t)) { g.on_rx(b); g.tick(t); }
+  for (const auto& b : msp_bodies("OFF", t)) { rx(g, b); g.tick(t); }
   CHECK(pubs.empty());
   CHECK(g.stats().osd_snaps == 0);
   CHECK(g.stats().osd_screens == 0);
@@ -367,7 +369,7 @@ TEST(osd_without_on_osd_is_counted_not_crashing) {
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   const uint64_t t = 1'000'000;
-  for (const auto& b : msp_bodies("X", t)) { g.on_rx(b); g.tick(t); }
+  for (const auto& b : msp_bodies("X", t)) { rx(g, b); g.tick(t); }
   CHECK(g.stats().osd_screens == 1);
 }
 
@@ -402,7 +404,7 @@ struct SpotRig {
     auto b = gen_bodies(1, 16.0, 0).front();
     b.mono_us = t;
     b.rx_channel = ch;
-    g->on_rx(b);
+    rx(*g, b);
   }
   // The real GS's RCF heard on rx_ch, ordering hop_ch/epoch (tagged with the
   // default key: the spotter never checks it).
@@ -410,7 +412,7 @@ struct SpotRig {
     mabur::rc::Rcf r;
     r.hop_ch = hop_ch;
     r.hop_epoch = epoch;
-    g->on_rx(rc_body(mabur::rc::pack_rcf(r), t, rx_ch));
+    rx(*g, rc_body(mabur::rc::pack_rcf(r), t, rx_ch));
   }
   int retunes() const {
     int n = 0;
@@ -454,13 +456,13 @@ TEST(spotter_locks_on_a_frame_follows_an_rcf_and_confirms) {
   // DISC (any GS frame) refreshes the lock, no transmit in response
   mabur::rc::Disc d;
   r.ticks(90);                                    // 900 ms quiet
-  r.g->on_rx(rc_body(mabur::rc::pack_disc(d), r.t, 64));
+  rx(*r.g, rc_body(mabur::rc::pack_disc(d), r.t, 64));
   r.ticks(50);                                    // 500 ms more: < silence_ms since the DISC
   CHECK(r.state() == "locked");
   CHECK(r.g->stats().sends == 0);
   // the move left the video path alone: AUs keep coming on 64
   const int before = r.aus;
-  for (auto& b : gen_bodies(5, 16.0, 0)) { b.mono_us = (r.t += 16000); b.rx_channel = 64; r.g->on_rx(b); r.g->tick(r.t); }
+  for (auto& b : gen_bodies(5, 16.0, 0)) { b.mono_us = (r.t += 16000); b.rx_channel = 64; rx(*r.g, b); r.g->tick(r.t); }
   CHECK(r.aus > before);
 }
 

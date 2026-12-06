@@ -1551,8 +1551,10 @@ reaching the core. The spotter is its own class, `web/src/spotter.h`'s
 receive path `maburgs` itself runs (Aggregator, FrameStream, the gap
 policy), without its session gate, plus the follower. Both implement
 `web/src/engine.h`'s `Engine`, the four calls the glue's loop makes:
-`begin_pass` (the cards' ticks) before draining the RX queue, `on_rx` per
-body with the batch's drain stamp, `tick` after, and `stats`. `web/CMakeLists.txt`'s `webgs_core` links only the
+`begin_pass` before draining the RX queue, `on_rx` per body with the
+batch's drain stamp, `tick` after, and `stats`. `Spotter` ticks its card in
+`begin_pass`; `WebGs`'s `begin_pass` is empty and its cards tick at the top
+of `tick`. `web/CMakeLists.txt`'s `webgs_core` links only the
 receive + control subset of `mabur_common`, never `fec_worker` /
 `sw_encoder` / `uep_encoder`, which call `pthread_setaffinity_np` and do not
 build under Emscripten. The dot11 frame-building/parsing pure functions

@@ -1,5 +1,6 @@
 #include "spotter.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "mabur/sbi.h"
@@ -109,9 +110,10 @@ void Spotter::step_follow_(double now_ms) {
   }
 }
 
+// The clock moves only on body stamps and in tick(): a body queued before
+// this pass keeps its own stamp.
 void Spotter::begin_pass(uint64_t now_us) {
-  if (now_us > now_us_) now_us_ = now_us;
-  for (auto* c : cards_) c->tick(now_us_ / 1000);
+  for (auto* c : cards_) c->tick(std::max(now_us, now_us_) / 1000);
 }
 
 void Spotter::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {

@@ -1,5 +1,6 @@
-// WebGs (web/src/web_gs.h): the web GS core. Pins spotter silence, the Gs
-// rendezvous/RCF cadence, and the wiring into the shared units.
+// WebGs (web/src/web_gs.h): the web GS core. Pins the Gs rendezvous/RCF
+// cadence and the wiring into the shared units (the spotter's tests are in
+// test_spotter.cpp).
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,8 @@
 using namespace webgs;
 
 namespace {
+// One body as its own batch: the drain stamp is the body's own.
+void rx(Engine& g, const mabur::node::RxBody& m) { g.on_rx(m, m.mono_us); }
 maburgs::Config cfg() {
   return maburgs::load_config(MABUR_SOURCE_DIR "/gs/bundle/maburgs.default.toml");
 }
@@ -34,7 +37,7 @@ uint64_t feed(WebGs& g, int n_aus, uint64_t t0_us, int drop_every = 0) {
   for (auto& b : gen_bodies(n_aus, 16.0, drop_every)) {
     b.mono_us += t0_us;
     t = b.mono_us;
-    g.on_rx(b);
+    rx(g, b);
     g.tick(t);
   }
   return t;
@@ -183,7 +186,7 @@ TEST(web_state_reports_version_mismatch) {
   CHECK(stats_json(g.stats()).find("\"version_mismatch\":false") != std::string::npos);
   // A genuine ack from a drone at another RC version, tagged under our key,
   // through the page's receive path (aggregator -> rc sink).
-  g.on_rx(rc_body(other_version_ack(g, c.link.key, 1000.0), 1'000'000));
+  rx(g, rc_body(other_version_ack(g, c.link.key, 1000.0), 1'000'000));
   g.tick(1'001'000);
   const std::string j = stats_json(g.stats());
   CHECK(j.find("\"version_mismatch\":true") != std::string::npos);
@@ -208,7 +211,7 @@ TEST(other_version_telem_never_reopens_a_session) {
   mabur::rc::Telem tl;
   for (int i = 0; i < 20; ++i) {
     tl.tlm_seq = static_cast<uint16_t>(i);
-    g.on_rx(rc_body(rc_test::untagged_at_version(mabur::rc::pack_telem(tl), 18), t));
+    rx(g, rc_body(rc_test::untagged_at_version(mabur::rc::pack_telem(tl), 18), t));
     g.tick(t += 10'000);
   }
   CHECK(g.vrx()->link_state() == maburgs::VrxState::BEACONING);
@@ -233,7 +236,7 @@ TEST(gs_beacons_then_rcf_after_ack) {
   g.inject_disc_ack_for_replay(t);
   sent.clear();
   auto bodies = gen_bodies(120, 16.0, 0);
-  for (auto& b : bodies) { b.mono_us += t; g.on_rx(b); g.tick(b.mono_us); }
+  for (auto& b : bodies) { b.mono_us += t; rx(g, b); g.tick(b.mono_us); }
   int rcf = 0;
   for (auto& s : sent) rcf += mabur::rc::frame_type(s.data(), s.size()) == mabur::rc::T_RCF;
   // ~1.9 s at link.feedback_ms: at least half the nominal count gets out
@@ -256,7 +259,7 @@ TEST(probe_expectation_wired_from_frame_stream) {
   WebGs g(cfg(), 136, 40, {}, 0, io);
   uint64_t t = 1'000'000;
   g.inject_disc_ack_for_replay(t);
-  for (auto& b : gen_bodies(300, 16.0, 0)) { b.mono_us += t; g.on_rx(b); g.tick(b.mono_us); }
+  for (auto& b : gen_bodies(300, 16.0, 0)) { b.mono_us += t; rx(g, b); g.tick(b.mono_us); }
   // The ladder starts at rung 0, so a probe is always commanded here.
   REQUIRE(g.health().probe_commanded() != mabur::rc::kNoProbeProfile);
   CHECK(g.health().probe_track().union_counts().expected_blocks > 0);
@@ -318,14 +321,14 @@ TEST(gs_uplink_counts_only_rcfs) {
   uint64_t next_telem = t + 1'000'000;
   for (auto& b : gen_bodies(760, 16.0, 0)) {          // ~12 s of video
     b.mono_us += t;
-    g.on_rx(b);
+    rx(g, b);
     g.tick(b.mono_us);
     if (b.mono_us >= next_telem) {
       mabur::rc::Telem tm;
       tm.tlm_seq = ++tlm_seq;
       tm.state = 2;
       tm.rcf_rx = static_cast<uint32_t>(g.stats().rcf_sent);   // every RCF heard
-      g.on_rx(rc_body(mabur::rc::pack_telem(tm), b.mono_us));
+      rx(g, rc_body(mabur::rc::pack_telem(tm), b.mono_us));
       next_telem += 1'000'000;
     }
   }
@@ -369,7 +372,7 @@ TEST(cap_to_complete_from_telem_offset) {
   for (; i < bodies.size() && bodies[i].mono_us < split_us; ++i) {
     bodies[i].mono_us += t0;
     t = bodies[i].mono_us;
-    g.on_rx(bodies[i]);
+    rx(g, bodies[i]);
     g.tick(t);
   }
   CHECK(n > 50);
@@ -386,7 +389,7 @@ TEST(cap_to_complete_from_telem_offset) {
   tm.rcf_seq_echo = rcf->seq;
   tm.rcf_age_ms = 0;
   tm.pts_at_build = static_cast<uint64_t>(static_cast<int64_t>(rx_us) + off - rtt_us / 2);
-  g.on_rx(rc_body(mabur::rc::pack_telem(tm), rx_us));
+  rx(g, rc_body(mabur::rc::pack_telem(tm), rx_us));
   g.tick(std::max(t, rx_us));
   REQUIRE(g.stats().pts_off_us.has_value());
   CHECK(g.stats().rtt_ms.has_value());
@@ -394,7 +397,7 @@ TEST(cap_to_complete_from_telem_offset) {
   last = Au{};
   for (; i < bodies.size(); ++i) {
     bodies[i].mono_us += t0;
-    g.on_rx(bodies[i]);
+    rx(g, bodies[i]);
     g.tick(bodies[i].mono_us);
   }
   CHECK(n > 25);
@@ -530,7 +533,7 @@ TEST(mav_inbound_frame_delivers_whole_packet_to_take) {
   const uint64_t t = 1'000'000;
   g.inject_disc_ack_for_replay(t);
   g.tick(t);
-  g.on_rx(mav_body(g, hb, 1, t));
+  rx(g, mav_body(g, hb, 1, t));
   g.tick(t);
   CHECK(g.mav()->stats().rx_frames == 1);
   CHECK(g.mav()->stats().rx_packets == 1);
@@ -541,8 +544,8 @@ TEST(mav_inbound_frame_delivers_whole_packet_to_take) {
   CHECK(g.mav_take_inbound(buf, sizeof buf) == 0);   // nothing left queued
 
   const auto hb2 = mav_heartbeat_bytes(2, 192);
-  g.on_rx(mav_body(g, hb, 2, t));
-  g.on_rx(mav_body(g, hb2, 3, t));
+  rx(g, mav_body(g, hb, 2, t));
+  rx(g, mav_body(g, hb2, 3, t));
   g.tick(t);
   CHECK(g.mav()->stats().rx_packets == 3);
   const size_t n1 = g.mav_take_inbound(buf, sizeof buf);
@@ -612,7 +615,7 @@ TEST(own_uplink_heard_and_forged_up_are_not_delivered) {
   m.payload = hb;
   mabur::rc::TagCtx ctx = g.vrx()->session_ctx();
   ctx.seq32 = 1;
-  g.on_rx(rc_body(mabur::rc::pack_mav(m, cfg().link.key, ctx), t));
+  rx(g, rc_body(mabur::rc::pack_mav(m, cfg().link.key, ctx), t));
   g.tick(t);
   CHECK(g.mav()->stats().rx_uplink_heard == 1);
   uint8_t buf[256];
@@ -622,7 +625,7 @@ TEST(own_uplink_heard_and_forged_up_are_not_delivered) {
   ctx.seq32 = 2;
   auto other = cfg().link.key;
   other[0] ^= 0xff;
-  g.on_rx(rc_body(mabur::rc::pack_mav(m, other, ctx), t));
+  rx(g, rc_body(mabur::rc::pack_mav(m, other, ctx), t));
   g.tick(t);
   CHECK(g.mav()->stats().drop_auth == 1);
   CHECK(g.mav_take_inbound(buf, sizeof buf) == 0);
@@ -644,7 +647,7 @@ TEST(drone_values_reach_the_client) {
   const auto pkt = param_ext_value_pkt(
       "VENC_MODE", mabur::cfgparam::mav_type(mabur::cfgparam::Type::Str), wire,
       mabur::cfgparam::kCount, static_cast<uint16_t>(mabur::cfgparam::kVencModeRow));
-  g.on_rx(mav_body(g, pkt, 1, t));
+  rx(g, mav_body(g, pkt, 1, t));
   g.tick(t);
   CHECK(g.params()->state().rows[mabur::cfgparam::kVencModeRow].value.s == "60@1920x1080/binned");
   const std::string j = params_json(g.params(), t / 1000);
@@ -666,7 +669,7 @@ TEST(params_json_alive_is_null_until_the_first_heartbeat) {
   REQUIRE(g.params()->state().linked);
   CHECK(params_json(g.params(), t / 1000).find("\"alive\":null") != std::string::npos);
   const auto hb = mav_heartbeat_bytes(1, 191);
-  g.on_rx(mav_body(g, hb, 1, t));
+  rx(g, mav_body(g, hb, 1, t));
   g.tick(t);
   CHECK(params_json(g.params(), t / 1000).find("\"alive\":true") != std::string::npos);
   t += 3'500'000;   // 3.5 s with no further heartbeat
@@ -694,7 +697,7 @@ TEST(new_session_nonce_relists) {
   const auto pkt = param_ext_value_pkt(
       "VENC_MODE", mabur::cfgparam::mav_type(mabur::cfgparam::Type::Str), wire,
       mabur::cfgparam::kCount, static_cast<uint16_t>(mabur::cfgparam::kVencModeRow));
-  g.on_rx(mav_body(g, pkt, 1, t));
+  rx(g, mav_body(g, pkt, 1, t));
   g.tick(t);
   REQUIRE(g.params()->state().rows[mabur::cfgparam::kVencModeRow].have_value);
 
@@ -730,7 +733,7 @@ TEST(vtx_nonce_change_while_linked_relists) {
   const auto pkt = param_ext_value_pkt(
       "VENC_MODE", mabur::cfgparam::mav_type(mabur::cfgparam::Type::Str), wire,
       mabur::cfgparam::kCount, static_cast<uint16_t>(mabur::cfgparam::kVencModeRow));
-  g.on_rx(mav_body(g, pkt, 1, t));
+  rx(g, mav_body(g, pkt, 1, t));
   g.tick(t);
   REQUIRE(g.params()->state().rows[mabur::cfgparam::kVencModeRow].have_value);
 
@@ -805,12 +808,12 @@ TEST(stats_report_drone_low_power) {
   mabur::rc::Telem t;
   t.tlm_seq = 1;
   t.flags = 0x80;
-  g.on_rx(rc_body(mabur::rc::pack_telem(t), 1'000'000));
+  rx(g, rc_body(mabur::rc::pack_telem(t), 1'000'000));
   g.tick(1'000'000);
   CHECK(stats_json(g.stats()).find("\"drone_lp\":true") != std::string::npos);
   t.tlm_seq = 2;
   t.flags = 0;
-  g.on_rx(rc_body(mabur::rc::pack_telem(t), 2'000'000));
+  rx(g, rc_body(mabur::rc::pack_telem(t), 2'000'000));
   g.tick(2'000'000);
   CHECK(stats_json(g.stats()).find("\"drone_lp\":false") != std::string::npos);
   g.tick(2'000'000 + 3'500'000);   // 3.5 s past the last Telem: stale
@@ -951,7 +954,7 @@ TEST(gs_mode_shows_osd_before_session) {
   io.on_osd = collect(pubs);
   WebGs g(cfg(), 136, 40, {}, 0, io);
   const uint64_t t = 1'000'000;
-  for (const auto& b : msp_bodies("GS", t)) { g.on_rx(b); g.tick(t); }
+  for (const auto& b : msp_bodies("GS", t)) { rx(g, b); g.tick(t); }
   CHECK(!g.stats().peer_acked);   // no DISC_ACK yet: rendezvous starts in SESSION, so peer_acked is the gate
   REQUIRE(pubs.size() == 1);
   CHECK(pubs[0].cells[1] == 'S');
@@ -1052,7 +1055,7 @@ TEST(gs_roster_version_mismatch_stops_the_search) {
   REQUIRE(r.g->channel_core() != nullptr);
   r.ticks(5);
   REQUIRE(r.g->channel_core()->lease_state() == maburgs::LeaseState::Search);
-  r.g->on_rx(rc_body(other_version_ack(*r.g, r.c.link.key, static_cast<double>(r.t) / 1000.0),
+  rx(*r.g, rc_body(other_version_ack(*r.g, r.c.link.key, static_cast<double>(r.t) / 1000.0),
                      r.t, 40));
   r.ticks(100);   // 1 s: inside the mismatch hold
   REQUIRE(r.g->vrx()->version_mismatch());
@@ -1089,7 +1092,7 @@ static void interfere_one_card(GsRig& r, int windows) {
     r.card.fr.foreign += 40;
     for (int i = 0; i < r.c.hop.window_ms / 10 + 1; ++i) {
       r.g->vrx()->on_video(static_cast<double>(r.t) / 1000.0);   // keep SESSION alive (no drone here)
-      r.g->on_rx(telem_body(tlm_seq++, r.t));
+      rx(*r.g, telem_body(tlm_seq++, r.t));
       r.ticks(1);
     }
   }
@@ -1334,7 +1337,7 @@ void ack_with_nonce(WebGs& g, uint32_t vtx_nonce, uint64_t t_us) {
   ack.vtx_nonce = vtx_nonce;
   ack.channel = g.vrx()->proposal();
   ack.seq = g.vrx()->stamp_disc(static_cast<double>(t_us) / 1000.0);
-  g.on_rx(rc_body(mabur::rc::pack_disc_ack(ack), t_us));
+  rx(g, rc_body(mabur::rc::pack_disc_ack(ack), t_us));
   g.tick(t_us);
 }
 uint32_t last_counter(const std::vector<std::vector<uint8_t>>& sent) {
@@ -1416,9 +1419,9 @@ TEST(gs_nack_stats_block_tracker_counters_and_drone_telem_once_per_tlm_seq) {
   CHECK(st.nack->settle_ms <= c.link.nack.settle_max_ms);
   // Telem is repeated per record on the sideport; here the drone's per-period
   // counters are summed once per tlm_seq (as flightreport.py does).
-  g.on_rx(telem_nack_body(7, 3, 5, 1, t += 1000));
-  g.on_rx(telem_nack_body(7, 3, 5, 1, t += 1000));   // same period again: not re-added
-  g.on_rx(telem_nack_body(8, 1, 2, 0, t += 1000));
+  rx(g, telem_nack_body(7, 3, 5, 1, t += 1000));
+  rx(g, telem_nack_body(7, 3, 5, 1, t += 1000));   // same period again: not re-added
+  rx(g, telem_nack_body(8, 1, 2, 0, t += 1000));
   g.tick(t);
   const auto s2 = g.stats();
   REQUIRE(s2.nack.has_value());

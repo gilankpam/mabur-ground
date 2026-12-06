@@ -55,7 +55,7 @@ class Spotter final : public Engine {
   Spotter& operator=(const Spotter&) = delete;
 
   void begin_pass(uint64_t now_us) override;
-  void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us = 0) override;
+  void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) override;
   void tick(uint64_t now_us) override;
   Stats stats() override;
   // Video-tail resets so far (drone restarts).
