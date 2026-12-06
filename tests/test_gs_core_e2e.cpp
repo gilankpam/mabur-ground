@@ -296,7 +296,9 @@ struct Rig {
   mabur::Config dcfg = drone_cfg();
   LoopActuator act;
   std::unique_ptr<RcAgent> agent = std::make_unique<RcAgent>(dcfg, act);
-  uint16_t tlm_seq = 0;
+  // The first drone has flown a while: its Telem sequence is past the
+  // restart detector's tolerance, so a restart (from 0) is a step back.
+  uint16_t tlm_seq = 500;
   uint32_t mav_up_counter = 0;
   uint64_t next_agent_tick = 0, next_telem = 0;
   std::vector<RcAgent::MavCheck> drone_mav_checks;
@@ -308,6 +310,7 @@ struct Rig {
   bool no_drone = false;
   int host_reports_dead = -1;  // step() reports this card dead before begin_pass
   int mute_card = -1;          // the air reaches the GS on the other card only
+  bool dump_next = false;      // the next tick runs with dump_now
 
   // The air.
   std::deque<std::vector<uint8_t>> to_gs;      // drone frames, delivered next pass
@@ -499,12 +502,13 @@ struct Rig {
   }
 
   size_t sent_total() const { return cards[0].sent.size() + cards[1].sent.size(); }
-  int sent_of_type(int type) const {
+  int sent_of_type_on(int card_i, int type) const {
     int n = 0;
-    for (const auto& c : cards)
-      for (const auto& b : c.sent) n += rc::frame_type(b.data(), b.size()) == type ? 1 : 0;
+    for (const auto& b : cards[static_cast<size_t>(card_i)].sent)
+      n += rc::frame_type(b.data(), b.size()) == type ? 1 : 0;
     return n;
   }
+  int sent_of_type(int type) const { return sent_of_type_on(0, type) + sent_of_type_on(1, type); }
 
   // One 10 ms host pass.
   void step() {
@@ -523,7 +527,8 @@ struct Rig {
     // the session's closing message rightly leaves in this same tick.
     const bool silent = core.calibration().radio_silent(clk.now_ms());
     const size_t sent_before = sent_total();
-    core.tick(clk.now_ms(), false);
+    core.tick(clk.now_ms(), dump_next);
+    dump_next = false;
     for (int c = 0; c < 2; ++c) {
       auto& sent = card(c).sent;
       for (; forwarded[static_cast<size_t>(c)] < sent.size(); ++forwarded[static_cast<size_t>(c)])
@@ -556,6 +561,13 @@ struct Rig {
     size_t n = 0;
     for (const auto& l : lines) n += l.rfind("stats: ", 0) == 0 ? 0 : 1;
     return n;
+  }
+  // The index of the first line at or after `from` that contains `s`;
+  // lines.size() when there is none.
+  size_t line_at(const std::string& s, size_t from) const {
+    for (size_t i = from; i < lines.size(); ++i)
+      if (lines[i].find(s) != std::string::npos) return i;
+    return lines.size();
   }
   bool has_line(const std::string& s) const {
     for (const auto& l : lines)
@@ -684,10 +696,11 @@ TEST(a_dead_card_moves_tx_to_the_other) {
   r.card(tx).is_alive = false;
   r.host_reports_dead = tx;
   r.mute_card = tx;
-  const size_t before = r.card(other).sent.size();
+  const int rcfs_before = r.sent_of_type_on(other, rc::T_RCF);
   r.run_ms(5000);
   CHECK(r.stats().tx_card == other);
-  CHECK(r.card(other).sent.size() > before);
+  // RCFs, not just sends: the SESSION keep-alive DISC goes to both cards.
+  CHECK(r.sent_of_type_on(other, rc::T_RCF) > rcfs_before);
   CHECK(r.stats().in_session);
 }
 
@@ -727,6 +740,49 @@ TEST(logs_can_be_swapped_between_ticks) {
   CHECK(scan.late == 0);
 }
 
+// maburgs opens and closes its debug-log session from poll_ctl (a live
+// debug_log.enable), inside tick: it nulls the pointers, then frees the logs.
+// Here the logs are freed in the next poll_ctl, so a row written through a
+// pointer the core held past the null lands in the file (a late row) rather
+// than in freed memory.
+TEST(logs_can_be_opened_and_closed_from_a_host_callback) {
+  Rig r;
+  r.link_up();
+  std::unique_ptr<ScratchLogs> l;
+  bool open = true, close = false;
+  uint64_t t_close = 0;
+  r.host.poll_ctl = [&](uint64_t now_ms) {
+    if (open) {
+      l = std::make_unique<ScratchLogs>(MABUR_TEST_SCRATCH_DIR, r.core.ctl_header());
+      r.logs = l->pointers();
+      open = false;
+    } else if (close) {
+      t_close = now_ms;
+      r.logs = {};
+      close = false;
+    } else if (l && !r.logs.ctl) {
+      l.reset();  // the writer flushes and closes the files
+    }
+  };
+  r.run_ms(2500);
+  REQUIRE(l != nullptr);
+  close = true;
+  r.dump_next = true;  // the closing tick also writes a ctl.log S row after poll_ctl
+  r.step();
+  r.step();
+  REQUIRE(l == nullptr);
+  r.run_ms(1000);
+  const std::string dir = std::string(MABUR_TEST_SCRATCH_DIR) + "/gs_core_e2e/";
+  const LogRows ctl = log_rows(dir + "ctl.log", t_close);
+  CHECK(ctl.n > 0);
+  CHECK(ctl.late == 0);
+  const LogRows scan = log_rows(dir + "scan.log", t_close);
+  CHECK(scan.n_of('V') > 0);
+  CHECK(scan.late == 0);
+}
+
+// A restart quick enough to answer the SESSION keep-alive inside
+// link_lost_ms: the GS adopts the new drone without leaving SESSION.
 TEST(drone_restart_drops_the_half_frame_and_relinks) {
   Rig r;
   r.link_up();
@@ -745,6 +801,37 @@ TEST(drone_restart_drops_the_half_frame_and_relinks) {
   REQUIRE(r.stats().in_session);
   r.feed_video(10);
   CHECK(r.rec.n_complete() > complete);  // video flows under the new session
+  CHECK(r.drone_restarts == 1);
+}
+
+// A drone silent for longer than link_lost_ms (a maburd restart): the link
+// drops to BEACONING, the video tail goes off and on again.
+TEST(a_silent_drone_restart_drops_the_session_and_relinks) {
+  Rig r;
+  r.link_up();
+  r.feed_video(10);
+  r.feed_half_an_au();
+  REQUIRE(r.rec.begins == 11);  // the half frame is being assembled
+  const int complete = r.rec.n_complete();
+  const size_t at_silence = r.lines.size();
+  r.no_drone = true;  // the old maburd is gone: it neither hears nor sends
+  r.run_ms(1500);     // past link_lost_ms
+  const size_t off = r.line_at("maburgs: video tail -> off (no session)", at_silence);
+  REQUIRE(off < r.lines.size());
+  CHECK(!r.stats().in_session);
+  r.replace_drone();
+  r.no_drone = false;
+  r.run_until([&] {
+    return r.agent->state() == RcAgent::State::LINKED && r.stats().in_session;
+  }, 30000);
+  REQUIRE(r.stats().in_session);
+  CHECK(r.line_at("maburgs: video tail -> frame wire", off) < r.lines.size());
+  CHECK(r.rec.n_complete() == complete);  // the half frame never left as complete
+  REQUIRE(r.rec.complete.size() == 11);
+  CHECK(!r.rec.complete.back());
+  r.feed_video(10);
+  CHECK(r.rec.n_complete() > complete);  // video flows under the new session
+  CHECK(r.drone_restarts == 1);
 }
 
 TEST(unlinked_core_only_beacons) {
