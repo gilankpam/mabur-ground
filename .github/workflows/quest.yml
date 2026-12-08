@@ -8,6 +8,8 @@ on:
       - 'web/ui/**'
       - 'web/src/**'
       - 'gs/src/**'
+      - 'gs/core_sources.cmake'
+      - 'gs/player/**'
       - 'gs/bundle/**'
       - 'third_party/mabur'
       - '.github/workflows/quest.yml'
@@ -17,6 +19,8 @@ on:
       - 'web/ui/**'
       - 'web/src/**'
       - 'gs/src/**'
+      - 'gs/core_sources.cmake'
+      - 'gs/player/**'
       - 'gs/bundle/**'
       - 'third_party/mabur'
       - '.github/workflows/quest.yml'
@@ -41,18 +45,18 @@ jobs:
           ref: ${{ steps.pin.outputs.devourer }}
           path: devourer
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: mabur-ground/web/ui/package-lock.json
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
 
       - name: Install Android NDK and CMake
         run: |
@@ -66,15 +70,15 @@ jobs:
           node --test web/tests/*.test.mjs
           npm run --prefix web/ui build:quest
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.7'
 
       - name: Build Quest Debug APK
         working-directory: mabur-ground/quest
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug -PskipUiBuild=true --no-daemon
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: mabur-quest-debug
           path: mabur-ground/quest/app/build/outputs/apk/debug/app-debug.apk
