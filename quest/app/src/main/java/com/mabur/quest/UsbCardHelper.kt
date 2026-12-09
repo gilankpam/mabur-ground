@@ -47,6 +47,10 @@ class UsbCardHelper(
             return (d.vendorId == 0x0bda || d.vendorId == 0x2357) && hasVendorInterface(d)
         }
 
+        // Granted devices in device-list order, at most max.
+        fun planCards(devices: List<String>, granted: Set<String>, max: Int): List<String> =
+            devices.filter { it in granted }.take(max)
+
         fun describe(d: UsbDevice): String {
             val prod = d.productName?.takeIf { it.isNotBlank() } ?: "Realtek USB"
             return "$prod (%04x:%04x)".format(d.vendorId, d.productId)
@@ -55,8 +59,8 @@ class UsbCardHelper(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-    private var connection: UsbDeviceConnection? = null
-    private var pendingCallback: ((Int?, String?) -> Unit)? = null
+    private val connections = mutableListOf<UsbDeviceConnection>()
+    private var pendingPerm: ((granted: Boolean) -> Unit)? = null
     private var registered = false
 
     private val receiver = object : BroadcastReceiver() {
@@ -71,18 +75,9 @@ class UsbCardHelper(
                     }
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     Log.i(TAG, "USB permission result: granted=$granted dev=${dev?.let { describe(it) }}")
-                    val cb = pendingCallback
-                    pendingCallback = null
-                    if (granted && dev != null) {
-                        val fd = openDeviceFd(dev)
-                        if (fd != null) {
-                            cb?.invoke(fd, null)
-                        } else {
-                            cb?.invoke(null, "Failed to open USB device ${describe(dev)}.")
-                        }
-                    } else {
-                        cb?.invoke(null, "USB permission denied — accept the prompt on Quest and press Connect.")
-                    }
+                    val cb = pendingPerm
+                    pendingPerm = null
+                    cb?.invoke(granted && dev != null)
                     notifyCurrent()
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED,
@@ -131,33 +126,70 @@ class UsbCardHelper(
         onStatusChanged(dev != null, dev?.let { describe(it) } ?: "")
     }
 
-    fun requestAndOpenFd(callback: (Int?, String?) -> Unit) {
-        val dev = findDevice()
-        if (dev == null) {
+    // Asks permission for each supported card one at a time (the next dialog
+    // after the previous answer), then opens the granted ones. A denied card is
+    // skipped; a granted card that will not open fails the call. err is set
+    // only when fds is empty.
+    fun requestAndOpenAll(max: Int, callback: (fds: IntArray, err: String?) -> Unit) {
+        close()
+        val devices = usbManager.deviceList.values.filter { isSupported(it) }
+        if (devices.isEmpty()) {
             val attached = describeAllAttached()
             Log.w(TAG, "No supported USB Wi-Fi dongle found (attached: $attached)")
             notifyCurrent()
-            val msg = if (attached == "none") {
-                "No RTL8812EU/8812AU/8812CU/8821AU card found — plug it in via USB-C and press Connect."
-            } else {
-                "No supported Realtek/TP-Link Wi-Fi adapter found (USB attached: $attached)."
-            }
-            callback(null, msg)
+            callback(
+                IntArray(0),
+                if (attached == "none") {
+                    "No RTL8812EU/8812AU/8812CU/8821AU card found — plug it in via USB-C and press Connect."
+                } else {
+                    "No supported Realtek/TP-Link Wi-Fi adapter found (USB attached: $attached)."
+                }
+            )
             return
         }
-        if (usbManager.hasPermission(dev)) {
-            Log.i(TAG, "Opening already-permitted USB device ${describe(dev)}")
-            val fd = openDeviceFd(dev)
-            if (fd != null) {
-                callback(fd, null)
-            } else {
-                Log.e(TAG, "usbManager.openDevice returned null for ${describe(dev)}")
-                callback(null, "Failed to open USB device ${describe(dev)}.")
+        val granted = mutableSetOf<String>()
+        fun finish() {
+            val plan = planCards(devices.map { it.deviceName }, granted, max)
+            val fds = IntArray(plan.size)
+            for ((i, name) in plan.withIndex()) {
+                val dev = devices.first { it.deviceName == name }
+                val fd = openDeviceFd(dev)
+                if (fd == null) {
+                    Log.e(TAG, "usbManager.openDevice returned null for ${describe(dev)}")
+                    close()
+                    callback(IntArray(0), "Failed to open USB device ${describe(dev)}.")
+                    return
+                }
+                fds[i] = fd
             }
-            return
+            notifyCurrent()
+            callback(
+                fds,
+                if (fds.isEmpty()) "USB permission denied — accept the prompt on Quest and press Connect." else null
+            )
         }
-        Log.i(TAG, "Requesting Android USB permission for ${describe(dev)}")
-        pendingCallback = callback
+        fun next(i: Int) {
+            if (i >= devices.size || granted.size >= max) return finish()
+            val dev = devices[i]
+            if (usbManager.hasPermission(dev)) {
+                granted.add(dev.deviceName)
+                return next(i + 1)
+            }
+            Log.i(TAG, "Requesting Android USB permission for ${describe(dev)}")
+            pendingPerm = { ok ->
+                if (ok) granted.add(dev.deviceName) else Log.w(TAG, "USB permission denied for ${describe(dev)}")
+                next(i + 1)
+            }
+            requestPermission(dev) { msg ->
+                pendingPerm = null
+                Log.e(TAG, msg)
+                next(i + 1)
+            }
+        }
+        next(0)
+    }
+
+    private fun requestPermission(dev: UsbDevice, onFail: (String) -> Unit) {
         val flags = when {
             Build.VERSION.SDK_INT >= 34 ->
                 PendingIntent.FLAG_MUTABLE or
@@ -173,27 +205,25 @@ class UsbCardHelper(
                 val pi = PendingIntent.getBroadcast(context, 0, permIntent, flags)
                 usbManager.requestPermission(dev, pi)
             } catch (e: Exception) {
-                Log.e(TAG, "usbManager.requestPermission failed", e)
-                val cb = pendingCallback
-                pendingCallback = null
-                cb?.invoke(null, "USB permission request failed: ${e.message}")
+                onFail("usbManager.requestPermission failed: ${e.message}")
             }
         }
     }
 
     private fun openDeviceFd(dev: UsbDevice): Int? {
-        close()
         val conn = usbManager.openDevice(dev) ?: return null
-        connection = conn
+        connections.add(conn)
         Log.i(TAG, "Opened USB fd=${conn.fileDescriptor} for ${describe(dev)}")
         return conn.fileDescriptor
     }
 
     fun close() {
-        try {
-            connection?.close()
-        } catch (_: Exception) {
+        for (c in connections) {
+            try {
+                c.close()
+            } catch (_: Exception) {
+            }
         }
-        connection = null
+        connections.clear()
     }
 }

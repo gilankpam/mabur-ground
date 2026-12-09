@@ -82,7 +82,11 @@ adapters alongside the CPE510 relay:
   `RadioFrontend::Cfg::usb_fd`, which
   wraps it via `libusb_wrap_sys_device` with
   `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` (`gs/src/radio_frontend.cpp`). Use a
-  powered USB-C OTG hub for high-draw adapters.
+  powered USB-C OTG hub for high-draw adapters. Cards are granted one at a
+  time, one permission dialog per card not yet permitted (the spotter asks
+  only until it has one); a card you deny is skipped. A granted card that
+  fails to open fails the session with an error naming it (`USB card N ...`).
+  A card pulled mid-session stays dropped until the next Connect.
 - **CPE510 relay**: connects over native UDP (`RemoteCard` +
   `open_udp_transport`, default port `8310`).
 

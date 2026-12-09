@@ -31,4 +31,14 @@ TEST(gs_with_nothing_picks_nothing) {
   CHECK(!p.relay);
 }
 
+TEST(all_cards_opened_is_no_failure) {
+  CHECK(card_open_failure({"", ""}).empty());
+  CHECK(card_open_failure({}).empty());
+}
+
+TEST(a_card_that_fails_to_open_names_the_card) {
+  CHECK(card_open_failure({"", "claim failed rc=-3"}) == "USB card 2 failed to open: claim failed rc=-3");
+  CHECK(card_open_failure({"no device"}) == "USB card 1 failed to open: no RTL card");
+}
+
 MTEST_MAIN

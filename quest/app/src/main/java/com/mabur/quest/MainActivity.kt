@@ -380,6 +380,7 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
     }
 
     private fun mapCoreError(reason: String): String = when {
+        reason.startsWith("USB card ") -> reason
         reason.contains("no RTL card") -> "No RTL8812EU/8812AU/8812CU/8821AU card found — plug it in via USB-C and press Connect."
         reason.contains("claim failed") -> "Card busy or permission denied. Replug the dongle and press Connect."
         reason.contains("card lost") -> "Card lost (unplugged?). Press Connect to restart."
@@ -402,12 +403,13 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
         if (relay.isBlank()) {
             onSessionState("connecting", mode, ch, w)
             try {
-                usbHelper.requestAndOpenFd { fd, err ->
-                    if (fd == null) {
+                val max = if (mode == "gs") Int.MAX_VALUE else 1
+                usbHelper.requestAndOpenAll(max) { fds, err ->
+                    if (fds.isEmpty()) {
                         onError(err ?: "No RTL8812EU/8812AU/8812CU/8821AU card found or USB permission denied.")
-                        return@requestAndOpenFd
+                        return@requestAndOpenAll
                     }
-                    bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, "", intArrayOf(fd))
+                    bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, "", fds)
                 }
             } catch (e: Exception) {
                 Log.e("mabur_usb", "connect USB exception", e)
@@ -635,10 +637,10 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
 
     override fun requestUsbPermission() {
         try {
-            usbHelper.requestAndOpenFd { fd, err ->
+            usbHelper.requestAndOpenAll(Int.MAX_VALUE) { fds, err ->
                 usbHelper.close()
                 usbHelper.notifyCurrent()
-                if (fd == null && err != null) {
+                if (fds.isEmpty() && err != null) {
                     Log.w("mabur_usb", "requestUsbPermission: $err")
                 }
             }

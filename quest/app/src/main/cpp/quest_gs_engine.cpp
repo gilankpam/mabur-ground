@@ -696,13 +696,13 @@ void QuestGsEngine::run(StartOpts opts) {
   }
 
   // The roster: USB cards first, then the relay. A USB card that does not
-  // open is skipped; the session needs at least one card.
+  // open fails the session.
   maburgs::BodyQueue q;
   std::vector<std::unique_ptr<maburgs::LinkCard>> cards;
   auto stopCards = [&] {
     for (auto& c : cards) c->stop();
   };
-  std::string usbErr;
+  std::vector<std::string> openErrors;
   for (const int fd : pick.usb_fds) {
     maburgs::RadioFrontend::Cfg fc;
     fc.ids = kCards;
@@ -713,12 +713,17 @@ void QuestGsEngine::run(StartOpts opts) {
     fc.usb_late_gauge = cards.empty();  // only the first USB card's gauge is drained (stats line)
     auto fe = std::make_unique<maburgs::RadioFrontend>(fc, q);
     if (!fe->open_and_start()) {
-      const std::string& e = fe->open_error();
-      usbErr = (e == "no device") ? "no RTL card" : e;
-      LOGE("RadioFrontend fd %d failed: %s", fd, usbErr.c_str());
-      continue;
+      LOGE("RadioFrontend fd %d failed: %s", fd, fe->open_error().c_str());
+      openErrors.push_back(fe->open_error().empty() ? "open failed" : fe->open_error());
+      break;
     }
+    openErrors.emplace_back();
     cards.push_back(std::move(fe));
+  }
+  if (const std::string bad = card_open_failure(openErrors); !bad.empty()) {
+    stopCards();
+    failStart(bad);
+    return;
   }
   const int nUsb = static_cast<int>(cards.size());
   if (pick.relay) {
@@ -766,7 +771,7 @@ void QuestGsEngine::run(StartOpts opts) {
     cards.push_back(std::move(card));
   }
   if (cards.empty()) {
-    failStart(usbErr.empty() ? "no radio" : usbErr);
+    failStart("no radio");
     return;
   }
 

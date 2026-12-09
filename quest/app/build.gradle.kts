@@ -93,4 +93,5 @@ dependencies {
   implementation("org.khronos.openxr:openxr_loader_for_android:1.0.34")
   implementation("androidx.core:core-ktx:1.13.1")
   implementation("androidx.webkit:webkit:1.11.0")
+  testImplementation("junit:junit:4.13.2")
 }
