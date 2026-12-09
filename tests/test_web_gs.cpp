@@ -700,19 +700,20 @@ TEST(param_set_reaches_the_client) {
   CHECK(r.has_log("maburgs: vtx set VENC_MODE 90@1920x1080/binned"));
 }
 
-// drone_lp (Telem flags bit7, low_power): true/false while the Telem that
-// set it is <= 3 s old on the pass clock, else null -- never left pointing
-// at a drone that went quiet.
-TEST(stats_report_drone_low_power) {
+// The snapshot hands out the drone's Telem and its GS arrival stamp (the
+// reader decides low power and staleness from them).
+TEST(stats_carry_telem_flags_and_rx_stamp) {
   GsRig r(40, true);
   mabur::rc::Telem t;
   t.tlm_seq = 1;
   t.flags = 0x80;
   r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
+  uint64_t first_rx_ms = 0;
   {
     const auto st = r.g->stats();
     REQUIRE(st.in.telem.has_value());
     CHECK((st.in.telem->flags & 0x80) != 0);
+    first_rx_ms = st.in.telem_rx_ms;
   }
   r.ticks(100);
   t.tlm_seq = 2;
@@ -721,10 +722,8 @@ TEST(stats_report_drone_low_power) {
   const auto fresh = r.g->stats();
   REQUIRE(fresh.in.telem.has_value());
   CHECK((fresh.in.telem->flags & 0x80) == 0);
-  r.ticks(350);                               // 3.5 s past the last Telem: stale
-  const auto stale = r.g->stats();
-  // The snapshot hands out the Telem and its arrival stamp; staleness is the reader's.
-  CHECK(stale.in.telem_rx_ms == fresh.in.telem_rx_ms);
+  CHECK(fresh.in.telem->tlm_seq == 2);
+  CHECK(fresh.in.telem_rx_ms > first_rx_ms);  // the stamp follows the newer Telem
 }
 
 // ---- the OSD ----
@@ -874,12 +873,12 @@ TEST(engine_extras_are_a_fragment_the_line_can_take) {
   EngineStats s; s.peer_acked = true; s.follow_state = "locked"; s.follows = 3;
   const auto j = nlohmann::json::parse("{\"v\":1" + engine_extras_json(s) + "}");
   CHECK(j["peer_acked"] == true);
-  CHECK(j["snr_db"].is_null());                     // NaN
+  CHECK(j.contains("snr_db") && j["snr_db"].is_null());   // NaN dumps as null
   CHECK(j["follow_state"] == "locked" && j["follows"] == 3);
   CHECK(j["rc_version"] == mabur::rc::RC_VERSION);
   CHECK(j["mode"] == "gs");
 }
-// Revert: writing NaN as a number -> parse throws.
+// Revert: dropping snr_db from engine_extras_json -> contains() fails (a missing key would also read null through operator[]).
 
 TEST(relay_stats_fields_keeps_the_page_keys) {
   maburgs::RelayStatsIn r;

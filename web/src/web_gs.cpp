@@ -245,12 +245,11 @@ EngineStats WebGs::stats() {
 std::string engine_extras_json(const EngineStats& s) {
   nlohmann::json j;
   auto opt = [&](const char* k, const auto& v) { j[k] = v ? nlohmann::json(*v) : nlohmann::json(nullptr); };
-  auto num = [](double v) { return std::isnan(v) ? nlohmann::json(nullptr) : nlohmann::json(v); };
   j["mode"] = s.mode == Mode::Gs ? "gs" : "spotter";
   j["peer_acked"] = s.peer_acked;
   j["rc_version"] = mabur::rc::RC_VERSION;   // ours, for the page to say which side is older
-  j["snr_db"] = num(s.snr_db);
-  j["rssi_dbm"] = num(s.rssi_dbm);
+  j["snr_db"] = s.snr_db;   // NaN dumps as null
+  j["rssi_dbm"] = s.rssi_dbm;
   j["sends"] = s.sends;
   j["rcf_sent"] = s.rcf_sent;
   j["nack_sent"] = s.nack_sent;

@@ -169,7 +169,7 @@ EngineStats Spotter::stats() {
   in.stall_resets = fs.stall_resets();
   in.slice_salvaged = fs.slice_salvaged();
   s.aus_truncated_base = aus_truncated_base_;
-  // shortcut: the card-row fill is GsCore::fill_stats's, share it when maburgs is next gated.
+  // shortcut: the card-row and stream-row fills are GsCore::fill_stats's, share it when maburgs is next gated.
   // One row on the receive path's one card (a replay has no card: always up).
   const auto& t = rx_.agg().card(0);
   maburgs::StatsCardIn ci;
@@ -209,6 +209,28 @@ EngineStats Spotter::stats() {
     cls.evm_b_has = tcls.evm_b_has;
   }
   in.cards.push_back(ci);
+  for (int sid = 0; sid < 2; ++sid) {
+    const auto st = rx_.agg().decoder().stats(sid);
+    auto& o = in.streams[static_cast<size_t>(sid)];
+    o.bodies = st.bodies;
+    o.subblocks_failed = st.subblocks_failed;
+    o.bodies_corrupt = st.bodies_corrupt;
+    o.subblocks_salvaged = st.subblocks_salvaged;
+    o.arr_salvage_only = st.arr_salvage_only;
+    o.syms_recovered = st.syms_recovered;
+    o.syms_recovered_arrived = st.syms_recovered_arrived;
+    o.syms_abandoned = st.syms_abandoned;
+    o.syms_abandoned_stale = st.syms_abandoned_stale;
+    o.symbols_in = st.symbols_in;
+    o.symbols_stale = st.symbols_stale;
+    o.symbols_bad_cfg = st.symbols_bad_cfg;
+    o.rows_in_flight = st.rows_in_flight;
+    o.arr_expected = st.arr_expected;
+    o.arr_arrived = st.arr_arrived;
+    o.arr_expected_stale = st.arr_expected_stale;
+    o.arr_arrived_stale = st.arr_arrived_stale;
+    o.arr_late = st.arr_late;
+  }
   if (telem_) {
     in.telem = telem_;
     in.telem_rx_ms = telem_rx_ms_;

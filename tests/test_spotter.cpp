@@ -510,8 +510,10 @@ TEST(a_spotter_fills_its_card_row_and_channel) {
   CHECK(st.in.cards.size() == 1 && st.in.cards[0].frames == 20 && st.in.cards[0].up);
   CHECK(st.in.channel == r.card.channel());
   CHECK(!st.in.ctl && !st.in.in_session);
+  CHECK(st.in.streams[0].bodies > 0);   // the aggregator's decoder saw the base stream
 }
-// Revert: leaving in.cards empty -> the size check fires.
+// Revert: leaving in.cards empty -> the size check fires; dropping the
+// streams loop -> the streams[0].bodies check fires.
 
 TEST(follow_fields_are_the_rosters_only) {
   SpotRig r(40);
