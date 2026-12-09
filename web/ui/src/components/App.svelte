@@ -9,28 +9,8 @@
   import FloatStats from './FloatStats.svelte';
   import ConfigSide from './ConfigSide.svelte';
   import VtxPanel from './VtxPanel.svelte';
-  import CalPanel from './CalPanel.svelte';
-  import OtaPanel from './OtaPanel.svelte';
-  import QuestSidepane from './QuestSidepane.svelte';
   import { ui, reloadToConfig, relaySavedAtLoad, storageSafe, saveForConnect, applyCfg, loadKeyFile, clearKey,
     osdFontList } from '../lib/ui.svelte.js';
-  import { isQuestHost, defaultQuestState, createQuestController, clampGogglesFov, QUEST_DEFAULT_FOV_DEG } from '../lib/quest_bridge.js';
-  import {
-    ArmRecord,
-    ARM_ACTION,
-    DEFAULT_DISARM_STOP_S,
-    normalizeDisarmStopS,
-    armStateFromCore,
-    armStateMissingWarning,
-  } from '../lib/arm_record.mjs';
-  import { defaultCalState, formatCalReport } from '../lib/cal_view.mjs';
-  import {
-    defaultOtaState,
-    defaultOtaCheck,
-    defaultOtaDownload,
-    otaProgressInfo,
-  } from '../lib/ota_view.mjs';
-  import { copyStatsPayload, copyText } from '../lib/logic.mjs';
   import { Session, WORKER_FAILED, isWindowWorkerFailure } from '../lib/session.js';
   import { VideoPipeline } from '../lib/video.js';
   import { Telemetry } from '../lib/telemetry.js';
@@ -38,7 +18,7 @@
   import { RecClock, formatClock } from '../lib/rec.js';
   import { layoutMode, keyAction, isMobile, uiFrame } from '../lib/layout.js';
   import { sessionBlocker, sessionArgs, saveRememberedChannel, pageWidth } from '../lib/config.js';
-  import { relayTarget, relayFieldVisible, keyFingerprint, USB_FILTERS, isCardVendor } from '../lib/logic.mjs';
+  import { relayTarget, relayFieldVisible, keyFingerprint, USB_FILTERS, isCardVendor, copyText } from '../lib/logic.mjs';
   import { connectRelay, lnaQuery, probeRelay } from '../lib/relay_connect.js';
   import { effectiveTarget, targetCovers, recFileName, sessionRec, LocalRecRate, vtxRecReady, localRecReady,
     recGate, recTitle as recTitleText, headroomWarning, formatBytes, listRecordings, downloadRecording,
@@ -58,100 +38,11 @@
   const recClock = new RecClock();
   const wake = new ScreenWake();
 
-  const questMode = isQuestHost();
-  function loadBoolPref(key, fallback) {
-    try {
-      const v = localStorage.getItem(key);
-      return v === null ? fallback : v === '1';
-    } catch {
-      return fallback;
-    }
-  }
-  function saveBoolPref(key, val) {
-    try { localStorage.setItem(key, val ? '1' : '0'); } catch {}
-  }
-  function loadLinkStatsMode() {
-    try {
-      const v = localStorage.getItem('mabur.quest.linkStatsMode');
-      if (v === 'off' || v === 'fpv' || v === 'window') return v;
-    } catch {}
-    return 'fpv';
-  }
-  function loadGogglesFovDeg() {
-    try {
-      const v = localStorage.getItem('mabur.quest.gogglesFovDeg');
-      return v === null ? QUEST_DEFAULT_FOV_DEG : clampGogglesFov(v);
-    } catch {}
-    return QUEST_DEFAULT_FOV_DEG;
-  }
-  function loadDisarmStopS() {
-    try {
-      return normalizeDisarmStopS(localStorage.getItem('mabur.quest.disarmStopS'));
-    } catch {}
-    return DEFAULT_DISARM_STOP_S;
-  }
-  const initLinkStatsMode = loadLinkStatsMode();
-  let quest = $state({
-    ...defaultQuestState(),
-    dvrBurnOsd: loadBoolPref('mabur.quest.dvrBurnOsd', true),
-    recordOnArm: loadBoolPref('mabur.quest.recordOnArm', false),
-    disarmStopS: loadDisarmStopS(),
-    linkStatsOnFpv: initLinkStatsMode === 'fpv',
-    linkStatsFloating: initLinkStatsMode === 'window',
-    gogglesFovDeg: loadGogglesFovDeg(),
-  });
-  const armRec = new ArmRecord();
-  function setGogglesFov(deg) {
-    const next = clampGogglesFov(deg);
-    try { localStorage.setItem('mabur.quest.gogglesFovDeg', String(next)); } catch {}
-    quest = { ...quest, gogglesFovDeg: next };
-    questCtl.setGogglesFov(next);
-  }
-  function setDvrBurnOsd(on) {
-    const next = Boolean(on);
-    saveBoolPref('mabur.quest.dvrBurnOsd', next);
-    quest = { ...quest, dvrBurnOsd: next, burnDvrError: null };
-  }
-  function setRecordOnArm(on) {
-    const next = Boolean(on);
-    saveBoolPref('mabur.quest.recordOnArm', next);
-    quest = { ...quest, recordOnArm: next };
-  }
-  function setDisarmStopS(sec) {
-    const next = normalizeDisarmStopS(sec);
-    try { localStorage.setItem('mabur.quest.disarmStopS', String(next)); } catch {}
-    quest = { ...quest, disarmStopS: next };
-  }
-  function setLinkStatsMode(mode) {
-    const next = mode === 'off' || mode === 'window' ? mode : 'fpv';
-    try { localStorage.setItem('mabur.quest.linkStatsMode', next); } catch {}
-    const onFpv = next === 'fpv';
-    const onWin = next === 'window';
-    quest = { ...quest, linkStatsOnFpv: onFpv, linkStatsFloating: onWin };
-    if (onFpv) {
-      questCtl.setLinkStatsOnFpv(true);
-    } else if (onWin) {
-      questCtl.setLinkStatsFloating(true);
-    } else {
-      questCtl.setLinkStatsOnFpv(false);
-      questCtl.setLinkStatsFloating(false);
-    }
-  }
-  let calState = $state(defaultCalState());
-  let calCopyMsg = $state('');
-  let otaState = $state(defaultOtaState());
-  let otaCheckState = $state(defaultOtaCheck());
-  let otaDlState = $state(defaultOtaDownload());
-  let calCopyTimer = null;
-  let questVideo = { page: null, seg: { w1: {}, w60: {} }, videoSize: null, colour: null,
-    hitches60: 0, hitchesTotal: 0, phase: null, spark: [] };
-
   let recItems = $state([]), recStorage = $state(''), recWarn = $state(null), opfsOk = $state(true);
   let lrec = $state.raw(null);
   const lrecRate = new LocalRecRate();
   let persistAsked = false;
   async function refreshRecordings() {
-    if (questMode) { questCtl.listRecordings(); return; }
     const root = await opfsRoot();
     if (!root) { opfsOk = false; recItems = []; return; }
     try { recItems = await listRecordings(root); } catch (e) { console.error('[webgs] list recordings', e); }
@@ -162,12 +53,6 @@
     } catch { recStorage = ''; recWarn = null; }
   }
   async function onRecClosed(name, bytes, err) {
-    if (questMode) {
-      if (sess.localWish) sess = { ...sess, localWish: false };
-      if (err) console.error('[webgs] local recording ended with error', err, name);
-      questCtl.listRecordings();
-      return;
-    }
     if (bytes > 0) {
       const root = await opfsRoot();
       if (root) {
@@ -179,14 +64,12 @@
     refreshRecordings();
   }
   async function delRecording(name) {
-    if (questMode) { questCtl.deleteRecording(name); questCtl.listRecordings(); return; }
     const root = await opfsRoot();
     if (!root) return;
     try { await deleteRecording(root, name); } catch (e) { console.error('[webgs] delete', name, e); }
     refreshRecordings();
   }
   async function dlRecording(name) {
-    if (questMode) { questCtl.openRecording(name); return; }
     const root = await opfsRoot();
     if (root) try { await downloadRecording(root, name); } catch (e) { console.error('[webgs] download', name, e); }
   }
@@ -259,72 +142,8 @@
     getModule: () => session.mod, getLowPower: () => flatten(tele.core)?.drone_lp ?? null });
   const tele = new Telemetry(video);
 
-  const questCtl = createQuestController(typeof window !== 'undefined' ? window.MaburQuest : null, {
-    onSessionState: (s) => {
-      sess = { ...sess, ...s };
-      if (s.state !== 'live' && s.state !== 'connecting') {
-        sess = { ...sess, recWish: false, localWish: false };
-        ui.params = null;
-        ui.paramsAt = null;
-        if (otaDlState.state === 'starting') otaDlState = defaultOtaDownload();
-        questVideo = { page: null, seg: { w1: {}, w60: {} }, videoSize: null, colour: null,
-          hitches60: 0, hitchesTotal: 0, phase: null, spark: [] };
-      }
-      if (s.state === 'live' && prevState !== 'live') { ui.tab = 'stats'; }
-      if (prevState === 'stopping' && s.state === 'idle') { ui.tab = 'config'; }
-      if (s.state === 'error' && prevState === 'live') { ui.tab = 'config'; }
-      if (s.state === 'error' && s.errorCode === 'relay-not-found') ui.relayFieldOpen = true;
-      prevState = s.state;
-      refresh();
-    },
-    onStats: (raw, s) => {
-      if (s.quest_video) {
-        const qv = s.quest_video;
-        questVideo.page = qv.page || null;
-        questVideo.seg = qv.seg || { w1: {}, w60: {} };
-        questVideo.videoSize = qv.videoSize || null;
-        questVideo.colour = qv.colour || null;
-        questVideo.hitches60 = qv.hitches60 ?? 0;
-        questVideo.hitchesTotal = qv.hitchesTotal ?? 0;
-        questVideo.phase = qv.phase || null;
-        const lat = questVideo.page?.latencyMs ?? null;
-        questVideo.spark.push(lat);
-        if (questVideo.spark.length > 60) questVideo.spark.shift();
-      }
-      tele.onCoreStats(raw, s);
-      ui.tick++;
-      refresh();
-    },
-    onParams: (p) => { ui.params = p; ui.paramsAt = Date.now(); },
-    onCalState: (c) => { calState = { ...defaultCalState(), ...c }; },
-    onOtaState: (o) => {
-      otaState = { ...defaultOtaState(), ...o };
-      if (
-        otaDlState.state === 'starting' &&
-        (o.state === 'running' || o.state === 'done' || o.state === 'error' || o.state === 'cancelled')
-      ) {
-        otaDlState = defaultOtaDownload();
-      }
-    },
-    onOtaCheck: (c) => { otaCheckState = { ...defaultOtaCheck(), ...c }; },
-    onOtaDownload: (d) => { otaDlState = { ...defaultOtaDownload(), ...d }; },
-    onChannel: (n) => saveRememberedChannel(storageSafe(), n),
-    onRecClosed: (n, b, e) => onRecClosed(n, b, e),
-    onQuestState: (q) => {
-      quest = { ...quest, ...q };
-      if (q.displayHz != null) displayHz = q.displayHz;
-    },
-    onRecordings: (r) => {
-      opfsOk = r.available !== false;
-      recItems = Array.isArray(r.items) ? r.items : [];
-      recStorage = r.storage || '';
-      recWarn = r.warn || null;
-    },
-  });
-
   let prevState = 'idle';
   session.subscribe((s) => {
-    if (questMode) return;
     sess = s;
     // Left live (stopping/idle/error): free the hardware decoder now, and
     // drop the parameter table with it -- a stale drone's values must not
@@ -357,77 +176,35 @@
   let tag = $state({ label: 'Disconnected', on: false });
   let core = $state.raw(null);
   let rec = $state({ state: 'unknown', err: null }), recMs = $state(0);
-  let burnRecMs = $state(0);
-  let questRecMs = $state(0);
   // The display's measured refresh (GS mode, once video runs): the VTX tab
   // offers only the camera rates that match it.
   let displayHz = $state(null);
   function refresh() {
     const nowMs = performance.timeOrigin + performance.now();
-    if (!questMode) {
-      if (osdLayer.isStale(performance.now())) clearOsd();   // 5 s without MSP
-      if (live) tele.sample(nowMs, sess.mode);
-    }
+    if (osdLayer.isStale(performance.now())) clearOsd();   // 5 s without MSP
+    if (live) tele.sample(nowMs, sess.mode);
     core = live ? tele.core : null;
     // Phase lock: a standing preference, not per-session state (phase.js),
     // so it's read off the form every tick rather than only on Connect.
-    if (!questMode) video.phase.enabled = ui.cfg.phaseLock;
-    displayHz = live && sess.mode === 'gs'
-      ? (questMode ? quest.displayHz : video.phase.panelHz)
-      : null;
+    video.phase.enabled = ui.cfg.phaseLock;
+    displayHz = live && sess.mode === 'gs' ? video.phase.panelHz : null;
     const sr = sessionRec(live, effectiveTarget(sessionCfg.dvr, sess.mode), core);
     rec = sr.rec;
     lrec = lrecRate.update(live, sr.local, nowMs);
     ({ view, groups, spark, tag, status } = pageViews({
       sess, live, mode: shownMode, core, idleW: pageWidth(ui.cfg, ui.mode), sessionCfg, cfg: ui.cfg,
-      page: questMode ? questVideo.page : tele.page,
-      videoSize: questMode ? questVideo.videoSize : video.videoSize,
-      colour: questMode ? questVideo.colour : video.colour,
-      ausRate: tele.ausRate,
-      hitches60: questMode ? questVideo.hitches60 : tele.hitches60(nowMs),
-      hitchesTotal: questMode ? questVideo.hitchesTotal : video.hitchesTotal,
-      seg: questMode ? questVideo.seg : tele.seg,
-      lrec,
-      phase: () => (questMode ? questVideo.phase : video.phase.snapshot()),
-      spark: questMode ? questVideo.spark : tele.spark,
+      page: tele.page, videoSize: video.videoSize, colour: video.colour,
+      ausRate: tele.ausRate, hitches60: tele.hitches60(nowMs), hitchesTotal: video.hitchesTotal,
+      seg: tele.seg, lrec, phase: () => video.phase.snapshot(), spark: tele.spark,
       hiddenBanner, hasPicture: video.hasPicture,
     }));
     recClock.update(rec.state, nowMs);
     recMs = recClock.elapsedMs(nowMs);
-    burnRecMs = questMode && quest.burnDvr && quest.burnDvrStartedAt
-      ? Math.max(0, Date.now() - quest.burnDvrStartedAt)
-      : 0;
-    questRecMs = questMode && quest.questRec && quest.questRecStartedAt
-      ? Math.max(0, Date.now() - quest.questRecStartedAt)
-      : 0;
-    if (questMode) {
-      const armState = armStateFromCore(flatten(core));
-      const recRunning = recOn || recWaiting || sess.recWish || sess.localWish;
-      const otaRunning = otaProgressInfo(otaState, otaDlState).active;
-      const armEnabled =
-        live && Boolean(quest.recordOnArm) && !otaRunning && (!recDisabled || recRunning);
-      const armAction = armRec.step(armEnabled, quest.disarmStopS, armState, recRunning, nowMs);
-      if (armAction === ARM_ACTION.START) setQuestRecording(true);
-      else if (armAction === ARM_ACTION.STOP) setQuestRecording(false);
-    }
   }
 
   async function connect() {
     if (blocker) return;
     sessionCfg = saveForConnect();
-    if (questMode) {
-      if (sess.state !== 'idle' && sess.state !== 'error') return;
-      sess = { ...sess, error: null, notice: null };
-      tele.reset();
-      questVideo = { page: null, seg: { w1: {}, w60: {} }, videoSize: null, colour: null,
-        hitches60: 0, hitchesTotal: 0, phase: null, spark: [] };
-      questCtl.connect({
-        ...sessionArgs(sessionCfg, ui.mode, ui.key, storageSafe()),
-        relay: ui.radio === 'relay' ? relayTarget(showRelayAddr ? ui.relayAddr : '') : '',
-      });
-      refresh();
-      return;
-    }
     // Session.connect() is a no-op unless idle/error; don't wipe a running
     // session's pipeline for a press it will ignore.
     const st = session.snapshot.state;
@@ -446,7 +223,6 @@
     checkUsbGranted();
   }
   function disconnect() {
-    if (questMode) { questCtl.disconnect(); refresh(); return; }
     const p = session.disconnect();
     refresh();   // the stopping tag/overlay without waiting for the next tick
     return p;
@@ -458,67 +234,22 @@
     if (live) disconnect(); else connect();
   }
 
-  function onCfgChange(next, label) {
-    applyCfg(next, label);
-    if (questMode) {
-      questCtl.setColortrans(next.colortrans);
-      questCtl.setOsdFont(next.osdFont);
-      questCtl.setPhaseLock(next.phaseLock);
-    }
-  }
-
   const recTarget = $derived(effectiveTarget((live || busy ? sessionCfg : ui.cfg).dvr, live || busy ? sess.mode : ui.mode));
   const recCovers = $derived(targetCovers(recTarget));
-  const dvrBurnOsd = $derived(questMode && quest.dvrBurnOsd !== false);
-  const burnRecOn = $derived(questMode && !!quest.burnDvr);
-  const recOn = $derived(rec.state === 'recording' || burnRecOn);
+  const recOn = $derived(rec.state === 'recording');
   const recWaiting = $derived(rec.state === 'waiting');
-  const dvrActive = $derived(recOn || recWaiting || (questMode && (sess.localWish || sess.recWish)));
-  const activeRecMs = $derived(burnRecOn ? burnRecMs : recMs);
   const vtxReady = $derived(vtxRecReady(live, sess.mode, core));
-  const localReady = $derived(localRecReady(live, opfsOk, core, dvrBurnOsd));
+  const localReady = $derived(localRecReady(live, opfsOk, core));
   const gate = $derived(recGate({ target: recTarget, vtxReady, localReady }));
   const recDisabled = $derived(gate.disabled);
-  const recLabel = $derived(recOn ? formatClock(activeRecMs) : recWaiting ? 'waiting for sync…'
+  const recLabel = $derived(recOn ? formatClock(recMs) : recWaiting ? 'waiting for sync…'
     : rec.state === 'error' ? 'REC!' : 'Record');
-  const dvrLabel = $derived(recOn ? `Rec ${formatClock(activeRecMs)}` : (recWaiting || (questMode && sess.localWish)) ? 'Sync…'
-    : (rec.state === 'error' || quest.burnDvrError) ? 'Rec!' : 'Record');
-  const questRecOn = $derived(!!quest.questRec);
-  const questRecStarting = $derived(!!quest.questRecStarting);
-  const questRecLabel = $derived(questRecOn ? formatClock(questRecMs)
-    : questRecStarting ? 'Allow…' : 'Passthrough record');
-  const recTitle = $derived(recTitleText({ rec, burnErr: quest.burnDvrError, target: recTarget, live, localReady,
+  const recTitle = $derived(recTitleText({ rec, target: recTarget, live, localReady,
     vtxFallback: gate.vtxFallback }));
-  function setQuestRecording(on) {
-    if (on && recDisabled) return;
-    const nextRecWish = on && recCovers.vtx && sess.mode === 'gs';
-    const nextLocalWish = on && recCovers.web && localReady;
-    sess = { ...sess, recWish: nextRecWish, localWish: nextLocalWish };
-    if (nextRecWish) questCtl.setRec(true);
-    else if (recCovers.vtx && sess.mode === 'gs') questCtl.setRec(false);
-    if (recCovers.web && (!on || localReady)) {
-      if (on) {
-        if (dvrBurnOsd) questCtl.setBurnDvr(recFileName(new Date(), recItems.map((r) => r.name)));
-        else questCtl.setLocalRec(recFileName(new Date(), recItems.map((r) => r.name)));
-        setTimeout(refreshRecordings, 1500);
-      } else {
-        if (dvrBurnOsd) questCtl.setBurnDvr(null);
-        else questCtl.setLocalRec(null);
-      }
-    }
-  }
-
   // Toggle from what is shown (a drone already recording after a reconnect
   // is stopped by the press), plus our own wishes.
   function toggleRec() {
     if (recDisabled) return;
-    if (questMode) {
-      armRec.onManual();
-      const on = !(recOn || recWaiting || sess.recWish || sess.localWish);
-      setQuestRecording(on);
-      refresh();
-      return;
-    }
     const on = !(recOn || recWaiting || sess.recWish || sess.localWish);
     if (recCovers.vtx && sess.mode === 'gs') session.setRec(on);
     if (recCovers.web && localReady) {
@@ -593,27 +324,9 @@
 
   let copyTimer = null;
   async function copyStats() {
-    const text = questMode ? copyStatsPayload(tele.statsRing, questVideo.seg) : tele.copyPayload();
-    if (questMode && questCtl.native) {
-      questCtl.copyText(text);
-      copyMsg = 'copied';
-    } else {
-      copyMsg = await copyText(text, 'copy failed (see console)');
-    }
+    copyMsg = await copyText(tele.copyPayload(), 'copy failed (see console)');
     clearTimeout(copyTimer);
     copyTimer = setTimeout(() => { copyMsg = ''; }, 3000);
-  }
-
-  async function copyCalReport() {
-    const text = formatCalReport(calState);
-    if (questMode && questCtl.native) {
-      questCtl.copyText(text);
-      calCopyMsg = 'copied';
-    } else {
-      calCopyMsg = await copyText(text, 'copy failed');
-    }
-    clearTimeout(calCopyTimer);
-    calCopyTimer = setTimeout(() => { calCopyMsg = ''; }, 3000);
   }
 
   function onKey(e) {
@@ -627,18 +340,6 @@
 
   onMount(() => {
     const iv = setInterval(refresh, 200);
-    if (questMode) {
-      window.__maburQuest = questCtl.handlers;
-      questCtl.setColortrans(ui.cfg.colortrans);
-      questCtl.setOsdFont(ui.cfg.osdFont);
-      questCtl.setPhaseLock(ui.cfg.phaseLock);
-      setLinkStatsMode(quest.linkStatsFloating ? 'window' : (quest.linkStatsOnFpv !== false ? 'fpv' : 'off'));
-      questCtl.setGogglesFov(quest.gogglesFovDeg);
-      questCtl.requestState();
-      refreshRecordings();
-      refresh();
-      return () => { clearInterval(iv); clearTimeout(copyTimer); clearTimeout(calCopyTimer); delete window.__maburQuest; };
-    }
     checkUsbGranted();
     refreshRecordings();
     refresh();
@@ -664,73 +365,6 @@
 
 <svelte:window bind:innerWidth={W} bind:innerHeight={H} onkeydown={onKey} />
 
-{#if questMode}
-  <QuestSidepane
-    tab={ui.tab} onTab={(t) => (ui.tab = t)}
-    {tag} chLine={view?.chLine ?? ''} {live} {busy} stopping={sess.state === 'stopping'}
-    mode={ui.mode} onMode={(m) => (ui.mode = m)}
-    radio={ui.radio} onRadio={(r) => (ui.radio = r)}
-    relayAddr={ui.relayAddr} onRelayAddr={(a) => (ui.relayAddr = a)}
-    showAddr={showRelayAddr}
-    {blocker} error={sess.state === 'error' ? sess.error : null} notice={sess.notice}
-    onConnect={connect} onDisconnect={disconnect}
-    rec={recOn} recLabel={dvrLabel} {recDisabled} {recTitle} recErr={rec.state === 'error' ? rec.err : (quest.burnDvrError || null)} onRec={toggleRec}
-    {dvrBurnOsd} {dvrActive} onDvrBurnOsd={setDvrBurnOsd}
-    recordOnArm={Boolean(quest.recordOnArm)}
-    disarmStopS={quest.disarmStopS ?? DEFAULT_DISARM_STOP_S}
-    armStateMissing={armStateMissingWarning({ recordOnArm: quest.recordOnArm, live, core: flatten(core) })}
-    onRecordOnArm={setRecordOnArm}
-    onDisarmStopS={setDisarmStopS}
-    {questRecOn} {questRecStarting} {questRecLabel} questRecError={quest.questRecError || null}
-    onQuestRec={() => questCtl.setQuestRec(!questRecOn)}
-    v={view} {spark} {groups} onCopy={copyStats} {copyMsg}
-    {quest}
-    onFpvGoggles={(on) => questCtl.setFpvGoggles(on)}
-    onScreenWidth={(m) => questCtl.setScreenWidth(m)}
-    onGogglesFov={setGogglesFov}
-    onGogglesSettingsVisible={(v) => questCtl.setGogglesSettingsVisible(v)}
-    onHandTracking={(on) => questCtl.setHandTracking(on)}
-    onDisableHandsWhenArmed={(on) => questCtl.setDisableHandsWhenArmed(on)}
-    linkStatsMode={quest.linkStatsFloating ? 'window' : (quest.linkStatsOnFpv !== false ? 'fpv' : 'off')}
-    onLinkStatsMode={setLinkStatsMode}
-    onRequestUsb={() => questCtl.requestUsbPermission()}
-    calActive={!!calState?.active}
-    otaActive={otaProgressInfo(otaState, otaDlState).active}
-    otaMismatch={!!otaState?.versionMismatch}
-    otaBannerText={otaState?.versionMismatch
-      ? `Drone RC v${otaState.droneRcVersion ?? '?'} ≠ GS v${otaState.ourRcVersion} — Tap to update drone`
-      : ''}
-  >
-    {#snippet config()}
-      <ConfigPanel cfg={ui.cfg} onChange={onCfgChange} locked={live || busy} spotter={ui.mode === 'spotter'}
-        onDisconnect={live ? disconnect : null} variant="card" applied={ui.applied} recordings={recList}
-        keyFp={keyFingerprint(ui.key)} onLoadKey={loadKeyFile} onClearKey={clearKey} fonts={ui.osdFonts} />
-    {/snippet}
-    {#snippet vtx()}
-      <div class="qstack">
-        <OtaPanel
-          ota={otaState}
-          check={otaCheckState}
-          dl={otaDlState}
-          calActive={!!calState?.active}
-          onCheck={(ch, board, ver) => questCtl.otaCheck(ch, board, ver)}
-          onStart={(url, shaUrl, ver) => questCtl.otaStart(url, shaUrl, ver)}
-          onCancel={() => questCtl.otaCancel()}
-          onRefreshIdent={() => questCtl.otaRefreshIdent()}
-        />
-        <VtxPanel params={ui.params} paramsAt={ui.paramsAt} {displayHz} adaptiveDisplay={true} spotter={shownMode === 'spotter'} variant="card"
-          onSet={(id, text) => questCtl.paramSet(id, text)} />
-      </div>
-    {/snippet}
-    {#snippet cal()}
-      <CalPanel cal={calState}
-        onStart={(tokens) => questCtl.calStart(tokens)}
-        onAbort={() => questCtl.calAbort()}
-        onCopy={copyCalReport}
-        copyMsg={calCopyMsg} />
-    {/snippet}
-  </QuestSidepane>
-{:else}
 <div class="root" class:immersive={layout !== 'windowed'} style={frame.style}>
   {#if layout === 'windowed'}
     <Header {tag} chLine={view?.chLine ?? ''} {live} {busy} blocked={!!blocker}
@@ -761,7 +395,7 @@
     {#if layout === 'windowed' && view}
       <Sidebar tab={ui.tab} onTab={(t) => (ui.tab = t)} v={view} {spark} {groups} onCopy={copyStats} {copyMsg}>
         {#snippet config()}
-          <ConfigPanel cfg={ui.cfg} onChange={onCfgChange} locked={live || busy} spotter={ui.mode === 'spotter'}
+          <ConfigPanel cfg={ui.cfg} onChange={applyCfg} locked={live || busy} spotter={ui.mode === 'spotter'}
             onDisconnect={live ? disconnect : null} variant="rule" applied={ui.applied} recordings={recList}
             keyFp={keyFingerprint(ui.key)} onLoadKey={loadKeyFile} onClearKey={clearKey} fonts={ui.osdFonts} />
         {/snippet}
@@ -784,7 +418,7 @@
     {#if ui.cfgOpen}
       <ConfigSide onClose={() => (ui.cfgOpen = false)} tab={ui.sideTab} onTab={(t) => (ui.sideTab = t)}>
         {#snippet config()}
-          <ConfigPanel cfg={ui.cfg} onChange={onCfgChange} locked={live || busy} spotter={ui.mode === 'spotter'}
+          <ConfigPanel cfg={ui.cfg} onChange={applyCfg} locked={live || busy} spotter={ui.mode === 'spotter'}
             onDisconnect={live ? disconnect : null} variant="card" applied={ui.applied} recordings={recList}
             keyFp={keyFingerprint(ui.key)} onLoadKey={loadKeyFile} onClearKey={clearKey} fonts={ui.osdFonts} />
         {/snippet}
@@ -796,10 +430,9 @@
     {/if}
   {/if}
 </div>
-{/if}
 
 {#snippet recList()}
-  <Recordings items={recItems} active={live && (sess.localWish || lrec?.state === 'waiting' || lrec?.state === 'recording' || quest.burnDvr) ? (quest.burnDvrName || core?.lrec_name || null) : null}
+  <Recordings items={recItems} active={live && (sess.localWish || lrec?.state === 'waiting' || lrec?.state === 'recording') ? (core?.lrec_name || null) : null}
     storage={recStorage} warn={recWarn} available={opfsOk} onDownload={dlRecording} onDelete={delRecording} />
 {/snippet}
 

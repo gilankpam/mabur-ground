@@ -5,5 +5,7 @@ import './styles/nocturne.css';
 import './styles/theme.css';
 import { mount } from 'svelte';
 import App from './components/App.svelte';
+import QuestApp from './components/QuestApp.svelte';
+import { isQuestHost } from './lib/quest_bridge.js';
 
-mount(App, { target: document.getElementById('app') });
+mount(isQuestHost() ? QuestApp : App, { target: document.getElementById('app') });
