@@ -282,8 +282,11 @@ TEST(a_dead_scout_card_is_reported_to_the_core) {
 }
 
 // Pattern: tests/test_gs_core_e2e.cpp a_dead_card_moves_tx_to_the_other.
-// Revert: build WebGs with {&card} only -> other.sent never grows (the
-// last CHECK fires).
+// Pins the two-card roster (card 2's tick, TX failover, video from either
+// card), not the on_card_died loop: without the loop this test still passes
+// (a_dead_scout_card_is_reported_to_the_core pins that). Revert: build
+// WebGs with {&card} only, n_usb 2 -> the binary segfaults on the roster/n_usb
+// mismatch before any CHECK fires.
 TEST(two_cards_one_dies_video_and_control_carry_on) {
   GsRig r(40, /*pinned=*/true, /*two_cards=*/true);
   r.link_up();
