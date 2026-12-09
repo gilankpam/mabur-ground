@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statsView, debugGroups, latencyNow, statusText, linkTag, flatten } from '../ui/src/lib/view.js';
+import { statsView, debugGroups, latencyNow, statusText, linkTag, flatten, pageViews } from '../ui/src/lib/view.js';
 import { defaultConfig, applyEdit } from '../ui/src/lib/config.js';
 import { recView } from '../ui/src/lib/rec.js';
 
@@ -468,4 +468,25 @@ test('drone_armed follows drone.armed while telemetry is fresh', () => {
   assert.equal(flatten({ drone: { armed: false, tlm_age_ms: 100 } }).drone_armed, false);
   assert.equal(flatten({ drone: { armed: true, tlm_age_ms: 3001 } }).drone_armed, null);
   assert.equal(flatten({}).drone_armed, null);
+});
+
+test('pageViews: idle shows the form, live the session; phase read only on a live GS', () => {
+  const cfg = defaultConfig();
+  let phaseReads = 0;
+  const base = { core: null, idleW: 20, sessionCfg: cfg, cfg, page: { latencyMs: 30 }, videoSize: null,
+    colour: 'x', ausRate: 0, hitches60: 0, hitchesTotal: 0, seg: null, lrec: null,
+    phase: () => { phaseReads++; return null; }, spark: [30, 31], hiddenBanner: false, hasPicture: false };
+  const idle = pageViews({ ...base, sess: { state: 'idle', mode: 'gs', ch: null, w: null }, live: false, mode: 'gs' });
+  assert.equal(idle.spark, '0,24 100,24');
+  assert.deepEqual(idle.tag, { label: 'Disconnected', on: false });
+  assert.equal(idle.status, '');
+  assert.equal(phaseReads, 0);
+  const sess = { state: 'live', mode: 'gs', ch: 149, w: 40, startedAt: null };
+  const live = pageViews({ ...base, core: line(), sess, live: true, mode: 'gs' });
+  assert.equal(phaseReads, 1);
+  assert.notEqual(live.spark, '0,24 100,24');
+  assert.deepEqual(live.view, statsView({ connected: true, connecting: false, mode: 'gs', ch: 149, w: 40,
+    core: line(), page: base.page, sessionCfg: cfg, cfg, videoSize: null, colour: 'x' }));
+  pageViews({ ...base, sess: { ...sess, mode: 'spotter' }, live: true, mode: 'spotter' });
+  assert.equal(phaseReads, 1);
 });

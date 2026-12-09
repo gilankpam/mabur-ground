@@ -1,6 +1,7 @@
 // Core stats + page metrics -> display strings for the Stats tab, the
 // floating panel, the Debug tab and the live status line. Pure.
 import { formatBytes } from './localrec.js';
+import { sparkPoints } from './metrics.js';
 
 const D = '–';
 const has = (v) => v !== null && v !== undefined && !(typeof v === 'number' && Number.isNaN(v));
@@ -315,4 +316,22 @@ export function linkTag({ state, mode, core: line }) {
   if (core?.key_mismatch) return { label: 'Key mismatch', on: false };
   if (core?.version_mismatch) return { label: 'Update needed', on: false };
   return { label: core?.session && core?.peer_acked ? 'Linked' : 'Searching', on: true };
+}
+
+// Every view the page's 200 ms refresh rebuilds, from one snapshot of the
+// session and of whatever measures its video. Before Connect the Stats tab
+// shows the form's config and width; `phase` is read only on a live GS.
+export function pageViews({ sess, live, mode, core, idleW, sessionCfg, cfg, page, videoSize, colour,
+  ausRate, hitches60, hitchesTotal, seg, lrec, phase, spark, hiddenBanner, hasPicture }) {
+  return {
+    view: statsView({ connected: live, connecting: sess.state === 'connecting', mode, ch: sess.ch,
+      w: live ? sess.w : idleW, core, page: live ? page : null, sessionCfg: live ? sessionCfg : cfg, cfg,
+      videoSize, colour: live ? colour : null }),
+    groups: debugGroups({ connected: live, mode, core, ausRate, hitches60, hitchesTotal,
+      seg: seg || { w1: {}, w60: {} }, lrec, phase: live && sess.mode === 'gs' ? phase() : null }),
+    spark: live ? sparkPoints(spark) : '0,24 100,24',
+    tag: linkTag({ state: sess.state, mode: sess.mode, core }),
+    status: statusText({ state: sess.state, mode: sess.mode, ch: sess.ch, w: sess.w, core,
+      sinceStartMs: sess.startedAt ? Date.now() - sess.startedAt : 0, hiddenBanner, hasPicture }),
+  };
 }

@@ -12,7 +12,8 @@
   import CalPanel from './CalPanel.svelte';
   import OtaPanel from './OtaPanel.svelte';
   import QuestSidepane from './QuestSidepane.svelte';
-  import { ui, saveMode, reloadToConfig, relaySavedAtLoad } from '../lib/ui.svelte.js';
+  import { ui, reloadToConfig, relaySavedAtLoad, storageSafe, saveForConnect, applyCfg, loadKeyFile, clearKey,
+    osdFontList } from '../lib/ui.svelte.js';
   import { isQuestHost, defaultQuestState, createQuestController, clampGogglesFov, QUEST_DEFAULT_FOV_DEG } from '../lib/quest_bridge.js';
   import {
     ArmRecord,
@@ -29,22 +30,21 @@
     defaultOtaDownload,
     otaProgressInfo,
   } from '../lib/ota_view.mjs';
-  import { copyStatsPayload } from '../lib/logic.mjs';
+  import { copyStatsPayload, copyText } from '../lib/logic.mjs';
   import { Session, WORKER_FAILED, isWindowWorkerFailure } from '../lib/session.js';
   import { VideoPipeline } from '../lib/video.js';
   import { Telemetry } from '../lib/telemetry.js';
-  import { statsView, flatten, debugGroups, statusText, linkTag } from '../lib/view.js';
-  import { recView, RecClock, formatClock } from '../lib/rec.js';
-  import { sparkPoints } from '../lib/metrics.js';
+  import { flatten, pageViews } from '../lib/view.js';
+  import { RecClock, formatClock } from '../lib/rec.js';
   import { layoutMode, keyAction, isMobile, uiFrame } from '../lib/layout.js';
-  import { connectBlocker, toOverlayToml, saveConfig, saveKey, parseKeyText,
-    startChannel, loadRememberedChannel, saveRememberedChannel, pageWidth } from '../lib/config.js';
-  import { radioBlocker, relayBlocker, relayTarget, relayFieldVisible, keyFingerprint, USB_FILTERS, isCardVendor } from '../lib/logic.mjs';
+  import { sessionBlocker, sessionArgs, saveRememberedChannel, pageWidth } from '../lib/config.js';
+  import { relayTarget, relayFieldVisible, keyFingerprint, USB_FILTERS, isCardVendor } from '../lib/logic.mjs';
   import { connectRelay, lnaQuery, probeRelay } from '../lib/relay_connect.js';
-  import { effectiveTarget, targetCovers, recFileName, localView, combinedRec, headroomWarning,
-    formatBytes, listRecordings, downloadRecording, deleteRecording, opfsRoot } from '../lib/localrec.js';
+  import { effectiveTarget, targetCovers, recFileName, sessionRec, LocalRecRate, vtxRecReady, localRecReady,
+    recGate, recTitle as recTitleText, headroomWarning, formatBytes, listRecordings, downloadRecording,
+    deleteRecording, opfsRoot } from '../lib/localrec.js';
   import { OsdLayer, OsdPainter } from '../lib/osd.js';
-  import { loadFontList, fontFile } from '../lib/osdfonts.js';
+  import { fontFile } from '../lib/osdfonts.js';
   import { ScreenWake } from '../lib/wakelock.js';
 
   let canvas = $state(null);
@@ -147,7 +147,8 @@
     hitches60: 0, hitchesTotal: 0, phase: null, spark: [] };
 
   let recItems = $state([]), recStorage = $state(''), recWarn = $state(null), opfsOk = $state(true);
-  let lrec = $state(null), lrecPrevBytes = 0, lrecPrevT = 0;
+  let lrec = $state.raw(null);
+  const lrecRate = new LocalRecRate();
   let persistAsked = false;
   async function refreshRecordings() {
     if (questMode) { questCtl.listRecordings(); return; }
@@ -194,19 +195,14 @@
   // a second canvas over the video. The font list and atlas URLs resolve
   // against the page (works under the Pages /mabur/ base as well as at a local root).
   const osdLayer = new OsdLayer();
-  // The font list (public/fonts/index.json, shipped and precached with every build) is the
-  // only source of font files, Betaflight included. loadAtlas waits for it. If it fails to
-  // load, the OSD stays off (the painter logs it) and the next load tries the list again.
-  let fontListP = null;
-  const fontList = () => (fontListP ??= loadFontList(fetch, document.baseURI).then(
-    (l) => { ui.osdFonts = l; return l; },
-    (e) => { fontListP = null; throw e; }));
-  fontList().catch(() => {});   // start loading now; a failure surfaces through loadAtlas
+  // loadAtlas waits for the font list; if it fails to load, the OSD stays
+  // off (the painter logs it) and the next load tries the list again.
+  osdFontList().catch(() => {});   // start loading now; a failure surfaces through loadAtlas
   const osd = new OsdPainter({
     layer: osdLayer,
     fontId: ui.cfg.osdFont,
     loadAtlas: async (id) => {
-      const r = await fetch(new URL(fontFile(await fontList(), id), document.baseURI));
+      const r = await fetch(new URL(fontFile(await osdFontList(), id), document.baseURI));
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return createImageBitmap(await r.blob());
     },
@@ -238,7 +234,7 @@
     onAu: (...a) => { const st = session.snapshot.state; if (st === 'live' || st === 'connecting') video.onAu(...a); },
     onStats: (text, s) => { tele.onCoreStats(text, s); ui.tick++; },
     // The core's remembered channel: the next Connect starts there (startChannel).
-    onChannel: (n) => saveRememberedChannel(localStorageSafe(), n),
+    onChannel: (n) => saveRememberedChannel(storageSafe(), n),
     // Same live/connecting gate as onAu: a stopping module's straggler
     // screens must not repaint after Disconnect cleared the layer.
     onOsd: (rows, cols, cells) => {
@@ -312,7 +308,7 @@
     },
     onOtaCheck: (c) => { otaCheckState = { ...defaultOtaCheck(), ...c }; },
     onOtaDownload: (d) => { otaDlState = { ...defaultOtaDownload(), ...d }; },
-    onChannel: (n) => saveRememberedChannel(localStorageSafe(), n),
+    onChannel: (n) => saveRememberedChannel(storageSafe(), n),
     onRecClosed: (n, b, e) => onRecClosed(n, b, e),
     onQuestState: (q) => {
       quest = { ...quest, ...q };
@@ -351,7 +347,7 @@
   const busy = $derived(sess.state === 'connecting' || sess.state === 'stopping');
   const shownMode = $derived(live || busy ? sess.mode : ui.mode);
   const showRelayAddr = $derived(relayFieldVisible(relaySavedAtLoad, ui.relayFieldOpen));
-  const blocker = $derived(connectBlocker(ui.cfg, ui.mode, ui.radio) ?? radioBlocker(ui.mode, ui.radio) ?? (ui.radio !== 'usb' ? relayBlocker(location.protocol, showRelayAddr ? ui.relayAddr : '') : null));
+  const blocker = $derived(sessionBlocker(ui.cfg, ui.mode, ui.radio, location.protocol, showRelayAddr ? ui.relayAddr : ''));
 
   // 200 ms view refresh (handoff "Telemetry refresh every 200 ms"). tele.* is
   // plain JS (not reactive), so everything the template reads from it is
@@ -379,42 +375,23 @@
     displayHz = live && sess.mode === 'gs'
       ? (questMode ? quest.displayHz : video.phase.panelHz)
       : null;
-    view = statsView({
-      connected: live,
-      connecting: sess.state === 'connecting',
-      mode: shownMode,
-      ch: sess.ch,
-      w: live ? sess.w : pageWidth(ui.cfg, ui.mode),
-      core,
-      page: live ? (questMode ? questVideo.page : tele.page) : null,
-      sessionCfg: live ? sessionCfg : ui.cfg,
-      cfg: ui.cfg,
+    const sr = sessionRec(live, effectiveTarget(sessionCfg.dvr, sess.mode), core);
+    rec = sr.rec;
+    lrec = lrecRate.update(live, sr.local, nowMs);
+    ({ view, groups, spark, tag, status } = pageViews({
+      sess, live, mode: shownMode, core, idleW: pageWidth(ui.cfg, ui.mode), sessionCfg, cfg: ui.cfg,
+      page: questMode ? questVideo.page : tele.page,
       videoSize: questMode ? questVideo.videoSize : video.videoSize,
-      colour: live ? (questMode ? questVideo.colour : video.colour) : null,
-    });
-    const target = effectiveTarget(sessionCfg.dvr, sess.mode);
-    const lv = live ? localView(core) : { state: 'unknown', err: null, bytes: 0 };
-    rec = live ? combinedRec({ target, vtx: recView(core), local: lv }) : { state: 'unknown', err: null };
-    if (lv.bytes !== lrecPrevBytes) {
-      const dt = (nowMs - lrecPrevT) / 1000;
-      lrec = { ...lv, rateBps: lrecPrevT && dt > 0 ? Math.max(0, lv.bytes - lrecPrevBytes) / dt : 0 };
-      lrecPrevBytes = lv.bytes; lrecPrevT = nowMs;
-    } else if (!live || lv.state !== (lrec && lrec.state)) {
-      lrec = live ? { ...lv, rateBps: lrec ? lrec.rateBps : 0 } : null;
-    }
-    groups = debugGroups({
-      connected: live,
-      mode: shownMode,
-      core,
+      colour: questMode ? questVideo.colour : video.colour,
       ausRate: tele.ausRate,
       hitches60: questMode ? questVideo.hitches60 : tele.hitches60(nowMs),
       hitchesTotal: questMode ? questVideo.hitchesTotal : video.hitchesTotal,
-      seg: (questMode ? questVideo.seg : tele.seg) || { w1: {}, w60: {} },
+      seg: questMode ? questVideo.seg : tele.seg,
       lrec,
-      phase: live && sess.mode === 'gs' ? (questMode ? questVideo.phase : video.phase.snapshot()) : null,
-    });
-    spark = live ? sparkPoints(questMode ? questVideo.spark : tele.spark) : '0,24 100,24';
-    tag = linkTag({ state: sess.state, mode: sess.mode, core });
+      phase: () => (questMode ? questVideo.phase : video.phase.snapshot()),
+      spark: questMode ? questVideo.spark : tele.spark,
+      hiddenBanner, hasPicture: video.hasPicture,
+    }));
     recClock.update(rec.state, nowMs);
     recMs = recClock.elapsedMs(nowMs);
     burnRecMs = questMode && quest.burnDvr && quest.burnDvrStartedAt
@@ -423,9 +400,6 @@
     questRecMs = questMode && quest.questRec && quest.questRecStartedAt
       ? Math.max(0, Date.now() - quest.questRecStartedAt)
       : 0;
-    status = statusText({ state: sess.state, mode: sess.mode, ch: sess.ch, w: sess.w, core,
-      sinceStartMs: sess.startedAt ? Date.now() - sess.startedAt : 0, hiddenBanner,
-      hasPicture: video.hasPicture });
     if (questMode) {
       const armState = armStateFromCore(flatten(core));
       const recRunning = recOn || recWaiting || sess.recWish || sess.localWish;
@@ -440,21 +414,15 @@
 
   async function connect() {
     if (blocker) return;
-    saveMode(ui.mode, ui.radio, ui.relayAddr);
-    saveConfig(localStorageSafe(), $state.snapshot(ui.cfg));
-    sessionCfg = structuredClone($state.snapshot(ui.cfg));
+    sessionCfg = saveForConnect();
     if (questMode) {
       if (sess.state !== 'idle' && sess.state !== 'error') return;
       sess = { ...sess, error: null, notice: null };
       tele.reset();
       questVideo = { page: null, seg: { w1: {}, w60: {} }, videoSize: null, colour: null,
         hitches60: 0, hitchesTotal: 0, phase: null, spark: [] };
-      const ch = startChannel(sessionCfg, loadRememberedChannel(localStorageSafe()));
       questCtl.connect({
-        mode: ui.mode,
-        ch,
-        w: pageWidth(sessionCfg, ui.mode),
-        overlayToml: toOverlayToml(sessionCfg, ui.key, ui.mode),
+        ...sessionArgs(sessionCfg, ui.mode, ui.key, storageSafe()),
         relay: ui.radio === 'relay' ? relayTarget(showRelayAddr ? ui.relayAddr : '') : '',
       });
       refresh();
@@ -469,8 +437,7 @@
     // which the first-time WebUSB chooser needs.
     if (isMobile(LW, LH) && usbGranted) goLandscape();
     video.reset(); tele.reset(); osd.resetAtlasFailure(); hiddenShown = false; hiddenBanner = false;
-    const ch = startChannel(sessionCfg, loadRememberedChannel(localStorageSafe()));
-    const p = session.connect({ mode: ui.mode, ch, w: pageWidth(sessionCfg, ui.mode), overlayToml: toOverlayToml(sessionCfg, ui.key, ui.mode),
+    const p = session.connect({ ...sessionArgs(sessionCfg, ui.mode, ui.key, storageSafe()),
       relay: ui.radio !== 'usb' ? relayTarget(showRelayAddr ? ui.relayAddr : '') : null,
       usb: ui.radio === 'both' });
     refresh();   // the connecting tag/overlay without waiting for the next tick
@@ -478,15 +445,6 @@
     refresh();
     checkUsbGranted();
   }
-  function localStorageSafe() { try { return localStorage; } catch { return null; } }
-  async function onLoadKey(file) {
-    try {
-      const hex = parseKeyText(await file.text());
-      ui.key = hex; saveKey(localStorageSafe(), hex);
-      ui.applied = `Link key loaded (${keyFingerprint(hex)}) · ${new Date().toTimeString().slice(0, 8)}`;
-    } catch (e) { ui.applied = `Link key not loaded: ${e.message}`; }
-  }
-  function onClearKey() { ui.key = null; saveKey(localStorageSafe(), null); ui.applied = 'Link key cleared (default key)'; }
   function disconnect() {
     if (questMode) { questCtl.disconnect(); refresh(); return; }
     const p = session.disconnect();
@@ -501,9 +459,7 @@
   }
 
   function onCfgChange(next, label) {
-    ui.cfg = next;
-    saveConfig(localStorageSafe(), $state.snapshot(next));
-    ui.applied = `${label} · saved ${new Date().toTimeString().slice(0, 8)}`;
+    applyCfg(next, label);
     if (questMode) {
       questCtl.setColortrans(next.colortrans);
       questCtl.setOsdFont(next.osdFont);
@@ -519,13 +475,10 @@
   const recWaiting = $derived(rec.state === 'waiting');
   const dvrActive = $derived(recOn || recWaiting || (questMode && (sess.localWish || sess.recWish)));
   const activeRecMs = $derived(burnRecOn ? burnRecMs : recMs);
-  const vtxReady = $derived(live && sess.mode === 'gs' && core?.link?.state === 'session' && !!core?.peer_acked);
-  const localReady = $derived(live && opfsOk && (core?.lrec_avail !== 0 || dvrBurnOsd));
-  // Local needs only a live module with OPFS; VTX-only keeps today's rule.
-  // Both falls back to the VTX-only rule when there's no browser storage --
-  // Record still works then, just VTX-only.
-  const bothVtxFallback = $derived(recTarget === 'both' && !localReady);
-  const recDisabled = $derived(recTarget === 'vtx' || bothVtxFallback ? !vtxReady : !localReady);
+  const vtxReady = $derived(vtxRecReady(live, sess.mode, core));
+  const localReady = $derived(localRecReady(live, opfsOk, core, dvrBurnOsd));
+  const gate = $derived(recGate({ target: recTarget, vtxReady, localReady }));
+  const recDisabled = $derived(gate.disabled);
   const recLabel = $derived(recOn ? formatClock(activeRecMs) : recWaiting ? 'waiting for sync…'
     : rec.state === 'error' ? 'REC!' : 'Record');
   const dvrLabel = $derived(recOn ? `Rec ${formatClock(activeRecMs)}` : (recWaiting || (questMode && sess.localWish)) ? 'Sync…'
@@ -534,11 +487,8 @@
   const questRecStarting = $derived(!!quest.questRecStarting);
   const questRecLabel = $derived(questRecOn ? formatClock(questRecMs)
     : questRecStarting ? 'Allow…' : 'Passthrough record');
-  const recTitle = $derived(rec.state === 'error' ? rec.err
-    : quest.burnDvrError ? quest.burnDvrError
-    : bothVtxFallback && live ? 'Browser storage unavailable — recording on the VTX only'
-    : recCovers.web && live && !localReady ? 'Browser storage unavailable — local recording is off'
-    : { web: 'Record in this browser (R)', vtx: 'Record on the VTX (R)', both: 'Record in this browser and on the VTX (R)' }[recTarget]);
+  const recTitle = $derived(recTitleText({ rec, burnErr: quest.burnDvrError, target: recTarget, live, localReady,
+    vtxFallback: gate.vtxFallback }));
   function setQuestRecording(on) {
     if (on && recDisabled) return;
     const nextRecWish = on && recCovers.vtx && sess.mode === 'gs';
@@ -648,8 +598,7 @@
       questCtl.copyText(text);
       copyMsg = 'copied';
     } else {
-      try { await navigator.clipboard.writeText(text); copyMsg = 'copied'; }
-      catch (e) { console.error('[webgs] copy failed', e); copyMsg = 'copy failed (see console)'; }
+      copyMsg = await copyText(text, 'copy failed (see console)');
     }
     clearTimeout(copyTimer);
     copyTimer = setTimeout(() => { copyMsg = ''; }, 3000);
@@ -661,8 +610,7 @@
       questCtl.copyText(text);
       calCopyMsg = 'copied';
     } else {
-      try { await navigator.clipboard.writeText(text); calCopyMsg = 'copied'; }
-      catch (e) { console.error('[webgs] copy failed', e); calCopyMsg = 'copy failed'; }
+      calCopyMsg = await copyText(text, 'copy failed');
     }
     clearTimeout(calCopyTimer);
     calCopyTimer = setTimeout(() => { calCopyMsg = ''; }, 3000);
@@ -756,7 +704,7 @@
     {#snippet config()}
       <ConfigPanel cfg={ui.cfg} onChange={onCfgChange} locked={live || busy} spotter={ui.mode === 'spotter'}
         onDisconnect={live ? disconnect : null} variant="card" applied={ui.applied} recordings={recList}
-        keyFp={keyFingerprint(ui.key)} {onLoadKey} {onClearKey} fonts={ui.osdFonts} />
+        keyFp={keyFingerprint(ui.key)} onLoadKey={loadKeyFile} onClearKey={clearKey} fonts={ui.osdFonts} />
     {/snippet}
     {#snippet vtx()}
       <div class="qstack">
@@ -815,7 +763,7 @@
         {#snippet config()}
           <ConfigPanel cfg={ui.cfg} onChange={onCfgChange} locked={live || busy} spotter={ui.mode === 'spotter'}
             onDisconnect={live ? disconnect : null} variant="rule" applied={ui.applied} recordings={recList}
-            keyFp={keyFingerprint(ui.key)} {onLoadKey} {onClearKey} fonts={ui.osdFonts} />
+            keyFp={keyFingerprint(ui.key)} onLoadKey={loadKeyFile} onClearKey={clearKey} fonts={ui.osdFonts} />
         {/snippet}
         {#snippet vtx()}
           <VtxPanel params={ui.params} paramsAt={ui.paramsAt} {displayHz} spotter={shownMode === 'spotter'}
@@ -838,7 +786,7 @@
         {#snippet config()}
           <ConfigPanel cfg={ui.cfg} onChange={onCfgChange} locked={live || busy} spotter={ui.mode === 'spotter'}
             onDisconnect={live ? disconnect : null} variant="card" applied={ui.applied} recordings={recList}
-            keyFp={keyFingerprint(ui.key)} {onLoadKey} {onClearKey} fonts={ui.osdFonts} />
+            keyFp={keyFingerprint(ui.key)} onLoadKey={loadKeyFile} onClearKey={clearKey} fonts={ui.osdFonts} />
         {/snippet}
         {#snippet vtx()}
           <VtxPanel params={ui.params} paramsAt={ui.paramsAt} {displayHz} spotter={shownMode === 'spotter'} variant="card"

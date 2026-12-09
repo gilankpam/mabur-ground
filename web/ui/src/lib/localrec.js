@@ -1,6 +1,7 @@
 // Local (browser, OPFS) recording: pure view logic + OPFS helpers. The
 // core records; this file names files, reads its lrec_* stats and manages
 // what OPFS holds.
+import { recView } from './rec.js';
 
 export const DVR_TARGETS = ['web', 'vtx', 'both'];
 
@@ -56,6 +57,57 @@ export function combinedRec({ target, vtx, local }) {
   if (v.state === 'recording' || l.state === 'recording') return { state: 'recording', err: null };
   if (l.state === 'waiting') return { state: 'waiting', err: null };
   return { state: 'off', err: null };
+}
+
+const UNKNOWN = { state: 'unknown', err: null };
+
+// The Record indicator for a session (unknown while not live) plus the
+// local recorder's own view, which the Debug tab's rate reads.
+export function sessionRec(live, target, core) {
+  const local = live ? localView(core) : { ...UNKNOWN, bytes: 0 };
+  return { local, rec: live ? combinedRec({ target, vtx: recView(core), local }) : { ...UNKNOWN } };
+}
+
+// The local recorder's write rate: bytes over the time since the last
+// change; between changes the last rate stands. Returns the same object
+// while nothing changed, null once the session is gone.
+export class LocalRecRate {
+  constructor() { this.lrec = null; this.prevBytes = 0; this.prevT = 0; }
+  update(live, lv, nowMs) {
+    if (lv.bytes !== this.prevBytes) {
+      const dt = (nowMs - this.prevT) / 1000;
+      this.lrec = { ...lv, rateBps: this.prevT && dt > 0 ? Math.max(0, lv.bytes - this.prevBytes) / dt : 0 };
+      this.prevBytes = lv.bytes; this.prevT = nowMs;
+    } else if (!live || lv.state !== (this.lrec && this.lrec.state)) {
+      this.lrec = live ? { ...lv, rateBps: this.lrec ? this.lrec.rateBps : 0 } : null;
+    }
+    return this.lrec;
+  }
+}
+
+// VTX recording needs a GS session the drone has acked.
+export function vtxRecReady(live, mode, core) {
+  return live && mode === 'gs' && core?.link?.state === 'session' && !!core?.peer_acked;
+}
+// Local recording needs a live session with browser storage the core can
+// write; a host recorder of its own (burn) needs only the storage list.
+export function localRecReady(live, storageOk, core, burn = false) {
+  return live && storageOk && (core?.lrec_avail !== 0 || burn);
+}
+
+// Record button enable rule. 'both' without local storage falls back to
+// the VTX-only rule: Record still works then, just VTX-only.
+export function recGate({ target, vtxReady, localReady }) {
+  const vtxFallback = target === 'both' && !localReady;
+  return { vtxFallback, disabled: target === 'vtx' || vtxFallback ? !vtxReady : !localReady };
+}
+
+export function recTitle({ rec, burnErr = null, target, live, localReady, vtxFallback }) {
+  if (rec.state === 'error') return rec.err;
+  if (burnErr) return burnErr;
+  if (vtxFallback && live) return 'Browser storage unavailable — recording on the VTX only';
+  if (targetCovers(target).web && live && !localReady) return 'Browser storage unavailable — local recording is off';
+  return { web: 'Record in this browser (R)', vtx: 'Record on the VTX (R)', both: 'Record in this browser and on the VTX (R)' }[target];
 }
 
 export const LOW_HEADROOM_BYTES = 1024 * 1024 * 1024;
