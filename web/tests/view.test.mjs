@@ -234,12 +234,28 @@ test('debugGroups hides the USB-only rows (usb latency, txfail) over the relay r
   assert.ok(usbGroups.find((g) => g.title === 'Counters').rows.some((r) => r.k === 'txfail'));
   const relayCore = { radio: 'relay', relay_state: 0, relay_ch: 136, relay_sec: 2, relay_owned: 1, relay_you_own: 1,
     relay_frames: 0, relay_gaps: 0, relay_rx_drops: 0, relay_tx_ring_drops: 0, relay_tx: 0, relay_tx_fail: 0,
-    relay_tx_refused: 0, relay_your_drops: 0, txfail: 3, usb_p99_us: 200, usb_max_us: 250 };
+    relay_tx_refused: 0, relay_your_drops: 0 };
   const relayGroups = debugGroups({ ...base, core: relayCore });
   assert.ok(!relayGroups.find((g) => g.title.startsWith('Latency')).rows.some((r) => r.k === 'usb (core, 1 s)'));
   assert.ok(!relayGroups.find((g) => g.title === 'Counters').rows.some((r) => r.k === 'txfail'));
   // qdrop, a shared (non-USB) counter, still shows for relay.
   assert.ok(relayGroups.find((g) => g.title === 'Counters').rows.some((r) => r.k === 'qdrop'));
+});
+
+// Revert note: key the groups on `radio` again (isRelay = core.radio ===
+// 'relay') and the Relay group assertion fires: the mixed line's radio is
+// "usb+relay". Drop the usb_p99_us check from usbRows and the usb row
+// assertion fires instead.
+test('debugGroups shows both the Relay group and the USB rows for a USB + relay line', () => {
+  const base = { connected: true, mode: 'gs', ausRate: 60, hitches60: 0, hitchesTotal: 0, seg: {}, lrec: null };
+  // The STATS line of a mixed roster, as JSON.parse leaves it.
+  const core = JSON.parse('{"radio":"usb+relay","relay_state":0,"relay_ch":136,"relay_sec":2,"relay_owned":1,'
+    + '"relay_you_own":1,"relay_frames":0,"relay_gaps":0,"relay_rx_drops":0,"relay_tx_ring_drops":0,"relay_tx":0,'
+    + '"relay_tx_fail":0,"relay_tx_refused":0,"relay_your_drops":0,"usb_p99_us":200,"usb_max_us":250,"txfail":3}');
+  const groups = debugGroups({ ...base, core });
+  assert.ok(groups.some((g) => g.title === 'Relay'));
+  assert.ok(groups.find((g) => g.title.startsWith('Latency')).rows.some((r) => r.k === 'usb (core, 1 s)'));
+  assert.equal(groups.find((g) => g.title === 'Counters').rows.find((r) => r.k === 'txfail').v, '3');
 });
 
 test('key and version mismatch: link tag and status text', () => {

@@ -49,7 +49,7 @@ std::optional<std::string> channel_width_error(const maburgs::Config& cfg, Mode 
 std::string relay_stats_fields(const maburgs::RelayStatsIn& r) {
   char b[640];
   std::snprintf(b, sizeof b,
-                ",\"radio\":\"relay\",\"relay_state\":%u,\"relay_ch\":%u,\"relay_sec\":%u,"
+                ",\"relay_state\":%u,\"relay_ch\":%u,\"relay_sec\":%u,"
                 "\"relay_owned\":%d,\"relay_you_own\":%d,\"relay_frames\":%llu,\"relay_gaps\":%llu,"
                 "\"relay_rx_drops\":%llu,\"relay_tx_ring_drops\":%llu,\"relay_tx\":%u,\"relay_tx_fail\":%u,"
                 "\"relay_tx_refused\":%u,\"relay_your_drops\":%u,\"relay_tx_scan_drop\":%u,\"relay_sweeps\":%llu",

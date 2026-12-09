@@ -633,11 +633,14 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
 
   int rc = 0;
   // Per card: Health::Owned seen on a relay (run_live waited for it; latched
-  // here anyway), and the message it was lost with ("" = alive).
+  // here anyway); this pass's lost message (nullptr = not lost); and down,
+  // a loss latched for the log lines only, cleared once the card is healthy
+  // again. last_down = the card latched last; its message ends the session.
   std::vector<char> owned(cards.size(), 0);
-  std::vector<std::string> lost_msg(cards.size());
-  size_t n_lost = 0;
-  std::string last_lost;
+  std::vector<const char*> lost_msg(cards.size(), nullptr);
+  std::vector<char> healthy(cards.size(), 0);
+  std::vector<char> down(cards.size(), 0);
+  size_t last_down = 0;
   std::vector<mabur::node::RxBody> batch;
   uint64_t next_stat = now_us() + 1000000;
   int applied_rec = -1;
@@ -779,12 +782,15 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
     }
     if (gs) gs->set_snr_off(webgs::snr_off_to_send(phase_val, phase_set_us, now_us()));
     if (lrec_armed && dvr.state() == mabur::RawDvr::State::Error) seal_local_rec();
+    // A card is lost while its test says so, re-evaluated every pass; the
+    // session ends when every card is lost at once and the batch is empty.
+    size_t n_lost = 0;
     for (size_t i = 0; i < cards.size(); ++i) {
-      if (!lost_msg[i].empty()) continue;
       const char* lost = nullptr;
       if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(cards[i].get())) {
         const auto h = rcard->health();
         if (h == maburgs::RemoteCard::Health::Owned) owned[i] = 1;
+        healthy[i] = h == maburgs::RemoteCard::Health::Owned;
         // After ownership: Lost is fatal; Taken OR Refused means another
         // client holds the relay (restart_when_refused is off, so a refusal
         // is never reset back to Connecting). TuneFailed and Connecting are
@@ -800,18 +806,28 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
             default: break;
           }
         }
-      } else if (!cards[i]->alive()) {
-        lost = "card lost";
+      } else {
+        healthy[i] = cards[i]->alive();
+        if (!healthy[i]) lost = "card lost";
       }
-      if (!lost) continue;
       lost_msg[i] = lost;
-      last_lost = lost;
-      ++n_lost;
-      if (cards.size() > 1 && n_lost < cards.size())
-        std::fprintf(stderr, "webgs: card %zu lost (%s)\n", i, lost);
+      if (lost) ++n_lost;
+    }
+    // "lost" once per loss while another card lives; "back" once the card is
+    // healthy again (a relay that left Lost is not back until it is Owned).
+    for (size_t i = 0; i < cards.size(); ++i) {
+      if (lost_msg[i] && !down[i]) {
+        down[i] = 1;
+        last_down = i;
+        if (cards.size() > 1 && n_lost < cards.size())
+          std::fprintf(stderr, "webgs: card %zu lost (%s)\n", i, lost_msg[i]);
+      } else if (!lost_msg[i] && down[i] && healthy[i]) {
+        down[i] = 0;
+        if (cards.size() > 1) std::fprintf(stderr, "webgs: card %zu back\n", i);
+      }
     }
     if (n_lost == cards.size() && batch.empty()) {
-      report_error("%s", last_lost.c_str());
+      report_error("%s", lost_msg[last_down]);
       rc = 1;
       break;
     }
@@ -829,19 +845,25 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
                   "\"lrec_err\":%d,\"lrec_name\":\"%s\"",
                   static_cast<unsigned long long>(q.dropped()), g_opfs_ok.load() ? 1 : 0, lst,
                   static_cast<unsigned long long>(dvr.bytes()), lrec_err, lrec_name.c_str());
+    // "radio" once per line: a JSON object keeps only the last of a repeated key.
     std::string extra2;
+    bool has_relay = false, has_usb = false;
     for (auto& c : cards) {
       if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(c.get())) {
+        has_relay = true;
         if (const auto st = rcard->relay_stats()) extra2 += webgs::relay_stats_fields(*st);
+      } else {
+        has_usb = true;
       }
     }
+    extra2 = std::string(",\"radio\":\"") + (has_relay ? (has_usb ? "usb+relay" : "relay") : "usb") + "\"" + extra2;
     for (auto& c : cards) {
       auto* fe = dynamic_cast<maburgs::RadioFrontend*>(c.get());
       if (!fe) continue;
       int64_t p99 = 0, mx = 0;
       fe->take_usb_late(p99, mx);
       char b[160];
-      std::snprintf(b, sizeof b, ",\"radio\":\"usb\",\"usb_p99_us\":%lld,\"usb_max_us\":%lld,\"txfail\":%llu",
+      std::snprintf(b, sizeof b, ",\"usb_p99_us\":%lld,\"usb_max_us\":%lld,\"txfail\":%llu",
                     static_cast<long long>(p99), static_cast<long long>(mx),
                     static_cast<unsigned long long>(fe->tx_fail()));
       extra2 += b;

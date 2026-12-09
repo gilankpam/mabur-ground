@@ -134,7 +134,10 @@ function lrecText(l) {
 export function debugGroups({ connected, mode, core, ausRate, hitches60, hitchesTotal, seg, lrec, phase = null }) {
   const on = !!connected && !!core;
   const spot = mode === 'spotter';
-  const isRelay = on && core.radio === 'relay';
+  // By the fields the line carries, not by `radio`: a USB + relay roster
+  // carries both sets. The USB rows stay unless only relay fields are there.
+  const hasRelay = on && core.relay_state != null;
+  const usbRows = !hasRelay || core.usb_p99_us != null;
   const v = (x) => (on ? x : D);
   const rows = (pairs) => pairs.map(([k, val]) => ({ k, v: String(val) }));
   const groups = [
@@ -177,7 +180,7 @@ export function debugGroups({ connected, mode, core, ausRate, hitches60, hitches
     // USB transfers, no local TX queue -- tx/fail/refused live in the Relay
     // group instead), so they're left out entirely rather than shown as D.
     { title: 'Latency (ms; 1 s | 60 s windows)', rows: rows([
-      ...(isRelay ? [] : [['usb (core, 1 s)',
+      ...(!usbRows ? [] : [['usb (core, 1 s)',
         v(has(core?.usb_p99_us) ? `p99 ${fmt(core.usb_p99_us / 1000)} max ${fmt(core.usb_max_us / 1000)}` : D)]]),
       ['fec (core, first→complete)', v(segRow('fec', seg))],
       ['handoff', v(segRow('handoff', seg))], ['decode', v(segRow('decode', seg))],
@@ -191,7 +194,7 @@ export function debugGroups({ connected, mode, core, ausRate, hitches60, hitches
       // decodable picture -- a subset of trunc.
       ['salvaged', v(core?.salvaged ?? D)],
       ['sends', v(core?.sends ?? D)], ['rcf_sent', v(core?.rcf_sent ?? D)],
-      ...(isRelay ? [] : [['txfail', v(core?.txfail ?? D)]]),
+      ...(!usbRows ? [] : [['txfail', v(core?.txfail ?? D)]]),
       ['qdrop', v(core?.qdrop ?? D)],
     ]) },
   ];
@@ -213,7 +216,7 @@ export function debugGroups({ connected, mode, core, ausRate, hitches60, hitches
           ['drone rx / syms / refused', `${nk.drone_rx} / ${nk.drone_syms} / ${nk.drone_refused}`],
         ]) });
   groups.push(phaseGroup(phase, spot));
-  if (isRelay) {
+  if (hasRelay) {
     const SEC = ['HT20', 'HT40+', 'HT40-'];
     groups.push({ title: 'Relay', rows: rows([
       ['channel', core.relay_state === 1 ? 'retuning' : `${core.relay_ch} ${SEC[core.relay_sec] ?? '?'}`],

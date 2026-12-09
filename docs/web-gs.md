@@ -514,9 +514,10 @@ USB + relay asks for a card grant, probes the relay, then passes `--relay
 every granted card-vendor device, so a second card is added with the
 **Add USB card (N granted)** button, shown whenever the pick includes USB
 and one card is already granted; it reopens the WebUSB chooser (closing it
-without a pick is ignored) and recounts. The relay is a TP-Link CPE510 running `mabur-relay` protocol
-v4 (`docs/cpe510-relay.md`), reached over WebSocket instead of a locally
-plugged-in card; no card chooser, no WebUSB grant.
+without a pick is ignored) and recounts. The relay is a TP-Link CPE510
+running `mabur-relay` protocol v4 (`docs/cpe510-relay.md`), reached over
+WebSocket instead of a locally plugged-in card: the **CPE relay** pick
+alone needs no card chooser and no WebUSB grant.
 
 Native `webgs live --relay host:port --usb` builds the mixed roster: every
 USB card first (by ordinal, until the index has no device; a card that fails
@@ -638,8 +639,9 @@ and `relay owned by another client` / `relay taken by another client` fire
 for it too. A spotter next to a `maburgs` that already holds the relay
 cannot share it; give the spotter a USB card instead.
 
-**Relay group** (Debug tab, shown only when the stats line's `radio` is
-`relay`; `debugGroups()` in `web/ui/src/lib/view.js`) shows these rows:
+**Relay group** (Debug tab, shown whenever the stats line carries the relay
+fields (`relay_state` …); `debugGroups()` in `web/ui/src/lib/view.js`) shows
+these rows:
 
 - **channel/width**, or "retuning" when `relay_state == 1` (mid-TUNE).
 - **owner** (`relay_you_own`, yes/no): this client holds the relay.
@@ -654,9 +656,10 @@ cannot share it; give the spotter a USB card instead.
   this client specifically (e.g. a full send queue).
 
 The USB-only rows elsewhere on the Debug tab (usb latency, txfail) are
-hidden for the relay radio; they have no relay equivalent. The general
-stats line carries `radio: "usb"|"relay"` so log/replay tooling can tell
-which path a session used.
+hidden when the line carries relay fields and no USB fields (the relay-only
+pick); they have no relay equivalent. A USB + relay roster shows both. The
+general stats line carries `radio: "usb"|"relay"|"usb+relay"`, once, so
+log/replay tooling can tell which path a session used.
 
 **Native bench equivalent:** `webgs live --relay host:port` (default UDP
 port **8310**, not the browser's WebSocket 8311) runs the same
@@ -1483,8 +1486,10 @@ constants are pinned by `web/tests/colortrans.test.mjs` (see
 
 - **A dropped card stays out until the next Connect.** When one card of a
   multi-card roster dies, the core keeps running on the others
-  (`webgs: card <i> lost (<message>)` on stderr); the session ends only when
-  every card is lost. Two USB cards in Chrome are untested.
+  (`webgs: card <i> lost (<message>)` on stderr, once per loss); the
+  session ends only when every card is lost at the same time. A card that
+  is healthy again (USB alive, relay owned) rejoins and logs
+  `webgs: card <i> back`. Two USB cards in Chrome are untested.
 - **CPE relay radio from https needs Chrome 142+, a private-IP relay
   address, and a one-time "local network access" Allow.** See "CPE relay
   radio" above; Firefox needs the local page.
