@@ -227,6 +227,13 @@ transmits. Both implement `Engine` (`gs/src/engine.h`: `begin_pass`,
 `on_rx`, `tick`, `stats`, one thread, one clock) and live in `mabur_gs_core`.
 The web page and its replay are the users (`docs/web-gs.md` "Design").
 
+A host that drives calibration itself reaches the core's session through
+`calibration()`, `calibration_defaults()` and `calibration_width()` (the
+arguments `CalControl::apply` takes), on the engine thread between passes.
+`Opts::cal_log` (a `CalLog*` the host owns) and `Opts::cal_log_path` are
+handed to the core at construction as `GsLogs::cal` and `GsOpts::cal_log_path`;
+the defaults are a null log and `"none"`.
+
 ## Building it into a host
 
 `gs/core_sources.cmake` sets `MABUR_GS_CORE_SOURCES`, the portable core's

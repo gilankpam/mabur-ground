@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 #include "body_gen.h"
+#include "cal_control.h"
 #include "fake_link_card.h"
 #include "json.hpp"
 #include "mav_ring.h"
@@ -981,3 +982,24 @@ TEST(web_overlay_link_nack_switch_loads_over_the_bundle) {
 }
 
 MTEST_MAIN
+
+// A host that is not the page (the Quest app) starts and aborts the core's
+// calibration through the engine and may name a cal log at construction.
+TEST(the_host_reaches_the_cores_calibration) {
+  GsRig r(40, true, true);
+  GsEngine& e = *r.g;
+  CHECK(&e.calibration() == &const_cast<GsCore&>(e.core()).calibration());
+  CHECK(e.calibration().state() == CalSession::State::Idle);
+  CHECK(e.calibration_width() == e.core().calibration_width());
+  CHECK(e.calibration_defaults().size() == e.core().calibration_defaults().size());
+
+  GsEngine::Opts o;
+  o.core_threads = false;
+  o.cal_log_path = "/x/cal.log";
+  std::vector<maburgs::LinkCard*> cards{&r.card, &r.card2};
+  GsEngine e2(r.c, 40, cards, 2, EngineIo{}, o);
+  std::string reply;
+  CalControl::apply("start", e2.calibration(), &reply, e2.calibration_defaults(),
+                    e2.calibration_width());
+  CHECK(reply.rfind("ok started", 0) == 0 || reply.rfind("err ", 0) == 0);
+}

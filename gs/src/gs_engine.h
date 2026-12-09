@@ -155,6 +155,11 @@ class GsEngine final : public Engine {
     // CardRoster::Opts::reopen: per roster card, false = never reopened
     // (still reported dead). Empty = every card reopens.
     std::vector<bool> reopen;
+    // The calibration log (GsLogs::cal; the core reads the pointer once, at
+    // construction) and the path the calibration start line names. The
+    // caller owns the log and keeps it alive as long as the engine.
+    maburgs::CalLog* cal_log = nullptr;
+    std::string cal_log_path = "none";
   };
 
   // cards: the roster, USB first (n_usb of them), at least one
@@ -208,6 +213,13 @@ class GsEngine final : public Engine {
   bool param_set(const std::string& id, const std::string& text, std::string* why);
   // Starts a new list round without clearing rows already held.
   void param_refresh();
+  // The core's calibration session, its default sweep and the receiver width
+  // for CalControl::apply. Engine thread only, between passes.
+  maburgs::CalSession& calibration() { return core_.calibration(); }
+  const std::vector<mabur::cal::SweepSpec>& calibration_defaults() const {
+    return core_.calibration_defaults();
+  }
+  uint8_t calibration_width() const { return core_.calibration_width(); }
   const maburgs::GsCore& core() const { return core_; }   // tests, the replay's trace
 
  private:
@@ -233,7 +245,7 @@ class GsEngine final : public Engine {
   const std::vector<maburgs::LinkCard*> cards_;
   maburgs::CardRoster roster_;
   maburgs::GsHost host_;
-  maburgs::GsLogs logs_;               // all null: the page keeps no debug logs
+  maburgs::GsLogs logs_;               // only cal, and only when the host gave Opts::cal_log
   maburgs::GsCore core_;               // last: built from the members above
 };
 

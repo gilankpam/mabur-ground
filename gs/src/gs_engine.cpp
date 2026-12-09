@@ -91,11 +91,16 @@ GsEngine::GsEngine(const maburgs::Config& cfg, uint8_t start_ch, std::vector<mab
         return r;
       }()),
       host_(make_host_()),
+      logs_([&] {
+        maburgs::GsLogs l;
+        l.cal = opts_.cal_log;
+        return l;
+      }()),
       core_(cfg, start_ch, n_usb, cards_, host_, logs_, [&] {
         maburgs::GsOpts o;
         o.threaded = opts_.core_threads;
         o.store_name = "CHANNEL line";
-        o.cal_log_path = "none";
+        o.cal_log_path = opts_.cal_log_path;
         o.rz_nonce = opts_.rz_nonce;
         return o;
       }()) {
