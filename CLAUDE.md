@@ -20,7 +20,7 @@ mabur-ground is the ground station of mabur, an RTP-free FPV video link.
 channel, NACK, calibration) and publishes whole access units to a shm AU
 ring; `maburplay` (`gs/player/`) consumes the ring — MPP hardware decode
 straight to DRM/KMS, plus the fMP4 DVR on /media/dvr. `web/` is the same
-receive + control core in the browser (WebUSB + WASM): a single-card GS or
+receive + control core in the browser (WebUSB + WASM): a GS or
 a passive spotter.
 
 The drone (`maburd`), the shared wire formats and FEC (`common/`) live in

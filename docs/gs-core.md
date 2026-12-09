@@ -7,7 +7,7 @@ the calibration session, the MAVLink tunnel and the drone parameter client.
 A **host** owns the process around it and drives it once per loop pass.
 There are two: `maburgs` (`run_radio` in `gs/src/main.cpp`), and the
 browser GS's `webgs::WebGs` (`web/src/web_gs.{h,cpp}`, `docs/web-gs.md`
-"Design"), which runs it on one card (threaded live, unthreaded in its
+"Design"), which runs it on its roster (threaded live, unthreaded in its
 replay and tests), shows its AUs, MSP and MAVLink on the page, and reaches
 it from the page's requests between passes instead of from poll callbacks.
 

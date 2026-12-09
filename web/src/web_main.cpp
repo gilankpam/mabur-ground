@@ -511,6 +511,7 @@ struct LiveOpts {
   int secs = 0;              // 0 = until the card goes away
   std::string bad_chw;       // non-numeric --ch/--w, reported by run_live
   std::string relay;         // --relay host:port: mabur-relay v4 over UDP instead of USB
+  bool usb = false;          // --usb: with --relay, also every granted USB card
 };
 
 // Strict decimal int: the whole string, no sign games, fits an int.
@@ -526,7 +527,7 @@ bool parse_int(const char* v, int& out) {
 
 // The body-queue-consuming half of live: local recording, page requests
 // (vtx rec / IDR / local rec), the on_rx/tick loop and its STATS cadence.
-// The roster (one card: USB or relay) is run_live's; the engine here ticks
+// The roster (every USB card, then at most one relay) is run_live's; the engine here ticks
 // the cards. WebGs (GS mode) hosts the GS core, which transmits through
 // them; Spotter follows the link with its one card. `width` is the width the
 // cards were opened at (in GS mode the core's own derived width). The engine
@@ -631,7 +632,12 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
 #endif
 
   int rc = 0;
-  bool relay_owned = false;   // Health::Owned seen (run_live waited for it; latched here anyway)
+  // Per card: Health::Owned seen on a relay (run_live waited for it; latched
+  // here anyway), and the message it was lost with ("" = alive).
+  std::vector<char> owned(cards.size(), 0);
+  std::vector<std::string> lost_msg(cards.size());
+  size_t n_lost = 0;
+  std::string last_lost;
   std::vector<mabur::node::RxBody> batch;
   uint64_t next_stat = now_us() + 1000000;
   int applied_rec = -1;
@@ -773,30 +779,39 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
     }
     if (gs) gs->set_snr_off(webgs::snr_off_to_send(phase_val, phase_set_us, now_us()));
     if (lrec_armed && dvr.state() == mabur::RawDvr::State::Error) seal_local_rec();
-    const char* lost = nullptr;
-    if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(cards[0].get())) {
-      const auto h = rcard->health();
-      if (h == maburgs::RemoteCard::Health::Owned) relay_owned = true;
-      // After ownership: Lost is fatal; Taken OR Refused means another
-      // client holds the relay (restart_when_refused is off, so a refusal
-      // is never reset back to Connecting). TuneFailed and Connecting are
-      // NOT fatal here: a core-ordered relay TUNE during a hop reads
-      // not-tuned for ~50 ms, and RelayClient::tune_failed()'s window is
-      // measured from start(), so it reads true during any post-ownership
-      // retune.
-      if (relay_owned) {
-        switch (h) {
-          case maburgs::RemoteCard::Health::Lost:    lost = "relay lost"; break;
-          case maburgs::RemoteCard::Health::Taken:
-          case maburgs::RemoteCard::Health::Refused: lost = "relay taken by another client"; break;
-          default: break;
+    for (size_t i = 0; i < cards.size(); ++i) {
+      if (!lost_msg[i].empty()) continue;
+      const char* lost = nullptr;
+      if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(cards[i].get())) {
+        const auto h = rcard->health();
+        if (h == maburgs::RemoteCard::Health::Owned) owned[i] = 1;
+        // After ownership: Lost is fatal; Taken OR Refused means another
+        // client holds the relay (restart_when_refused is off, so a refusal
+        // is never reset back to Connecting). TuneFailed and Connecting are
+        // NOT fatal here: a core-ordered relay TUNE during a hop reads
+        // not-tuned for ~50 ms, and RelayClient::tune_failed()'s window is
+        // measured from start(), so it reads true during any post-ownership
+        // retune.
+        if (owned[i]) {
+          switch (h) {
+            case maburgs::RemoteCard::Health::Lost:    lost = "relay lost"; break;
+            case maburgs::RemoteCard::Health::Taken:
+            case maburgs::RemoteCard::Health::Refused: lost = "relay taken by another client"; break;
+            default: break;
+          }
         }
+      } else if (!cards[i]->alive()) {
+        lost = "card lost";
       }
-    } else if (!cards[0]->alive()) {
-      lost = "card lost";
+      if (!lost) continue;
+      lost_msg[i] = lost;
+      last_lost = lost;
+      ++n_lost;
+      if (cards.size() > 1 && n_lost < cards.size())
+        std::fprintf(stderr, "webgs: card %zu lost (%s)\n", i, lost);
     }
-    if (lost && batch.empty()) {
-      report_error("%s", lost);
+    if (n_lost == cards.size() && batch.empty()) {
+      report_error("%s", last_lost.c_str());
       rc = 1;
       break;
     }
@@ -815,17 +830,24 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
                   static_cast<unsigned long long>(q.dropped()), g_opfs_ok.load() ? 1 : 0, lst,
                   static_cast<unsigned long long>(dvr.bytes()), lrec_err, lrec_name.c_str());
     std::string extra2;
-    if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(cards[0].get())) {
-      if (const auto st = rcard->relay_stats()) extra2 = webgs::relay_stats_fields(*st);
-    } else if (auto* fe = dynamic_cast<maburgs::RadioFrontend*>(cards[0].get())) {
+    for (auto& c : cards) {
+      if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(c.get())) {
+        if (const auto st = rcard->relay_stats()) extra2 += webgs::relay_stats_fields(*st);
+      }
+    }
+    for (auto& c : cards) {
+      auto* fe = dynamic_cast<maburgs::RadioFrontend*>(c.get());
+      if (!fe) continue;
       int64_t p99 = 0, mx = 0;
       fe->take_usb_late(p99, mx);
       char b[160];
       std::snprintf(b, sizeof b, ",\"radio\":\"usb\",\"usb_p99_us\":%lld,\"usb_max_us\":%lld,\"txfail\":%llu",
                     static_cast<long long>(p99), static_cast<long long>(mx),
                     static_cast<unsigned long long>(fe->tx_fail()));
-      extra2 = b;
+      extra2 += b;
+      break;   // the first USB card's fields
     }
+    extra2 += ",\"cards\":" + std::to_string(cards.size());
     report_stats(j + extra + extra2 + "}");
   }
   // Every exit (Disconnect, card lost) seals the local recording before the
@@ -878,29 +900,40 @@ int run_live(const LiveOpts& o) {
   maburgs::BodyQueue q;
   std::vector<std::unique_ptr<maburgs::LinkCard>> cards;
   int n_usb = 0;
-  if (o.relay.empty()) {
-    maburgs::RadioFrontend::Cfg fc;
-    fc.ids = kCards;
-    fc.channel = ch;
-    // Every card opens at the link width, the GS mode's boot scout card
-    // included (it scans at the link width, as maburgs's does).
-    fc.width_mhz = static_cast<uint8_t>(width);
-    fc.card_id = 0;
-    fc.usb_late_gauge = true;
-    auto fe = std::make_unique<maburgs::RadioFrontend>(fc, q);
-    if (!fe->open_and_start()) {
-      const std::string& e = fe->open_error();
-      report_error("%s", e == "no device" ? "no RTL card" : e.c_str());
-      return 1;
+  if (o.relay.empty() || o.usb) {
+    // Spotter follows with one radio. In GS mode every granted card joins,
+    // by ordinal, until the index has no device.
+    const int max_usb = o.mode == webgs::Mode::Spotter ? 1 : INT_MAX;
+    for (int idx = 0; idx < max_usb; ++idx) {
+      maburgs::RadioFrontend::Cfg fc;
+      fc.ids = kCards;
+      fc.index = idx;
+      fc.channel = ch;
+      // Every card opens at the link width, the GS mode's boot scout card
+      // included (it scans at the link width, as maburgs's does).
+      fc.width_mhz = static_cast<uint8_t>(width);
+      fc.card_id = static_cast<uint8_t>(n_usb);
+      fc.usb_late_gauge = true;
+      auto fe = std::make_unique<maburgs::RadioFrontend>(fc, q);
+      if (!fe->open_and_start()) {
+        const std::string e = fe->open_error();
+        if (idx == 0) {
+          report_error("%s", e == "no device" ? "no RTL card" : e.c_str());
+          return 1;
+        }
+        if (e == "no device") break;
+        std::fprintf(stderr, "webgs: card %d not opened: %s\n", idx, e.c_str());
+        continue;
+      }
+      cards.push_back(std::move(fe));
+      ++n_usb;
     }
-    cards.push_back(std::move(fe));
-    n_usb = 1;
   } else {
     maburgs::RemoteCard::Cfg rcfg;
     rcfg.addr = o.relay;
     rcfg.channel = ch;
     rcfg.width_mhz = static_cast<uint8_t>(width);
-    rcfg.card_id = 0;
+    rcfg.card_id = static_cast<uint8_t>(n_usb);
     rcfg.restart_when_refused = false;   // one relay, one client: a refusal is reported, not retried
     maburgs::RemoteCard::OpenFn open =
 #ifdef __EMSCRIPTEN__
@@ -911,6 +944,7 @@ int run_live(const LiveOpts& o) {
     auto card = std::make_unique<maburgs::RemoteCard>(rcfg, q, open, [] { return now_us() / 1000; });
     if (!card->open_and_start()) {
       report_error("relay unreachable");
+      for (auto& c : cards) c->stop();
       return 1;
     }
     // Wait for ownership (both modes: one relay, one client). Bounded by
@@ -919,6 +953,7 @@ int run_live(const LiveOpts& o) {
     for (;;) {
       if (g_stop.load(std::memory_order_acquire)) {
         card->stop();
+        for (auto& c : cards) c->stop();
         std::printf("DONE\n");
         std::fflush(stdout);
         return 0;
@@ -937,6 +972,7 @@ int run_live(const LiveOpts& o) {
       if (err) {
         report_error("%s", err);
         card->stop();
+        for (auto& c : cards) c->stop();
         return 1;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -962,7 +998,7 @@ int usage(FILE* out, int rc) {
                "                    [--control-trace <file> (gs)] [--fake-ack (gs)] [--record <file.mp4>]\n"
 #ifdef WEBGS_LIVE
                "       webgs live [-c config.toml] [--overlay file.toml] [--ch N] [--w 20|40]\n"
-               "                  [--secs 0] [--mode gs|spotter] [--relay host:port]\n"
+               "                  [--secs 0] [--mode gs|spotter] [--relay host:port [--usb]]\n"
                "                  (ch/w default to the pin or the first member / the derived width)\n"
 #endif
                "default config: %s\n",
@@ -978,6 +1014,7 @@ int parse_live(int argc, char** argv, int first, LiveOpts& o) {
   for (int i = first; i < argc; ++i) {
     const std::string k = argv[i];
     if (is_help(k)) return usage(stdout, 0);
+    if (k == "--usb") { o.usb = true; continue; }
     if (i + 1 >= argc) return usage(stderr, 2);
     const char* v = argv[++i];
     if (k == "-c") o.config = v;
@@ -993,6 +1030,10 @@ int parse_live(int argc, char** argv, int first, LiveOpts& o) {
     else if (k == "--mode") { if (!parse_mode(v, o.mode)) return usage(stderr, 2); }
     else if (k == "--relay") o.relay = v;
     else return usage(stderr, 2);
+  }
+  if (o.usb && !o.relay.empty() && o.mode == webgs::Mode::Spotter) {
+    report_error("spotter takes one radio");
+    return 2;
   }
   return -1;
 }

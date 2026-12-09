@@ -15,9 +15,11 @@ A single page. GS mode hosts `maburgs`'s own link logic, `GsCore`
 (`gs/src/gs_core.h`, `docs/gs-core.md`): the same rendezvous, ladder, NACK,
 demand refresh, drone parameter client, channel set, boot pick/relocation
 and one-card reactive hop (`ChannelCore`, `docs/channel-select.md`,
-`docs/inflight-channel-hop.md`). There is no multi-card. Recording is either
+`docs/inflight-channel-hop.md`). In GS mode the roster is every USB card the
+page was granted plus at most one relay (Spotter follows with one radio).
+Recording is either
 local raw recording into the browser's own storage or the VTX's onboard SD
-recorder (see Record, below). The page's radio is either one USB card
+recorder (see Record, below). The page's radio is either its USB cards
 (WebUSB) or the CPE510 relay (`ws://`, see "CPE relay radio" under Use,
 below). The radio and one of two modes are picked before Connect:
 
@@ -507,6 +509,14 @@ The radio picker on the Disconnected screen offers **USB card** (default) or
 **CPE relay**. The relay is a TP-Link CPE510 running `mabur-relay` protocol
 v4 (`docs/cpe510-relay.md`), reached over WebSocket instead of a locally
 plugged-in card; no card chooser, no WebUSB grant.
+
+Native `webgs live --relay host:port --usb` builds the mixed roster: every
+USB card first (by ordinal, until the index has no device; a card that fails
+to open prints `webgs: card <i> not opened: <error>` and is skipped), then the
+relay, which takes the next roster position. A relay error (unreachable,
+refused, cannot tune) fails Connect and stops the USB cards it had opened.
+`--usb` without `--relay` changes nothing; with `--relay` in Spotter mode it
+exits 2 (`spotter takes one radio`).
 
 **Address.** The CPE firmware puts the relay at **`10.83.11.1`**
 (mabur-openwrt `90-mabur-lan`, DHCP for the client; see
@@ -1463,6 +1473,10 @@ constants are pinned by `web/tests/colortrans.test.mjs` (see
 
 ## Known limits
 
+- **A dropped card stays out until the next Connect.** When one card of a
+  multi-card roster dies, the core keeps running on the others
+  (`webgs: card <i> lost (<message>)` on stderr); the session ends only when
+  every card is lost. Two USB cards in Chrome are untested.
 - **CPE relay radio from https needs Chrome 142+, a private-IP relay
   address, and a one-time "local network access" Allow.** See "CPE relay
   radio" above; Firefox needs the local page.
@@ -1566,7 +1580,12 @@ merely similarly: one object holds the receive path, rendezvous, ladder
 (fed by `LinkHealthAssembler`), TX-card choice, RCF slotting, NACK, demand
 refresh, calibration session, MAVLink tunnel, parameter client and
 `ChannelCore` (scan, boot scout, relocation, one-card hop, the send gate).
-`docs/gs-core.md` is the host contract. `web/src/web_gs.h`'s `WebGs` is the
+`docs/gs-core.md` is the host contract. The roster is the glue's
+(`run_live`, `web/src/web_main.cpp`): the USB cards in ordinal order, then
+the relay, each with `card_id` = its roster position; `WebGs` takes the vector
+and the USB count, and `begin_pass` tells the core about each dead card. The
+stats line carries the first USB card's fields, the relay's, and `cards` (the
+roster size). `web/src/web_gs.h`'s `WebGs` is the
 page's host and has no link code of its own. It fills `GsHost`: whole AUs
 to `Io::on_au` (an AU's passthrough tail included), MSP datagrams to the
 OSD screen, MAVLink packets to the page's ring, the core's lines to

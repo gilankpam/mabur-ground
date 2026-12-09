@@ -60,6 +60,7 @@ class RelayE2E(unittest.TestCase):
         self.assertEqual(st['radio'], 'relay'); self.assertEqual(st['relay_owned'], 1)
         self.assertGreater(st['bodies'], 100); self.assertEqual(st['relay_gaps'], 0)
         self.assertEqual(st['channel'], 136)
+        self.assertEqual(st['cards'], 1)                         # revert: drop ",\"cards\":N" from the STATS line -> KeyError here
         self.assertEqual(st['scan_state'], 'off')                # auto, relay-only roster: search-only
         self.assertIsNone(st['follow_state'])
 
