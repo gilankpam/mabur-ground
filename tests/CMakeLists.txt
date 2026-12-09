@@ -307,6 +307,9 @@ add_mtest(test_spotter test_spotter.cpp LIBS mabur_web_core)
 target_compile_definitions(test_spotter PRIVATE MABUR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 # Spotter follower (gs/src/spotter_follow.h): pure, no body generator.
 add_mtest(test_spotter_follow test_spotter_follow.cpp LIBS mabur_web_core)
+# The Quest's card pick (quest/app/src/main/cpp/quest_cards.h): header-only.
+add_mtest(test_quest_cards test_quest_cards.cpp LIBS mabur_gs_core)
+target_include_directories(test_quest_cards PRIVATE ${PROJECT_SOURCE_DIR}/quest/app/src/main/cpp)
 # PhaseDriver (gs/player/src/phase_driver.h): PhaseLock + RateMatch wrapper for the page.
 add_mtest(test_phase_driver test_phase_driver.cpp LIBS mabur_web_core)
 add_mtest(test_relay_ring test_relay_ring.cpp LIBS mabur_web_core)
