@@ -41,7 +41,9 @@ RadioFrontend::~RadioFrontend() { stop(); }
 bool RadioFrontend::open_and_start() {
   open_error_.clear();
   if (cfg_.usb_fd >= 0) {
-#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x0100010A
+#if !defined(LIBUSB_API_VERSION) || LIBUSB_API_VERSION < 0x0100010A
+#error "libusb >= 1.0.27 required (libusb_init_context)"
+#endif
     const struct libusb_init_option init_opts[] = {
         {LIBUSB_OPTION_NO_DEVICE_DISCOVERY, {0}},
     };
@@ -50,13 +52,6 @@ bool RadioFrontend::open_and_start() {
       open_error_ = "libusb_init rc=" + std::to_string(init_rc);
       return false;
     }
-#elif defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
-    libusb_set_option(nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
-    if (libusb_init(&usb_ctx_) != 0) { open_error_ = "libusb_init"; return false; }
-#else
-    if (libusb_init(&usb_ctx_) != 0) { open_error_ = "libusb_init"; return false; }
-#endif
-#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
     const int wrc = libusb_wrap_sys_device(usb_ctx_, static_cast<intptr_t>(cfg_.usb_fd), &handle_);
     if (wrc != 0 || handle_ == nullptr) {
       open_error_ = "wrap_sys_device rc=" + std::to_string(wrc);
@@ -65,12 +60,6 @@ bool RadioFrontend::open_and_start() {
       handle_ = nullptr;
       return false;
     }
-#else
-    open_error_ = "wrap_sys_device unsupported";
-    libusb_exit(usb_ctx_);
-    usb_ctx_ = nullptr;
-    return false;
-#endif
   } else {
     if (libusb_init(&usb_ctx_) != 0) { open_error_ = "libusb_init"; return false; }
     // Two ways to name the device. Auto-scan (the default) hands us a
