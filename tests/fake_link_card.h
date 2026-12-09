@@ -40,13 +40,15 @@ struct FakeCard : maburgs::LinkCard {
   uint64_t last_read = 0;
 
   // LinkCard
+  std::vector<std::string>* shared_log = nullptr;   // also gets "stop"/"open" when set
   bool open_ok = true;                // open_and_start() result; alive only when true
   bool open_and_start() override {
     calls.push_back("open");
+    if (shared_log) shared_log->push_back("open");
     if (!open_ok) return false;
     is_alive = true; is_ready = true; return true;
   }
-  void stop() override { calls.push_back("stop"); }
+  void stop() override { calls.push_back("stop"); if (shared_log) shared_log->push_back("stop"); }
   int ticks = 0;                      // tick() count (not in `calls`: tests compare that)
   void tick(uint64_t) override { ++ticks; }
   // Called on every ready() read: a test sequences another thread against

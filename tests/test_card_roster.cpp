@@ -17,6 +17,7 @@ struct FakeCore {
     V* l; int i;
     Hold(V* l_, int i_) : l(l_), i(i_) { l->push_back("hold " + std::to_string(i)); }
     Hold(Hold&& o) noexcept : l(o.l), i(o.i) { o.l = nullptr; }
+    ~Hold() { if (l) l->push_back("release " + std::to_string(i)); }
   };
   void on_card_died(int i) { log.push_back("died " + std::to_string(i)); }
   void on_card_reopened(int i) { log.push_back("reopened " + std::to_string(i)); }
@@ -30,12 +31,13 @@ int count(const V& v, const std::string& s) { return static_cast<int>(std::count
 TEST(a_dead_card_is_reported_and_reopened_under_the_lock) {
   FakeCard a, b; a.is_alive = false;
   FakeCore core;
+  a.shared_log = &core.log;
   maburgs::CardRoster r({&a, &b}, {});
   r.pass(core, 0);
-  CHECK(core.log == (V{"died 0", "hold 0", "reopened 0"}));
+  CHECK(core.log == (V{"died 0", "hold 0", "stop", "open", "release 0", "reopened 0"}));
   CHECK(count(a.calls, "open") == 1 && a.is_alive);
   CHECK(r.alive() == 2);
-}   // Revert: opening before hold_card -> the order differs (the log lacks "hold 0" first / open precedes it).
+}   // Revert: stop/open_and_start moved out of the hold scope -> "stop","open" land before "hold 0", the first CHECK fires.
 
 TEST(a_failed_open_waits_out_the_backoff) {
   FakeCard a; a.is_alive = false; a.open_ok = false;
@@ -60,6 +62,14 @@ TEST(the_working_scouts_card_waits_for_it_to_park) {
   core.scout_working_ = false; r.pass(core, 1);
   CHECK(count(a.calls, "open") == 1);
 }   // Revert: ignoring the scout -> open count 1 after the first pass.
+
+TEST(a_scout_owning_card_0_does_not_block_card_1) {
+  FakeCard a, b; a.is_alive = false; b.is_alive = false;
+  FakeCore core; core.scout_working_ = true; core.scout_card = 0;
+  maburgs::CardRoster r({&a, &b}, {});
+  r.pass(core, 0);
+  CHECK(count(a.calls, "open") == 0 && count(b.calls, "open") == 1);
+}   // Revert: skipping the whole pass (or all cards) while a scout works -> b's open count reads 0.
 
 TEST(the_last_card_is_left_alone_when_told) {
   FakeCard a, b; a.is_alive = false; b.is_alive = false;
