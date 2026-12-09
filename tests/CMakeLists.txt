@@ -306,8 +306,8 @@ add_mtest(test_spotter test_spotter.cpp LIBS mabur_web_core)
 target_compile_definitions(test_spotter PRIVATE MABUR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 # Spotter follower (web/src/spotter_follow.h): pure, no body generator.
 add_mtest(test_spotter_follow test_spotter_follow.cpp LIBS mabur_web_core)
-# WebPhase (web/src/web_phase.h): PhaseLock + RateMatch wrapper for the page.
-add_mtest(test_web_phase test_web_phase.cpp LIBS mabur_web_core)
+# PhaseDriver (gs/player/src/phase_driver.h): PhaseLock + RateMatch wrapper for the page.
+add_mtest(test_phase_driver test_phase_driver.cpp LIBS mabur_web_core)
 add_mtest(test_relay_ring test_relay_ring.cpp LIBS mabur_web_core)
 add_test(NAME web_relay_e2e
   COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/web/tests/test_relay_e2e.py $<TARGET_FILE:webgs>)

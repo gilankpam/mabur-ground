@@ -34,7 +34,7 @@
 #include "spotter.h"
 #include "stats_exporter.h"
 #include "web_gs.h"
-#include "web_phase.h"
+#include "phase_driver.h"
 #ifdef WEBGS_LIVE
 #include "body_queue.h"
 #include "link_card.h"
@@ -72,11 +72,11 @@ std::atomic<int> g_rec{-1};   // -1 never pressed, 0 off, 1 on
 // core, which decides the RCF's idr_epoch byte.
 std::atomic<uint32_t> g_idr_req{0};
 
-// Page -> core phase-lock offset (webgs_phase_tick, web_phase.h): the page's
+// Page -> core phase-lock offset (webgs_phase_tick, phase_driver.h): the page's
 // performance.now() and the core thread's now_us() are different clocks, so
 // the page's tick only hands over its RETURN VALUE plus a sequence bump; the
 // live loop re-stamps the value's set_us on its own clock when it sees the
-// seq change (see live_loop), then feeds webgs::snr_off_to_send() into the
+// seq change (see live_loop), then feeds maburplay::snr_off_to_send() into the
 // RCF every iteration so a stalled or closed page fades back to 0.
 std::atomic<int> g_phase_val{0};
 std::atomic<uint32_t> g_phase_seq{0};
@@ -84,7 +84,7 @@ std::atomic<uint32_t> g_phase_seq{0};
 #ifdef WEBGS_PAGE
 // One per module, created by webgs_phase_reset; the other webgs_phase_*
 // exports are no-ops before it exists.
-std::unique_ptr<webgs::WebPhase> g_phase;
+std::unique_ptr<maburplay::PhaseDriver> g_phase;
 #endif
 
 // Browser storage for local recordings: true once the startup OPFS probe
@@ -807,7 +807,7 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
       phase_val = static_cast<int16_t>(g_phase_val.load(std::memory_order_acquire));
       phase_set_us = now_us();
     }
-    if (gs) gs->set_snr_off(webgs::snr_off_to_send(phase_val, phase_set_us, now_us()));
+    if (gs) gs->set_snr_off(maburplay::snr_off_to_send(phase_val, phase_set_us, now_us()));
     if (lrec_armed && dvr.state() == mabur::RawDvr::State::Error) seal_local_rec();
     // A card is lost while its test says so, re-evaluated every pass; the
     // session ends when every card is lost at once and the batch is empty.
@@ -1149,14 +1149,14 @@ EMSCRIPTEN_KEEPALIVE int webgs_param_set(const char* id, const char* text) {
   return 0;
 }
 
-// webgs_phase_*: the page's phase lock (web_phase.h). The page calls
+// webgs_phase_*: the page's phase lock (phase_driver.h). The page calls
 // webgs_phase_tick from a 50 ms timer and webgs_phase_frame once per decoded
 // frame; its rAF loop only fits the vsync grid and releases held frames --
 // the browser has no release thread to run this from. All main-thread; one
-// WebPhase per module, (re)created by webgs_phase_reset. The other exports
+// PhaseDriver per module, (re)created by webgs_phase_reset. The other exports
 // are no-ops (state -1, zeros) before that first call.
 EMSCRIPTEN_KEEPALIVE void webgs_phase_reset() {
-  g_phase = std::make_unique<webgs::WebPhase>();
+  g_phase = std::make_unique<maburplay::PhaseDriver>();
 }
 EMSCRIPTEN_KEEPALIVE void webgs_phase_frame(double pts_us, double margin_us, double period_us,
                                              double now_us) {
@@ -1177,7 +1177,7 @@ EMSCRIPTEN_KEEPALIVE int webgs_phase_tick(double now_us, double panel_hz, int lo
                 : low_power == 2 ? maburplay::RateMatch::LowPower::kUnknown
                                  : maburplay::RateMatch::LowPower::kNo;
   const int16_t v = g_phase->tick(static_cast<uint64_t>(now_us), panel_hz, lp, visible != 0);
-  // Handed to the core thread as a value + seq bump, not the WebPhase
+  // Handed to the core thread as a value + seq bump, not the PhaseDriver
   // itself: the core thread stamps its OWN clock on the value (live_loop),
   // since now_us here is the page's performance.now(), not now_us().
   g_phase_val.store(v, std::memory_order_relaxed);

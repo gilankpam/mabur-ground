@@ -173,7 +173,7 @@ class WebGs final : public Engine {
   // refresh request to the core ("decoder"); the core decides the RCF's
   // idr_epoch byte.
   void set_idr_requests(uint32_t n);
-  // The phase lock's RCF snr_off (web_phase.h).
+  // The phase lock's RCF snr_off (phase_driver.h).
   void set_snr_off(int16_t off);
   // MAVLink tunnel (mav_tunnel.h).
   // Outbound: bytes from the local MAVLink peer, cut at any boundary
