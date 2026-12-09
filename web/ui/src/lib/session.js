@@ -43,7 +43,7 @@ export class Session {
   subscribe(fn) { this.subs.add(fn); fn(this.snapshot); return () => this.subs.delete(fn); }
   set(patch) { this.snapshot = { ...this.snapshot, ...patch }; for (const f of this.subs) f(this.snapshot); }
 
-  async connect({ mode, ch, w, overlayToml, relay = null }) {
+  async connect({ mode, ch, w, overlayToml, relay = null, usb = false }) {
     const st = this.snapshot.state;
     if (st !== 'idle' && st !== 'error') return;
     this.lastCore = null;
@@ -52,6 +52,7 @@ export class Session {
     this.stopRequested = false;
     this.set({ state: 'connecting', mode, ch, w, error: null, errorCode: null, notice: null, recWish: false, localWish: false, startedAt: null });
     try {
+      if (relay && usb) await this.requestDevice();
       if (relay) { this.checkIsolated(); await this.prepareRelay(relay); } else await this.requestDevice();
     } catch (e) {
       if (this.token !== token) return;
@@ -72,6 +73,7 @@ export class Session {
     const overlay = overlayToml || null;
     if (overlay) args.push('--overlay', '/overlay.toml');
     if (relay) args.push('--relay', relay);
+    if (relay && usb) args.push('--usb');
     let mod = null;
     try {
       mod = await this.createModule({

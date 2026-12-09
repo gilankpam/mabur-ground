@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nalTypes, Gate, PtsUnwrap, PeriodEstimator, HitchMeter, pctl, IdrRequester,
-  parseRelayAddr, relayBlocker, RELAY_DEFAULT, relayTarget, relayFieldVisible, loadRelayCustom,
+  parseRelayAddr, relayBlocker, radioBlocker, RELAY_DEFAULT, relayTarget, relayFieldVisible, loadRelayCustom,
   siphash24, keyFingerprint, USB_FILTERS, isCardVendor } from '../ui/src/lib/logic.mjs';
 
 const nal = (type, len = 4, four = true) =>
@@ -369,4 +369,11 @@ test('WebUSB filters offer Realtek and TP-Link (RTL8821AU) cards', () => {
   assert.ok(isCardVendor(0x0bda));
   assert.ok(isCardVendor(0x2357)); // Archer T2U Plus 2357:0120
   assert.ok(!isCardVendor(0x0e8d));
+});
+
+// Revert: radioBlocker returning null always -> the match assertion fires.
+test('a spotter refuses the two-radio pick', () => {
+  assert.match(radioBlocker('spotter', 'both'), /one radio/);
+  assert.equal(radioBlocker('gs', 'both'), null);
+  assert.equal(radioBlocker('spotter', 'usb'), null);
 });

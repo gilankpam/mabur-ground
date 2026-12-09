@@ -47,7 +47,7 @@ export const ui = $state({
   mode: initialMode(),
   cfg: initialCfg(),
   key: loadKey(storageSafe()),
-  radio: saved.radio === 'relay' ? 'relay' : 'usb',
+  radio: saved.radio === 'relay' || saved.radio === 'both' ? saved.radio : 'usb',
   relayAddr: loadRelayCustom(saved),   // typed override; '' = use RELAY_DEFAULT
   relayFieldOpen: false,               // a Connect this visit found no relay
   tick: 0,

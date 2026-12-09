@@ -255,7 +255,8 @@ app (see Serve).
 width or (GS mode) the ladder, and no reload between flights.
 `Session` (`web/ui/src/lib/session.js`) drives a small state machine
 (`idle → connecting → live → stopping → idle`, plus `error`). Connect
-requests the device and builds a **fresh** WASM module every time (never
+requests the device (USB card, or USB + relay; the relay-only pick needs
+no grant) and builds a **fresh** WASM module every time (never
 reused across connects) with `--mode`/`--ch`/`--w` and `--overlay
 /overlay.toml`. The overlay is passed in both modes, always, even when the
 form matches the embedded default. It is the form's overlay TOML, written
@@ -505,8 +506,15 @@ after the width while not locked. Spotter mode still never transmits.
 
 ### CPE relay radio
 
-The radio picker on the Disconnected screen offers **USB card** (default) or
-**CPE relay**. The relay is a TP-Link CPE510 running `mabur-relay` protocol
+The radio picker on the Disconnected screen offers **USB card** (default),
+**CPE relay**, or **USB + relay** (Ground station mode only; a Spotter takes
+one radio and the page blocks the pick with `radioBlocker`, `logic.mjs`).
+USB + relay asks for a card grant, probes the relay, then passes `--relay
+<addr> --usb` to the core (`Session.connect({relay, usb})`). The glue opens
+every granted card-vendor device, so a second card is added with the
+**Add USB card (N granted)** button, shown whenever the pick includes USB
+and one card is already granted; it reopens the WebUSB chooser (closing it
+without a pick is ignored) and recounts. The relay is a TP-Link CPE510 running `mabur-relay` protocol
 v4 (`docs/cpe510-relay.md`), reached over WebSocket instead of a locally
 plugged-in card; no card chooser, no WebUSB grant.
 

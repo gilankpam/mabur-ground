@@ -475,6 +475,35 @@ test('usb connect still asks for the device and never starts a relay', async () 
   assert.equal(f.made[0].opts.arguments.includes('--relay'), false);
 });
 
+// Revert: drop args.push('--usb') in Session.connect -> the includes assertion fires;
+// run only checkIsolated/prepareRelay for relay+usb -> calls != ['usb','relay'].
+test('both radios: the grant, the relay probe, and --relay --usb', async () => {
+  const calls = [];
+  const f = fakeModuleFactory();
+  const s = new Session({ createModule: f.create, requestDevice: async () => { calls.push('usb'); },
+    prepareRelay: async () => { calls.push('relay'); },
+    startRelay: () => ({ terminate() {} }),
+    onAu: () => {}, onStats: () => {}, reload: () => {}, timers: fakeTimers() });
+  await s.connect({ mode: 'gs', ch: 40, w: 20, relay: '10.83.11.1:8311', usb: true });
+  const args = f.made[0].opts.arguments;
+  assert.deepEqual(calls, ['usb', 'relay']);
+  assert.ok(args.includes('--usb'));
+  assert.equal(args[args.indexOf('--relay') + 1], '10.83.11.1:8311');
+});
+
+// Revert: push '--usb' whenever relay is set -> the includes(false) assertion fires.
+test('relay alone sends no --usb and asks for no device', async () => {
+  const calls = [];
+  const f = fakeModuleFactory();
+  const s = new Session({ createModule: f.create, requestDevice: async () => { calls.push('usb'); },
+    prepareRelay: async () => { calls.push('relay'); },
+    startRelay: () => ({ terminate() {} }),
+    onAu: () => {}, onStats: () => {}, reload: () => {}, timers: fakeTimers() });
+  await s.connect({ mode: 'gs', ch: 40, w: 20, relay: '10.83.11.1:8311' });
+  assert.deepEqual(calls, ['relay']);
+  assert.equal(f.made[0].opts.arguments.includes('--usb'), false);
+});
+
 // Emscripten 4.0.12: exit() after an ASYNCIFY await (the startup OPFS probe)
 // rethrows its 'unwind' exit sentinel uncaught, so every core exit prints
 // "worker sent an error! ...: Uncaught unwind". That is a normal exit, not a

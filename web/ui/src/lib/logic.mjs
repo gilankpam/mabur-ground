@@ -337,6 +337,11 @@ export function relayBlocker(protocol, typed) {
   return null;
 }
 
+// A spotter takes one radio; the USB + relay pick needs the ground station.
+export function radioBlocker(mode, radio) {
+  return mode === 'spotter' && radio === 'both' ? 'Spotter uses one radio. Pick USB card or CPE relay.' : null;
+}
+
 // The one address a Connect uses: the typed one if any, else the default.
 export function relayTarget(typed) {
   const t = String(typed ?? '').trim();

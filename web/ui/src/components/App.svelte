@@ -39,7 +39,7 @@
   import { layoutMode, keyAction, isMobile, uiFrame } from '../lib/layout.js';
   import { connectBlocker, toOverlayToml, saveConfig, saveKey, parseKeyText,
     startChannel, loadRememberedChannel, saveRememberedChannel, pageWidth } from '../lib/config.js';
-  import { relayBlocker, relayTarget, relayFieldVisible, keyFingerprint, USB_FILTERS, isCardVendor } from '../lib/logic.mjs';
+  import { radioBlocker, relayBlocker, relayTarget, relayFieldVisible, keyFingerprint, USB_FILTERS, isCardVendor } from '../lib/logic.mjs';
   import { connectRelay, lnaQuery, probeRelay } from '../lib/relay_connect.js';
   import { effectiveTarget, targetCovers, recFileName, localView, combinedRec, headroomWarning,
     formatBytes, listRecordings, downloadRecording, deleteRecording, opfsRoot } from '../lib/localrec.js';
@@ -351,7 +351,7 @@
   const busy = $derived(sess.state === 'connecting' || sess.state === 'stopping');
   const shownMode = $derived(live || busy ? sess.mode : ui.mode);
   const showRelayAddr = $derived(relayFieldVisible(relaySavedAtLoad, ui.relayFieldOpen));
-  const blocker = $derived(connectBlocker(ui.cfg, ui.mode, ui.radio) ?? (ui.radio === 'relay' ? relayBlocker(location.protocol, showRelayAddr ? ui.relayAddr : '') : null));
+  const blocker = $derived(connectBlocker(ui.cfg, ui.mode, ui.radio) ?? radioBlocker(ui.mode, ui.radio) ?? (ui.radio !== 'usb' ? relayBlocker(location.protocol, showRelayAddr ? ui.relayAddr : '') : null));
 
   // 200 ms view refresh (handoff "Telemetry refresh every 200 ms"). tele.* is
   // plain JS (not reactive), so everything the template reads from it is
@@ -471,7 +471,8 @@
     video.reset(); tele.reset(); osd.resetAtlasFailure(); hiddenShown = false; hiddenBanner = false;
     const ch = startChannel(sessionCfg, loadRememberedChannel(localStorageSafe()));
     const p = session.connect({ mode: ui.mode, ch, w: pageWidth(sessionCfg, ui.mode), overlayToml: toOverlayToml(sessionCfg, ui.key, ui.mode),
-      relay: ui.radio === 'relay' ? relayTarget(showRelayAddr ? ui.relayAddr : '') : null });
+      relay: ui.radio !== 'usb' ? relayTarget(showRelayAddr ? ui.relayAddr : '') : null,
+      usb: ui.radio === 'both' });
     refresh();   // the connecting tag/overlay without waiting for the next tick
     await p;
     refresh();
@@ -627,8 +628,17 @@
     return null;
   }
   let usbGranted = false;
+  let usbCount = $state(0);
   function checkUsbGranted() {
-    navigator.usb?.getDevices().then((d) => { usbGranted = d.some((x) => isCardVendor(x.vendorId)); }).catch(() => {});
+    navigator.usb?.getDevices().then((d) => {
+      usbCount = d.filter((x) => isCardVendor(x.vendorId)).length;
+      usbGranted = usbCount > 0;
+    }).catch(() => {});
+  }
+  async function addUsbCard() {
+    try { await navigator.usb.requestDevice({ filters: USB_FILTERS }); }
+    catch (e) { if (e?.name !== 'NotFoundError') throw e; }   // a closed chooser is not a failure
+    checkUsbGranted();
   }
 
   let copyTimer = null;
@@ -795,7 +805,7 @@
               error={sess.state === 'error' ? sess.error : null} notice={sess.notice} {blocker} {busy} stopping={sess.state === 'stopping'}
               padRight={layout === 'immersive' && ui.cfgOpen} mobile={layout !== 'windowed' && LW < 1000}
               radio={ui.radio} onRadio={(r) => (ui.radio = r)} relayAddr={ui.relayAddr} onRelayAddr={(a) => (ui.relayAddr = a)}
-              showAddr={showRelayAddr} />
+              showAddr={showRelayAddr} {usbCount} onAddUsb={addUsbCard} />
           {/if}
         </div>
       </div>
