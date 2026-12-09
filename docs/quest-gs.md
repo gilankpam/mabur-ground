@@ -26,8 +26,8 @@ Opens an `XR_FB_passthrough` mixed-reality session with world-anchored
      `SurfaceTexture` (`gl_renderer.cpp`) applying `kColorTrans3` and the
      bundled `fonts/*.png` OSD grid.
 2. **Settings Sidepane** (`920×1840` `XR_KHR_android_surface_swapchain`): hosts
-   the `web/ui/` Svelte app (`?quest=1`) inside a `VirtualDisplay` +
-   `Presentation` `WebView` with **Stats**, **Config**, **VTX**, **Debug**,
+   the `web/ui/` Svelte app, built `--mode quest` and mounted as
+   `QuestApp.svelte`, inside a `VirtualDisplay` + `Presentation` `WebView` with **Stats**, **Config**, **VTX**, **Debug**,
    **Recordings**, **Connect/Disconnect**, **Record**, and the **FPV Goggles
    Mode** switch.
 
@@ -46,7 +46,8 @@ Touch controllers**:
   selections work inside the spatial `VirtualDisplay` without OS dialogs.
 - **Auto-disable hands when armed**: Enabled by default in **Config → Quest
   Spatial Display**. Reads the FC arm state from the stats line's
-  `drone.armed` (requires `MSP_ENABLE = 1`) and pauses hand
+  `drone.armed` (requires `MSP_ENABLE = 1`; read from the 1 s stats line, so
+  it reacts within about a second of arming) and pauses hand
   tracking automatically while armed (releasing any open pinch/poke) so holding
   a radio transmitter never triggers false pinches or pokes; hand tracking resumes
   on disarm or disconnect. A manual **Hand tracking** On/Off toggle is also
@@ -112,35 +113,101 @@ Local `.mp4` recordings write through `mabur::RawDvr` to the app's external
 movies directory (`Movies/mabur/` inside app storage) and appear under
 **Config → Recordings**.
 
-## Future optimizations & parity
+**Record on arm** and **Stop after disarm** (`At once` / `5 s` / `10 s` /
+`30 s`) run in the page (`lib/arm_record.mjs`), on `drone.armed` from the 1 s
+stats line.
 
-- **Sub-frame / slice-level decode**: submitting individual HEVC slices with
-  `AMEDIACODEC_BUFFER_FLAG_PARTIAL_FRAME` (`slices > 1`) can further cut
-  decode latency by starting VPU macroblock reconstruction before the entire
-  access unit arrives over RF, pending hardware validation on Quest `c2.qti`
-  decoders.
-- **SBC feature parity**: remaining gaps relative to the Radxa/OPi SBC ground
-  station (`maburgs` + `maburplay`) are tracked in
-  [docs/maburxr-parity.md](maburxr-parity.md).
+## Stats, calibration and the drone
 
-## Build and sideload
+- **Stats**: the engine builds the sideport line (`StatsExporter`) plus its own
+  extras once a second; the UI flattens it through `view.js` `flatten()`, and
+  the HUD shows the last 1 s snapshot.
+- **Calibration**: start/abort go through `CalControl::apply`, so errors read
+  in `CalControl`'s wording; `cal.log` is written by the engine.
+- **Drone OTA**: the VTX tab's OTA panel updates the drone over the MAVLink
+  tunnel. **Stable** is the drone release this build pairs with
+  (`BuildConfig.DRONE_PAIR`, from `tools/release.py drone-pair`); a drone
+  newer than the paired minor is refused. When the pairing is empty (the
+  build's contract has no drone release yet) Stable is unavailable and
+  **Snapshot** is the source.
 
-Requires Android SDK 34, NDK `27.3.13750724`, CMake `3.22.1`, Node 22, JDK 17,
-and initialized submodules (`third_party/mabur` and
-`third_party/mabur/third_party/devourer`):
+## What the Quest does not do
+
+Against the SBC ground station (`maburgs` + `maburplay`):
+
+- **Streamed decode**: whole access units only; no row-slice submission
+  (`StreamFeeder` / `FeedLoop`).
+- **Frame regulator**: no capture-time pacing (`FrameRegulator`); the camera
+  `PhaseLock` and immediate codec release do the smoothing.
+- **Display LUT / CTM**: OpenXR has no scanout hook, so **Colour correction**
+  is a GLES shader pass instead of zero-copy.
+- **Live GS config**: link keys apply on the next Connect (an overlay TOML);
+  there is no `:8402` live apply.
+- **Live channel picker**: the channel set is chosen before Connect; no
+  per-member NHM bars or `observe` lease.
+- **USB hotplug recovery**: a pulled card stays dropped until Connect.
+- **MSP OSD toggle and scale mode**: the OSD always scales to the video rect.
+- **In-view mismatch banner**: the camera/panel-rate and MAVLink-heartbeat
+  banners are not drawn over the video.
+- **`dvr.autostart`**: recording starts on the button or on arm, never on
+  first video; one target at a time unless `both` is chosen.
+- **In-headset playback**: tapping a recording copies its location; there is
+  no player.
+- **MAVLink UDP endpoint**: no `:14550` bridge for a GCS app.
+- **Session logs**: no debug-log session directory (`flight.jsonl`,
+  `ctl/probe/fec/au/scan/lat/reg.log`) and no `:8300` stats port for
+  `maburtop`.
+- **Windowed stage latency**: the HUD shows windowed e2e `p50`/`p99`; the
+  Debug tab's per-stage table shows a single sample.
+- **Physical buttons, DRM modes, `display.refresh_sync`, `gs-upgrade`**: not
+  applicable; Touch controllers and hands, OpenXR refresh-rate matching and
+  an APK take their place.
+
+
+## Build and install
+
+Use the Nix shell (Android SDK 34, NDK `27.3.13750724`, CMake `3.22.1`,
+Node 22, JDK 17, Gradle, `adb`):
 
 ```sh
 git submodule update --init --recursive
-npm ci --prefix web/ui
-cd quest
-gradle assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+git -C third_party/mabur fetch --tags --force origin '+refs/heads/master:refs/remotes/origin/master'
+nix-shell quest/shell.nix --run 'npm ci --prefix web/ui && cd quest && gradle installDebug'
 ```
 
-A self-contained build environment is provided in [quest/Dockerfile](quest/Dockerfile):
+`installDebug` builds and installs on the attached headset (developer mode and
+USB debugging on); `assembleDebug` only builds
+(`quest/app/build/outputs/apk/debug/app-debug.apk`). The build needs mabur's
+tags in the submodule to compute the drone pairing, hence the fetch.
+
+[quest/Dockerfile](../quest/Dockerfile) is the alternative:
 
 ```sh
 docker build -t mabur-quest-builder -f quest/Dockerfile quest
-docker run --rm -v "$PWD:/work" -w /work/quest mabur-quest-builder \
-  gradle assembleDebug
+docker run --rm -v "$PWD:/work/mabur-ground" -w /work/mabur-ground/quest mabur-quest-builder \
+  sh -c "git config --global --add safe.directory '*' && \
+         git -C ../third_party/mabur fetch --tags --force origin '+refs/heads/master:refs/remotes/origin/master' && \
+         gradle assembleDebug"
 ```
+
+## APK sources and signing
+
+- The `snapshot` pre-release carries a release-signed
+  `mabur-ground-quest-<version>.apk`, built by `firmware.yml` through the
+  reusable `quest.yml` ([releases.md](releases.md)).
+- A PR run attaches a debug-signed APK as an artifact. The two signatures
+  differ: switching between a PR APK and a snapshot APK needs an uninstall.
+
+Release signing reads four repository secrets: `QUEST_KEYSTORE_B64`,
+`QUEST_KEYSTORE_PASSWORD`, `QUEST_KEY_ALIAS`, `QUEST_KEY_PASSWORD`. Create the
+key once:
+
+```sh
+keytool -genkeypair -v -keystore quest.jks -keyalg RSA -keysize 4096 -validity 10000 -alias mabur-quest
+base64 -w0 quest.jks | gh secret set QUEST_KEYSTORE_B64
+gh secret set QUEST_KEYSTORE_PASSWORD
+gh secret set QUEST_KEY_ALIAS
+gh secret set QUEST_KEY_PASSWORD
+```
+
+Back the key up: a lost key means every user uninstalls to update.
