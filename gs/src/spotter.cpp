@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "card_rows.h"
 #include "mabur/sbi.h"
 
 namespace maburgs {
@@ -167,68 +168,17 @@ EngineStats Spotter::stats() {
   in.stall_resets = fs.stall_resets();
   in.slice_salvaged = fs.slice_salvaged();
   s.aus_truncated_base = aus_truncated_base_;
-  // shortcut: the card-row and stream-row fills are GsCore::fill_stats's, share it when maburgs is next gated.
   // One row on the receive path's one card (a replay has no card: always up).
-  const auto& t = rx_.agg().card(0);
   maburgs::StatsCardIn ci;
-  ci.up = cards_.empty() || cards_[0]->alive();
-  ci.frames = t.frames;
-  ci.crc_fail = t.crc_fail;
-  ci.seq_expected = t.seq_expected;
-  ci.seq_received = t.seq_received;
-  ci.rx_bytes = t.rx_bytes;
-  ci.last_frame_us = t.last_frame_us;
-  ci.self_frames = t.self_frames;
-  if (!cards_.empty()) {
-    ci.foreign = cards_[0]->foreign();
-    ci.tx_frames = cards_[0]->tx_frames();
-    ci.tx_fail = cards_[0]->tx_fail();
-    ci.relay = cards_[0]->relay_stats();
-    ci.kind = ci.relay ? "relay" : "usb";
-    ci.snr_ok = cards_[0]->caps().snr_ok;
-  }
-  for (int k = 0; k < maburgs::kNumStatsClasses; ++k) {
-    auto& cls = ci.classes[static_cast<size_t>(k)];
-    const auto& tcls = t.cls[static_cast<size_t>(k)];
-    cls.frames = tcls.frames;
-    cls.bytes = tcls.bytes;
-    cls.has_ema = tcls.has_ema;
-    cls.rssi_ema = tcls.rssi_ema;
-    cls.rssi_a_ema = tcls.rssi_a_ema;
-    cls.rssi_b_ema = tcls.rssi_b_ema;
-    cls.snr_ema = tcls.snr_ema;
-    cls.snr_a_ema = tcls.snr_a_ema;
-    cls.snr_b_ema = tcls.snr_b_ema;
-    cls.evm_ema = tcls.evm_ema;
-    cls.evm_a_ema = tcls.evm_a_ema;
-    cls.evm_b_ema = tcls.evm_b_ema;
-    cls.evm_has = tcls.evm_has;
-    cls.evm_a_has = tcls.evm_a_has;
-    cls.evm_b_has = tcls.evm_b_has;
+  if (cards_.empty()) {
+    fill_card_track(ci, rx_.agg().card(0));
+    ci.up = true;
+  } else {
+    fill_card_row(ci, rx_.agg().card(0), *cards_[0]);
   }
   in.cards.push_back(ci);
-  for (int sid = 0; sid < 2; ++sid) {
-    const auto st = rx_.agg().decoder().stats(sid);
-    auto& o = in.streams[static_cast<size_t>(sid)];
-    o.bodies = st.bodies;
-    o.subblocks_failed = st.subblocks_failed;
-    o.bodies_corrupt = st.bodies_corrupt;
-    o.subblocks_salvaged = st.subblocks_salvaged;
-    o.arr_salvage_only = st.arr_salvage_only;
-    o.syms_recovered = st.syms_recovered;
-    o.syms_recovered_arrived = st.syms_recovered_arrived;
-    o.syms_abandoned = st.syms_abandoned;
-    o.syms_abandoned_stale = st.syms_abandoned_stale;
-    o.symbols_in = st.symbols_in;
-    o.symbols_stale = st.symbols_stale;
-    o.symbols_bad_cfg = st.symbols_bad_cfg;
-    o.rows_in_flight = st.rows_in_flight;
-    o.arr_expected = st.arr_expected;
-    o.arr_arrived = st.arr_arrived;
-    o.arr_expected_stale = st.arr_expected_stale;
-    o.arr_arrived_stale = st.arr_arrived_stale;
-    o.arr_late = st.arr_late;
-  }
+  for (int sid = 0; sid < 2; ++sid)
+    fill_stream_row(in.streams[static_cast<size_t>(sid)], rx_.agg().decoder().stats(sid));
   if (telem_) {
     in.telem = telem_;
     in.telem_rx_ms = telem_rx_ms_;

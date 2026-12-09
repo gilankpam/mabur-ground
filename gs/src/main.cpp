@@ -23,6 +23,7 @@
 #include "au_log.h"
 #include "au_ring.h"
 #include "au_ring_sink.h"
+#include "card_roster.h"
 #include "body_queue.h"
 #include "cal_control.h"
 #include "rec_control.h"
@@ -599,13 +600,15 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     if (msp_udp) msp_udp->send(d, n);
   };
 
-  std::vector<uint64_t> retry_at_ms(static_cast<size_t>(n_cards), 0);
   std::vector<mabur::node::RxBody> batch;
 
   // The link logic: everything below the host reaches it through this.
   std::vector<maburgs::LinkCard*> card_ptrs;
   for (auto& fe : fronts) card_ptrs.push_back(fe.get());
   maburgs::GsCore core(cfg, start_ch, n_usb, card_ptrs, host, logs, opts);
+  maburgs::CardRoster::Opts roster_opts;
+  roster_opts.log = [](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); };
+  maburgs::CardRoster roster(card_ptrs, roster_opts);
 
   // Every debug log of the session on one writer: at boot when the session
   // is ok, and from the debug_log hook when a live enable opens one. The
@@ -767,38 +770,8 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     const uint64_t now_ms_u = mono_ms();
 
     // ---- host: card lifecycle and the receive drain ----
-    // Card lifecycle: (re)open dead front-ends with 2 s backoff.
-    for (int i = 0; i < n_cards; ++i) {
-      auto& fe = *fronts[static_cast<size_t>(i)];
-      // A working scout owns this card's control plane, so it must be off
-      // the card before the card is stopped and reopened underneath it. A
-      // dead card also fails every retune, which costs the scout its dwell
-      // sleeps and spins it; freezing the pick on what it has measured so
-      // far and holding the search until the reopen lets it park.
-      if (!fe.alive()) core.on_card_died(i);
-      // Not while the scout thread is still on the card (it parks first);
-      // working(), not ownership: the very first open happens here too,
-      // before the scout thread exists.
-      if (!fe.alive() && !(core.scout_working() && core.scout_owns_card(i)) &&
-          now_ms_u >= retry_at_ms[static_cast<size_t>(i)]) {
-        bool opened = false;
-        {
-          // Off the card's device first: a window-sampler pass or an
-          // in-flight dwell on it finishes before stop() frees the device.
-          auto hold = core.hold_card(i);
-          fe.stop();
-          opened = fe.open_and_start();
-        }
-        if (!opened)
-          std::fprintf(stderr, "card %d: open failed, retrying\n", i);
-        else {
-          // USB: InitWrite tunes start_ch; the relay re-asserts its last target.
-          core.on_card_reopened(i);
-        }
-        retry_at_ms[static_cast<size_t>(i)] = now_ms_u + 2000;
-      }
-    }
-    for (int i = 0; i < n_cards; ++i) fronts[static_cast<size_t>(i)]->tick(now_ms_u);
+    // Card lifecycle: (re)open dead front-ends with 2 s backoff, then tick.
+    roster.pass(core, now_ms_u);
     core.begin_pass(now_ms_u);
 
     // Drain (blocks <=10 ms: this IS the control tick cadence).

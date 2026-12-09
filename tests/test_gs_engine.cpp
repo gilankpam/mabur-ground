@@ -273,6 +273,30 @@ TEST(a_dead_scout_card_is_reported_to_the_core) {
   CHECK(r.has_log("scout card 1 died"));
 }
 
+int count(const std::vector<std::string>& v, const std::string& s) {
+  return static_cast<int>(std::count(v.begin(), v.end(), s));
+}
+
+// Revert: keep the report-only loop in GsEngine::begin_pass (no roster pass)
+// -> card2 is never reopened, `count(...) == 1` fires.
+TEST(a_dropped_card_comes_back_while_the_other_lives) {
+  GsRig r(40, /*pinned=*/true, /*two_cards=*/true);
+  r.link_up();
+  r.card2.is_alive = false;
+  r.pass();
+  CHECK(count(r.card2.calls, "open") == 1 && r.card2.is_alive);
+  CHECK(r.g->cards_alive() == 2);
+}
+
+// Revert: GsEngine builds its roster with reopen_when_none_alive = true ->
+// the last card is reopened, `count(...) == 0` fires.
+TEST(a_one_card_engine_does_not_reopen_its_last_card) {
+  GsRig r(40, true);
+  r.card.is_alive = false;
+  r.pass();
+  CHECK(count(r.card.calls, "open") == 0 && r.g->cards_alive() == 0);
+}
+
 // Pattern: tests/test_gs_core_e2e.cpp a_dead_card_moves_tx_to_the_other.
 // Pins the two-card roster (card 2's tick, TX failover, video from either
 // card), not the on_card_died loop: without the loop this test still passes
@@ -285,7 +309,7 @@ TEST(two_cards_one_dies_video_and_control_carry_on) {
   const bool first = r.card.sent.size() >= r.card2.sent.size();
   FakeCard& tx = first ? r.card : r.card2;
   FakeCard& other = first ? r.card2 : r.card;
-  tx.is_alive = false; tx.is_ready = false;
+  tx.is_alive = false; tx.is_ready = false; tx.open_ok = false;   // the roster reopens a dropped card; this one stays gone
   const size_t aus0 = r.aus.size(), sent0 = other.sent.size();
   auto bodies = gen_bodies(30, 16.0, 0);
   for (auto& b : bodies) b.card_id = first ? 1 : 0;   // heard by the live card

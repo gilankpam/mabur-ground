@@ -83,6 +83,11 @@ GsEngine::GsEngine(const maburgs::Config& cfg, uint8_t start_ch, std::vector<mab
     : io_(std::move(io)),
       opts_(std::move(opts)),
       cards_(need_a_card(cards)),
+      roster_(cards_, [&] {
+        maburgs::CardRoster::Opts r;
+        r.reopen_when_none_alive = opts_.reopen_when_none_alive;
+        return r;
+      }()),
       host_(make_host_()),
       core_(cfg, start_ch, n_usb, cards_, host_, logs_, [&] {
         maburgs::GsOpts o;
@@ -171,10 +176,7 @@ void GsEngine::sleep_(int ms) {
 
 void GsEngine::begin_pass(uint64_t now_us) {
   if (now_us > now_us_) now_us_ = now_us;
-  for (auto* c : cards_) c->tick(now_ms_());
-  // shortcut: a dead card stays dead, add the reopen loop when the roster code is shared with maburgs.
-  for (size_t i = 0; i < cards_.size(); ++i)
-    if (!cards_[i]->alive()) core_.on_card_died(static_cast<int>(i));
+  roster_.pass(core_, now_ms_());
   core_.begin_pass(now_ms_());
 }
 

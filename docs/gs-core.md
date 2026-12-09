@@ -176,12 +176,20 @@ key. `docs/gs-live-config.md` is the per-key table.
 
 ## Card lifecycle and threads
 
-The host opens and reopens cards, and tells the core: `on_card_died(i)`
-when a card is not alive; `on_card_reopened(i)` after a successful reopen.
-`scout_working()` and `scout_owns_card(i)` say whether the scout thread is
-on a card (the host does not stop a card under it). `hold_card(i)` returns
-the card's device lock: hold it around `stop()` and `open_and_start()`, so
-a sampler pass or an in-flight dwell on that card finishes first.
+The host calls `CardRoster::pass(core, now_ms)` once per loop, before the
+core's `begin_pass` (`gs/src/card_roster.h`; `maburgs` and `GsEngine` both
+do). It opens and reopens the cards with a backoff (`retry_ms`, 2 s), ticks
+them, and tells the core: `on_card_died(i)` when a card is not alive;
+`on_card_reopened(i)` after a successful reopen. `scout_working()` and
+`scout_owns_card(i)` say whether the scout thread is on a card (the roster
+does not stop a card under it). `hold_card(i)` returns the card's device
+lock: the roster holds it around `stop()` and `open_and_start()`, so a
+sampler pass or an in-flight dwell on that card finishes first.
+`Opts::reopen_when_none_alive` is true for `maburgs`, which reopens its
+last card too; `GsEngine` leaves it false, so a roster with no card alive
+is left alone and the host ends its session. The per-card and per-stream
+rows of the stats snapshot are copied by `card_rows.h`, shared by
+`fill_stats` and the spotter.
 
 With `opts.threaded` the core owns three threads, all created by
 `ChannelCore`: the scout thread (the boot scout), the in-flight thread (the

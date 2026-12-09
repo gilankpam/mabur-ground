@@ -1490,12 +1490,13 @@ constants are pinned by `web/tests/colortrans.test.mjs` (see
 
 ## Known limits
 
-- **A dropped card stays out until the next Connect.** When one card of a
-  multi-card roster dies, the core keeps running on the others
-  (`webgs: card <i> lost (<message>)` on stderr, once per loss); the
-  session ends only when every card is lost at the same time. A card that
-  is healthy again (USB alive, relay owned) rejoins and logs
-  `webgs: card <i> back`. Two USB cards in Chrome are untested.
+- **The last card is not reopened.** When a card of a multi-card roster
+  drops, the core keeps running on the others and the engine's `CardRoster`
+  reopens it (2 s backoff) while another card lives
+  (`webgs: card <i> lost (<message>)` on stderr, once per loss;
+  `webgs: card <i> back` once it is healthy again); the session ends when
+  every card is lost at the same time, and the last card is not reopened.
+  Two USB cards in Chrome are untested.
 - **CPE relay radio from https needs Chrome 142+, a private-IP relay
   address, and a one-time "local network access" Allow.** See "CPE relay
   radio" above; Firefox needs the local page.
@@ -1702,5 +1703,5 @@ Not built:
   has its own periodic request ("Key-frame recovery" above).
 - Foreign-GS detection, so a second GS-mode page against the same drone
   gets a warning instead of silently fighting the first one's ladder.
-- Auto-reconnect after the card is unplugged and replugged, instead of
+- Auto-reconnect after the last card is unplugged and replugged, instead of
   requiring a manual Connect.

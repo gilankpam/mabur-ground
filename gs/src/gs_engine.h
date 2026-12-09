@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "card_roster.h"
 #include "config.h"
 #include "engine.h"
 #include "gs_core.h"
@@ -148,6 +149,9 @@ class GsEngine final : public Engine {
     // real sleep), with the slept ms -- keeps a test's own clock (a fake
     // card's energy clock) in step with the core's.
     std::function<void(int ms)> sleep_hook;
+    // A roster with no card alive is reopened (maburgs). The page leaves it
+    // false: its last card stays dropped and the session ends.
+    bool reopen_when_none_alive = false;
   };
 
   // cards: the roster, USB first (n_usb of them), at least one
@@ -162,7 +166,9 @@ class GsEngine final : public Engine {
   ~GsEngine() override;
   GsEngine(const GsEngine&) = delete;
   GsEngine& operator=(const GsEngine&) = delete;
-  void begin_pass(uint64_t now_us) override;   // the cards' ticks, then the core's
+  void begin_pass(uint64_t now_us) override;   // the roster pass (reopen, ticks), then the core's
+  // Cards alive after the last begin_pass.
+  int cards_alive() const { return roster_.alive(); }
   // m.mono_us = core clock.
   void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) override;
   void tick(uint64_t now_us) override;         // same clock as on_rx stamps
@@ -222,6 +228,7 @@ class GsEngine final : public Engine {
   std::optional<uint16_t> tlm_seen_;   // last tlm_seq whose NACK counters were summed
   uint64_t drone_nack_rx_ = 0, drone_retx_syms_ = 0, drone_retx_refused_ = 0;
   const std::vector<maburgs::LinkCard*> cards_;
+  maburgs::CardRoster roster_;
   maburgs::GsHost host_;
   maburgs::GsLogs logs_;               // all null: the page keeps no debug logs
   maburgs::GsCore core_;               // last: built from the members above
