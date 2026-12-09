@@ -49,4 +49,5 @@ set(MABUR_GS_CORE_SOURCES
   ${CMAKE_CURRENT_LIST_DIR}/src/probe_log.cpp
   ${CMAKE_CURRENT_LIST_DIR}/src/fec_log.cpp
   ${CMAKE_CURRENT_LIST_DIR}/src/log_writer.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/stats_exporter.cpp
 )

@@ -1631,4 +1631,24 @@ TEST(link_walls_block_reports_the_running_entry_and_the_last_result) {
   CHECK(!cap.last()["link"].contains("walls"));
 }
 
+// A spotter's snapshot fills only the cards it has: no ctl, telem or rtt.
+// Revert: make the `if (in.ctl)` and `if (in.telem)` branches dereference
+// unconditionally (`*in.ctl`, `*in.telem`, with a default value standing in
+// for the empty optional). The `j["link"]["ctl"].is_null()` and
+// `j["drone"].is_null()` CHECKs then fail. Passes on first run: the guards
+// already exist, so no exporter change was needed.
+TEST(a_spotters_part_of_a_snapshot_exports) {
+  std::string out;
+  maburgs::StatsExporter e(0, 1000, [&](const std::string& s) { out = s; return true; });
+  maburgs::StatsInput in;                 // no ctl, no telem, no rtt
+  in.channel = 40; in.key_fp = "ab12";
+  in.cards.emplace_back(); in.cards[0].up = true; in.cards[0].kind = "usb"; in.cards[0].frames = 7;
+  CHECK(e.poll(1000, in));
+  const auto j = nlohmann::json::parse(out);
+  CHECK(j["link"]["state"] == "beaconing");
+  CHECK(j["link"]["ctl"].is_null());
+  CHECK(j["drone"].is_null());
+  CHECK(j["cards"].size() == 1 && j["cards"][0]["frames"] == 7);
+}
+
 MTEST_MAIN
