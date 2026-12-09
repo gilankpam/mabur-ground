@@ -6,7 +6,7 @@ channel and hop wiring (`ChannelCore`, `docs/channel-select.md`), the NACK,
 the calibration session, the MAVLink tunnel and the drone parameter client.
 A **host** owns the process around it and drives it once per loop pass.
 There are two: `maburgs` (`run_radio` in `gs/src/main.cpp`), and the
-browser GS's `webgs::WebGs` (`web/src/web_gs.{h,cpp}`, `docs/web-gs.md`
+browser GS's `maburgs::GsEngine` (`gs/src/gs_engine.{h,cpp}`, `docs/web-gs.md`
 "Design"), which runs it on its roster (threaded live, unthreaded in its
 replay and tests), shows its AUs, MSP and MAVLink on the page, and reaches
 it from the page's requests between passes instead of from poll callbacks.
@@ -204,6 +204,16 @@ lease's burst on a one-card GS (`observe`), `ChannelCore` runs the burst's
 dwells synchronously inside `tick`, and `tick` blocks in `host.sleep_ms`
 for each dwell's observation window (tens of milliseconds per burst).
 
+## The engine
+
+`GsEngine` (`gs/src/gs_engine.{h,cpp}`) is the in-process host of `GsCore`
+for a player that wants whole AUs, MSP snapshots, MAVLink and the stats
+snapshot handed to it (`EngineIo`) instead of sockets and files. `Spotter`
+(`gs/src/spotter.{h,cpp}`) is the receive-only one: no `GsCore`, never
+transmits. Both implement `Engine` (`gs/src/engine.h`: `begin_pass`,
+`on_rx`, `tick`, `stats`, one thread, one clock) and live in `mabur_gs_core`.
+The web page and its replay are the users (`docs/web-gs.md` "Design").
+
 ## Building it into a host
 
 `gs/core_sources.cmake` sets `MABUR_GS_CORE_SOURCES`, the portable core's
@@ -230,7 +240,7 @@ list because the core calls them through `GsLogs`.
   same-nonce re-link and a new nonce, none with the switch off; and, on a
   one-card auto roster, a frame the scout's send gate drops left uncounted
   and without an RTT stamp.
-- `test_web_gs` (`tests/test_web_gs.cpp`): the browser host on a fake card --
+- `test_gs_engine` (`tests/test_gs_engine.cpp`): the browser host on a fake card --
   every host callback set, page requests while unlinked, what the page reads.
 - `gs_relay_e2e` (`tests/integration/test_gs_relay_e2e.py`): the real
   `maburgs` loop against a fake relay with `--no-usb`.

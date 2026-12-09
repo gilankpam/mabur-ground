@@ -31,8 +31,8 @@ below). The radio and one of two modes are picked before Connect:
   relocates once to the pick (or the pin), exactly as `maburgs` does.
 - **Spotter mode** — receive, decode, display; **never transmits**. Built
   to sit next to a real `maburgs` that is already flying the link. There is
-  no send path in this mode by construction (`webgs::Spotter`,
-  `web/src/spotter.h`): it holds no `GsCore`, so it has no `VrxController`
+  no send path in this mode by construction (`maburgs::Spotter`,
+  `gs/src/spotter.h`): it holds no `GsCore`, so it has no `VrxController`
   or `RcfSlotter` and no code path that can build a control frame. A spotter starts on its start member and then follows the
   link on its own (see "Spotter follower" under Use).
 
@@ -45,10 +45,10 @@ and ladder settings are not applied." (Spotter)
 
 ## Build
 
-Host build + tests (the WebGs and Spotter cores, `webgs` CLI, host ctest targets):
+Host build + tests (the GsEngine and Spotter cores, `webgs` CLI, host ctest targets):
 
 ```sh
-nix-shell -p pkg-config libusb1 --run "cmake -S . -B build -DDEVOURER_DIR=$PWD/../devourer && cmake --build build -j && ctest --test-dir build -R 'test_web_gs|test_spotter|test_relay_ring|web_relay_e2e|web_au_parity'"
+nix-shell -p pkg-config libusb1 --run "cmake -S . -B build -DDEVOURER_DIR=$PWD/../devourer && cmake --build build -j && ctest --test-dir build -R 'test_gs_engine|test_spotter|test_relay_ring|web_relay_e2e|web_au_parity'"
 ```
 
 libusb for WASM (once; builds upstream libusb with the Emscripten WebUSB
@@ -439,7 +439,7 @@ The set is validated twice:
 
   There is no per-radio channel rule: the CPE relay tunes the whole 20 MHz
   grid 36–177, channel 144 included (`docs/cpe510-relay.md`).
-- **Core-side**, `webgs::channel_width_error` re-checks with `maburgs`'s own
+- **Core-side**, `maburgs::channel_width_error` re-checks with `maburgs`'s own
   loader checks:
   - The set rules.
   - The start channel is a member.
@@ -465,8 +465,8 @@ except its 1 Hz `stats:` line.
 ### Spotter follower
 
 A spotter has no control link, so it cannot be told where the link is;
-it listens for it. `webgs::SpotterFollow` (`web/src/spotter_follow.{h,cpp}`)
-runs in `webgs::Spotter` (`web/src/spotter.{h,cpp}`) on the spotter's one
+it listens for it. `maburgs::SpotterFollow` (`gs/src/spotter_follow.{h,cpp}`)
+runs in `maburgs::Spotter` (`gs/src/spotter.{h,cpp}`) on the spotter's one
 card. `Spotter::tick()` retunes the card toward the follower's pick and
 reports the member to it once the card is `ready()` there; every CRC-good
 body's channel and every RCF's hop order (parsed out of `RxPath`'s rc sink)
@@ -967,7 +967,7 @@ send path, so `effectiveTarget()` forces it to `web` regardless of the saved
 config, and the target control shows VTX/Both disabled with the reason.
 
 **VTX target.** `Session.setRec()` calls the exported `webgs_set_rec(1|0)`.
-The core (`WebGs::set_vtx_rec`, `web/src/web_gs.h`/`.cpp`, into
+The core (`GsEngine::set_vtx_rec`, `gs/src/gs_engine.h`/`.cpp`, into
 `GsCore::set_rec_wish`) sets the RCF's recorder wish byte as `maburgs` does
 (`kRecKnown | kRecOn`), so the
 drone's onboard VTX SD recorder starts and stops exactly as it would under a
@@ -1063,7 +1063,7 @@ from `lrec_state`/`lrec_bytes` deltas).
 The panel shows a 1 Hz line from the core: the sideport's JSON
 (`maburgs::StatsExporter`, `docs/observability.md`, built from the engine's
 `Engine::stats()`), then the engine's extras (`engine_extras_json` in
-`web/src/web_gs.cpp`: `mode`, `peer_acked`, `rc_version`, `snr_db`,
+`gs/src/gs_engine.cpp`: `mode`, `peer_acked`, `rc_version`, `snr_db`,
 `rssi_dbm`, `sends`, `rcf_sent`, the NACK and drone counters, `follow_state`)
 and the glue's own fields (`qdrop`, `lrec_*`, `radio`, `usb_*`, `txfail`,
 `relay_*`), plus page-side timing JS adds on receipt. `flatten()` in
@@ -1198,7 +1198,7 @@ the same way `maburplay`'s `LatenessWindow` does, and drives the C++
 sources as `gs/player/src/phase_lock.{h,cpp}` and `rate_match.h`) through
 WASM exports. The offset it computes reaches the drone in the RCF
 `snr_off` field ([`docs/phase-lock.md`](https://github.com/gilankpam/mabur/blob/master/docs/phase-lock.md) "Wire"), sent by the core the page
-hosts (`WebGs::set_snr_off` into `GsCore::set_snr_off`) — no `maburgs`
+hosts (`GsEngine::set_snr_off` into `GsCore::set_snr_off`) — no `maburgs`
 process is involved. The page hands the core a
 new offset on every 50 ms tick; if none arrives for 3 s (a stalled page, or
 a hidden tab the browser throttles hard) the core sends 0 and the drone runs
@@ -1294,7 +1294,7 @@ stream-id 4 bodies to the same `maburgs::MspSink` (SBI unpack + sliding-
 window FEC). `symbol_size`/`window` come from the embedded config's `[msp]`
 and must match the drone. `[msp] enable = false` turns it off, and
 `[msp.out]` is ignored (there is no UDP here). Neither engine holds a
-screen: each hands out one whole MSP DisplayPort snapshot per `Io::on_msp`
+screen: each hands out one whole MSP DisplayPort snapshot per `EngineIo::on_msp`
 call. The glue (`web/src/web_main.cpp`) owns one `maburplay::OsdSource` in
 feed mode, feeds it from `on_msp` and polls it once per pass. A completed
 screen is shown at most every 30 ms, latest wins (`OsdSource`'s gate); a held
@@ -1390,7 +1390,7 @@ Readout is the Debug tab's NACK group (Stats panel, above); the switch is
 on the Config tab (Config form, above). This is pinned by
 `tests/test_gs_core_e2e.cpp` (tagged counter-1 frame under unrepairable
 loss, counter across a same-nonce re-link vs a new nonce, none with the
-switch off), `tests/test_web_gs.cpp` (the stats block, the overlay loader)
+switch off), `tests/test_gs_engine.cpp` (the stats block, the overlay loader)
 and `web/tests/{config,view}.test.mjs`. The page requests
 no IDR on a truncated AU (`Gate.onAu` → `skip: 'truncated'`). Bench record
 (USB, CPE relay, browser): [`docs/findings/2026-10-07-web-gs-nack-bench.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-10-07-web-gs-nack-bench.md).
@@ -1412,7 +1412,7 @@ call, up to `cap` bytes -- never split, and never more than one packet per
 call, so a caller loops it until it returns 0 to drain everything queued. A
 `cap` of at least `MAVLINK_MAX_PACKET_LEN` (~280 B) always succeeds; a
 smaller one just leaves a too-big packet queued. The inbound side sits in a
-bounded ring (`web/src/mav_ring.h`, 64 KiB): the page has no MAVLink
+bounded ring (`gs/src/mav_ring.h`, 64 KiB): the page has no MAVLink
 parser of its own (the VTX tab goes through the core's `ParamClient`,
 below, never these bytes), so nothing may ever call `webgs_mav_take`, and the drone's
 once-a-second heartbeat would otherwise grow an unbounded buffer for the
@@ -1429,10 +1429,10 @@ packet reaches the client (`ParamClient::on_packet`) as well as the page's
 ring. The core re-lists it (a fresh `PARAM_EXT_REQUEST_LIST`, every row
 cleared) whenever the session links or its `vtx_nonce` changes while
 still linked, and drops every row back to the unlinked defaults when the
-session drops. `WebGs::params()` is the readout (a spotter has no client:
-it has no session to list over), `WebGs::param_set` is the core's `vtx set
+session drops. `GsEngine::params()` is the readout (a spotter has no client:
+it has no session to list over), `GsEngine::param_set` is the core's `vtx set
 <id> <value>` verb (the one `maburgs`'s live-config port takes) and
-`WebGs::param_refresh` a fresh list round, and `webgs::params_json`
+`GsEngine::param_refresh` a fresh list round, and `maburgs::params_json`
 renders the table for a page (given no client, the spotter's static
 table).
 
@@ -1441,7 +1441,7 @@ Two more `EMSCRIPTEN_KEEPALIVE` exports move the page's side of that:
 text)` queues one row edit (both copy their arguments before returning, so
 the page may free them right after the call); each returns 0 queued or 1
 if the core is not running. The core loop drains both once per iteration
-and calls `WebGs::param_refresh`/`param_set` -- a set the client refuses on
+and calls `GsEngine::param_refresh`/`param_set` -- a set the client refuses on
 a known row (a bad value, one already in flight, or no session) lands on
 it as `state: "failed"` with `status` set to the reason, reported through
 the same push as everything else; an unknown id, and RADIO_WIDTH (the
@@ -1560,7 +1560,7 @@ constants are pinned by `web/tests/colortrans.test.mjs` (see
 - **Spotter can never force an IDR.** No GS-relayed IDR request path exists
   (see "Spotter key frames" above and Follow-ups).
 - **Spotter cannot gate on the session.** Spotter mode has no rendezvous
-  of its own, so its video gate is always true (`web/src/spotter.cpp`). GS
+  of its own, so its video gate is always true (`gs/src/spotter.cpp`). GS
   mode, by contrast, only decodes while in SESSION. A spotter therefore
   cannot detect a drone at another `RC_VERSION`
   ([`docs/deploy.md`](https://github.com/gilankpam/mabur/blob/master/docs/deploy.md)); it feeds the decoder whatever
@@ -1599,31 +1599,33 @@ refresh, calibration session, MAVLink tunnel, parameter client and
 `ChannelCore` (scan, boot scout, relocation, one-card hop, the send gate).
 `docs/gs-core.md` is the host contract. The roster is the glue's
 (`run_live`, `web/src/web_main.cpp`): the USB cards in ordinal order, then
-the relay, each with `card_id` = its roster position; `WebGs` takes the vector
+the relay, each with `card_id` = its roster position; `GsEngine` takes the vector
 and the USB count, and `begin_pass` tells the core about each dead card. The
 stats line carries the first USB card's fields, the relay's, and `cards`, the
-sideport's per-card array. `web/src/web_gs.h`'s `WebGs` is the
+sideport's per-card array. `gs/src/gs_engine.h`'s `GsEngine` (namespace `maburgs`, built into
+`mabur_gs_core`; only the glue's own code stays in `webgs`) is the
 page's host and has no link code of its own. It fills `GsHost`: whole AUs
-to `Io::on_au` (an AU's passthrough tail included), MSP snapshots to
-`Io::on_msp`, MAVLink packets to the page's ring, the core's lines to
-`Io::on_log` minus the 1 Hz `stats:` line, the remembered channel to
-`Io::on_channel_store`; the calibration, MAVLink and control polls do
-nothing, since the page's requests reach the core through `WebGs`'s methods
+to `EngineIo::on_au` (an AU's passthrough tail included), MSP snapshots to
+`EngineIo::on_msp`, MAVLink packets to the page's ring, the core's lines to
+`EngineIo::on_log` minus the 1 Hz `stats:` line, the remembered channel to
+`EngineIo::on_channel_store`; the calibration, MAVLink and control polls do
+nothing, since the page's requests reach the core through `GsEngine`'s methods
 between passes; the host counters are zero; `GsLogs` are all null (the page
 keeps no debug logs). The core runs threaded live (its scout, in-flight and
 window-sampler threads, pthreads in the browser) on the steady clock, and
 unthreaded in the replay and the tests, where its clock is the pass clock
 and a channel dwell's sleep advances it.
 
-The spotter is its own class, `web/src/spotter.h`'s `Spotter`: a
+The spotter is its own class, `gs/src/spotter.h`'s `Spotter`: a
 `LinkHealthAssembler` over `maburgs::RxPath` (`gs/src/rx_path.h`), the
 receive path `maburgs` itself runs (Aggregator, FrameStream, the gap
 policy), without its session gate, plus the follower. Both implement
-`web/src/engine.h`'s `Engine`, the four calls the glue's loop makes:
+`gs/src/engine.h`'s `Engine`, the four calls the glue's loop makes:
 `begin_pass` before draining the RX queue (the cards' ticks, then, in GS
 mode, `GsCore::begin_pass`), `on_rx` per body with the batch's drain stamp,
-`tick` after, and `stats`. The host build's `mabur_web_core` links
-`mabur_gs_core`; the WASM page build (`web/CMakeLists.txt`'s `webgs_core`)
+`tick` after, and `stats`. The host build's `mabur_web_core` holds only the player files the
+page uses (`phase_lock`, `phase_driver`, `osd_source`) and links
+`mabur_gs_core`, where the engines live; the WASM page build (`web/CMakeLists.txt`'s `webgs_core`)
 compiles the same `gs/core_sources.cmake` list, the page's radio files and
 only the receive + control subset of `mabur_common`, never `fec_worker` /
 `sw_encoder` / `uep_encoder`, which call `pthread_setaffinity_np` and do not
@@ -1639,7 +1641,7 @@ records every frame the core sends. `--fake-ack` first runs empty passes
 until the card holds a DISC, answers it with a synthetic DISC_ACK (vtx
 nonce 1) and runs passes until the session opens, then feeds the bodies on
 stamps shifted past that prelude, so the session gate costs no AU. The
-rendezvous nonce is pinned (`Opts::rz_nonce` 1) so the control trace is
+rendezvous nonce is pinned (`GsEngine::Opts::rz_nonce` 1) so the control trace is
 reproducible. `--control-trace` writes one line per tick that sent
 something or moved the rung: the tick's clock, the rung, the core's
 `LinkHealth`, and `sent=` every frame the card recorded in that tick, hex,
@@ -1654,10 +1656,10 @@ own card classes:
   thread feeds a `BodyQueue`;
 - or a `maburgs::RemoteCard` for the CPE relay.
 
-It also runs the core loop driving the engine (`WebGs` in GS mode,
+It also runs the core loop driving the engine (`GsEngine` in GS mode,
 `Spotter` in spotter mode) over that roster; the GS-only page requests
 (VTX record, IDR, parameters, MAVLink, the phase-lock offset) reach a
-`WebGs` only. It builds as a
+`GsEngine` only. It builds as a
 native CLI (`webgs live`/`webgs replay`, used for bench A/B against the
 browser and for the parity gates) and, under `emcmake`, as the page's WASM
 module. A FastRetune over WebUSB runs at native speed.

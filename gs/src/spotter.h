@@ -5,7 +5,7 @@
 // ladder or slotter exists.
 //
 // The receive path is maburgs's own RxPath (gs/src/rx_path.h): Aggregator
-// (FEC) -> FrameStream -> Io::on_au, without the session gate (there is no
+// (FEC) -> FrameStream -> EngineIo::on_au, without the session gate (there is no
 // session to gate on: video is always decoded). Its op point is fixed at the
 // configured width (no MCS; the mcs readout comes off the air: the last
 // base-stream body's RX rate).
@@ -21,7 +21,7 @@
 // the card is ready() on it. No tag check: the hop order rides the RCF in
 // the clear.
 //
-// The MSP OSD stream (stream_id 4) is decoded into Io::on_msp.
+// The MSP OSD stream (stream_id 4) is decoded into EngineIo::on_msp.
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -37,9 +37,9 @@
 #include "msp_sink.h"
 #include "rx_path.h"
 #include "spotter_follow.h"
-#include "web_gs.h"
+#include "gs_engine.h"
 
-namespace webgs {
+namespace maburgs {
 
 class Spotter final : public Engine {
  public:
@@ -50,7 +50,7 @@ class Spotter final : public Engine {
   // empty in a replay (the channel is then start_ch). The card outlives
   // this object.
   Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
-          std::vector<maburgs::LinkCard*> cards, Io io, Opts opts);
+          std::vector<maburgs::LinkCard*> cards, EngineIo io, Opts opts);
   Spotter(const Spotter&) = delete;
   Spotter& operator=(const Spotter&) = delete;
 
@@ -66,7 +66,7 @@ class Spotter final : public Engine {
   void reset_video_();
   void step_follow_(double now_ms);
 
-  Io io_;
+  EngineIo io_;
   // Newest clock seen (on_rx stamp or tick): RxPath's clock.
   uint64_t now_us_ = 0;
   maburgs::LinkHealthAssembler lha_;
@@ -90,4 +90,4 @@ class Spotter final : public Engine {
   std::optional<uint8_t> follow_reported_;   // last channel reported to the follower as ready
 };
 
-}  // namespace webgs
+}  // namespace maburgs

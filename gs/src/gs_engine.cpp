@@ -1,4 +1,4 @@
-#include "web_gs.h"
+#include "gs_engine.h"
 
 #include <algorithm>
 #include <chrono>
@@ -14,7 +14,7 @@
 #include "mabur/sw_wire.h"
 #include "width_param.h"
 
-namespace webgs {
+namespace maburgs {
 
 int64_t cap_to_complete_us(uint32_t pts32, uint64_t t_complete_us, int64_t pts_off_us) {
   const uint32_t cap_in_pts =
@@ -22,7 +22,7 @@ int64_t cap_to_complete_us(uint32_t pts32, uint64_t t_complete_us, int64_t pts_o
   return static_cast<int32_t>(cap_in_pts - pts32);
 }
 
-std::optional<std::string> channel_width_error(const maburgs::Config& cfg, Mode mode,
+std::optional<std::string> channel_width_error(const maburgs::Config& cfg, EngineMode mode,
                                                int start_ch, int width) {
   if (width != 20 && width != 40) return "page width: must be 20 or 40";
   if (auto e = mabur::channel_set_issue(cfg.radio.channels, static_cast<uint8_t>(width),
@@ -40,7 +40,7 @@ std::optional<std::string> channel_width_error(const maburgs::Config& cfg, Mode 
   // ladder/pin's derived width, so a page width that disagrees would be
   // flying a width the core never actually runs at. Spotter's width is
   // its own choice (no ladder to derive from), so it stands as given.
-  if (mode == Mode::Gs && width != maburgs::derived_width(cfg.link))
+  if (mode == EngineMode::Gs && width != maburgs::derived_width(cfg.link))
     return "page width " + std::to_string(width) + " but the link settings derive " +
            std::to_string(static_cast<int>(maburgs::derived_width(cfg.link)));
   return std::nullopt;
@@ -74,8 +74,12 @@ const std::vector<maburgs::LinkCard*>& need_a_card(const std::vector<maburgs::Li
 }
 }  // namespace
 
-WebGs::WebGs(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::LinkCard*> cards,
-             int n_usb, Io io, Opts opts)
+GsEngine::GsEngine(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::LinkCard*> cards,
+                   int n_usb, EngineIo io)
+    : GsEngine(cfg, start_ch, std::move(cards), n_usb, std::move(io), Opts{}) {}
+
+GsEngine::GsEngine(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::LinkCard*> cards,
+             int n_usb, EngineIo io, Opts opts)
     : io_(std::move(io)),
       opts_(std::move(opts)),
       cards_(need_a_card(cards)),
@@ -91,12 +95,12 @@ WebGs::WebGs(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::
   if (cfg.msp.enable) core_.msp_start(cfg.msp);
 }
 
-WebGs::~WebGs() {
+GsEngine::~GsEngine() {
   // The core's threads go while the cards they drive are still alive.
   core_.shutdown();
 }
 
-maburgs::GsHost WebGs::make_host_() {
+maburgs::GsHost GsEngine::make_host_() {
   maburgs::GsHost h;
   h.video.begin_frame = [this](const mabur::framewire::FrameHdr& hdr, uint8_t sid,
                                uint8_t /*nslices: no streamed decode in the browser*/) {
@@ -133,7 +137,7 @@ maburgs::GsHost WebGs::make_host_() {
   h.msp_out = [this](const uint8_t* p, size_t n) {
     if (io_.on_msp) io_.on_msp(p, n);
   };
-  // The page's requests reach the core through WebGs's methods, between passes.
+  // The page's requests reach the core through GsEngine's methods, between passes.
   h.poll_cal = [] {};
   h.poll_mav = [] {};
   h.poll_ctl = [](uint64_t) {};
@@ -149,14 +153,14 @@ maburgs::GsHost WebGs::make_host_() {
   return h;
 }
 
-uint64_t WebGs::now_us_for_core_() const {
+uint64_t GsEngine::now_us_for_core_() const {
   if (!opts_.core_threads) return now_us_.load(std::memory_order_relaxed);
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                    std::chrono::steady_clock::now().time_since_epoch())
                                    .count());
 }
 
-void WebGs::sleep_(int ms) {
+void GsEngine::sleep_(int ms) {
   if (ms <= 0) return;
   if (!opts_.core_threads)
     now_us_.fetch_add(static_cast<uint64_t>(ms) * 1000, std::memory_order_relaxed);
@@ -165,7 +169,7 @@ void WebGs::sleep_(int ms) {
   if (opts_.sleep_hook) opts_.sleep_hook(ms);
 }
 
-void WebGs::begin_pass(uint64_t now_us) {
+void GsEngine::begin_pass(uint64_t now_us) {
   if (now_us > now_us_) now_us_ = now_us;
   for (auto* c : cards_) c->tick(now_ms_());
   // shortcut: a dead card stays dead, add the reopen loop when the roster code is shared with maburgs.
@@ -174,12 +178,12 @@ void WebGs::begin_pass(uint64_t now_us) {
   core_.begin_pass(now_ms_());
 }
 
-void WebGs::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
+void GsEngine::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   if (m.mono_us > now_us_) now_us_ = m.mono_us;
   core_.on_rx(m, batch_drain_us);
 }
 
-void WebGs::tick(uint64_t now_us) {
+void GsEngine::tick(uint64_t now_us) {
   if (now_us > now_us_) now_us_ = now_us;
   core_.tick(now_ms_(), false);
   // The drone's NACK counters are per Telem period: sum each period once.
@@ -191,36 +195,36 @@ void WebGs::tick(uint64_t now_us) {
   }
 }
 
-void WebGs::set_vtx_rec(bool on) {
+void GsEngine::set_vtx_rec(bool on) {
   core_.set_rec_wish(static_cast<uint8_t>(mabur::rc::kRecKnown | (on ? mabur::rc::kRecOn : 0)));
 }
 
-void WebGs::set_idr_requests(uint32_t n) {
+void GsEngine::set_idr_requests(uint32_t n) {
   if (n == idr_req_) return;
   idr_req_ = n;
   core_.player_refresh("decoder", now_ms_());
 }
 
-void WebGs::set_snr_off(int16_t off) { core_.set_snr_off(off); }
+void GsEngine::set_snr_off(int16_t off) { core_.set_snr_off(off); }
 
-void WebGs::mav_push_outbound(const uint8_t* p, size_t n) {
+void GsEngine::mav_push_outbound(const uint8_t* p, size_t n) {
   core_.mavlink_tunnel().push_outbound(p, n);
 }
 
-size_t WebGs::mav_take_inbound(uint8_t* out, size_t cap) { return mav_in_.take(out, cap); }
+size_t GsEngine::mav_take_inbound(uint8_t* out, size_t cap) { return mav_in_.take(out, cap); }
 
-const maburgs::ParamClient* WebGs::params() const { return &core_.parameters().client(); }
+const maburgs::ParamClient* GsEngine::params() const { return &core_.parameters().client(); }
 
-bool WebGs::param_set(const std::string& id, const std::string& text, std::string* why) {
+bool GsEngine::param_set(const std::string& id, const std::string& text, std::string* why) {
   const std::string r = core_.extra_verb("vtx", "set " + id + " " + text).value_or("err no reply");
   if (r == "ok") return true;
   if (why) *why = r.rfind("err ", 0) == 0 ? r.substr(4) : r;
   return false;
 }
 
-void WebGs::param_refresh() { core_.param_refresh(now_ms_()); }
+void GsEngine::param_refresh() { core_.param_refresh(now_ms_()); }
 
-EngineStats WebGs::stats() {
+EngineStats GsEngine::stats() {
   EngineStats s;
   const uint64_t now_ms = now_ms_();
   core_.fill_stats(s.in, now_ms);
@@ -243,7 +247,7 @@ EngineStats WebGs::stats() {
 std::string engine_extras_json(const EngineStats& s) {
   nlohmann::json j;
   auto opt = [&](const char* k, const auto& v) { j[k] = v ? nlohmann::json(*v) : nlohmann::json(nullptr); };
-  j["mode"] = s.mode == Mode::Gs ? "gs" : "spotter";
+  j["mode"] = s.mode == EngineMode::Gs ? "gs" : "spotter";
   j["peer_acked"] = s.peer_acked;
   j["rc_version"] = mabur::rc::RC_VERSION;   // ours, for the page to say which side is older
   j["snr_db"] = s.snr_db;   // NaN dumps as null
@@ -340,4 +344,4 @@ std::string params_json(const maburgs::ParamClient* pc, uint64_t now_ms) {
   return j.dump();
 }
 
-}  // namespace webgs
+}  // namespace maburgs

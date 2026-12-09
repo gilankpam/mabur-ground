@@ -1,12 +1,12 @@
 #pragma once
-// WebGs: the browser ground station in GS mode (the passive mode is Spotter,
+// GsEngine: the browser ground station in GS mode (the passive mode is Spotter,
 // spotter.h). It is a host of maburgs::GsCore (gs/src/gs_core.h,
 // docs/gs-core.md), the link logic maburgs flies: the receive path, the
 // rendezvous, ladder, channel and hop wiring, NACK, demand refresh, the
-// MAVLink tunnel and the drone parameter client all live in the core. WebGs
-// fills GsHost for the page -- whole AUs to Io::on_au, MSP to the OSD
+// MAVLink tunnel and the drone parameter client all live in the core. GsEngine
+// fills GsHost for the page -- whole AUs to EngineIo::on_au, MSP to the OSD
 // screen, MAVLink packets to a ring the page drains, the core's lines to
-// Io::on_log -- and turns the page's requests into core calls between
+// EngineIo::on_log -- and turns the page's requests into core calls between
 // passes. It has no link code of its own.
 //
 // Single-threaded API: every call from one thread, the core thread, on one
@@ -36,11 +36,11 @@
 #include "relay_stats.h"
 #include "stats_exporter.h"
 
-namespace webgs {
+namespace maburgs {
 
-enum class Mode { Gs, Spotter };
+enum class EngineMode { Gs, Spotter };
 
-class WebGs;
+class GsEngine;
 
 struct Au {
   std::vector<uint8_t> data;       // Annex-B, FrameHdr stripped
@@ -62,7 +62,7 @@ struct Au {
 // snapshot does not carry.
 struct EngineStats {
   maburgs::StatsInput in;
-  Mode mode = Mode::Gs;
+  EngineMode mode = EngineMode::Gs;
   bool peer_acked = false;
   // The link label card (LinkHealth).
   double snr_db = std::numeric_limits<double>::quiet_NaN();
@@ -97,7 +97,7 @@ std::string engine_extras_json(const EngineStats& s);
 std::string params_json(const maburgs::ParamClient* pc, uint64_t now_ms);
 
 // The LinkHealthAssembler's config for one card (the enh layer's blocks per
-// body and symbol size), shared by WebGs and Spotter.
+// body and symbol size), shared by GsEngine and Spotter.
 maburgs::LinkHealthCfg link_health_cfg(const maburgs::Config& cfg);
 
 // Validates the page's channel set/start/width with the shared rules: width
@@ -106,7 +106,7 @@ maburgs::LinkHealthCfg link_health_cfg(const maburgs::Config& cfg);
 // member; in pinned mode start_ch == the pin. Spotter only listens, so
 // a 20 MHz spotter under a 40-capable ladder is fine (it sees the 20 MHz
 // rungs). std::nullopt = OK, else the reason.
-std::optional<std::string> channel_width_error(const maburgs::Config& cfg, Mode mode,
+std::optional<std::string> channel_width_error(const maburgs::Config& cfg, EngineMode mode,
                                                int start_ch, int width);
 
 // The page's relay stats fields, appended to each STATS line (keys as the
@@ -118,7 +118,7 @@ std::string relay_stats_fields(const maburgs::RelayStatsIn& r);
 // while the true latency is < 2^31 us.
 int64_t cap_to_complete_us(uint32_t pts32, uint64_t t_complete_us, int64_t pts_off_us);
 
-struct Io {
+struct EngineIo {
   std::function<void(Au&&)> on_au;
   // Optional, both modes: one MSP OSD screen,
   // at most every 30 ms. rows x cols cells, row-major, char | page << 8.
@@ -132,32 +132,36 @@ struct Io {
   std::function<void(uint8_t ch)> on_channel_store;
 };
 
-struct Opts {
-  // false = the core runs without threads (tests, replay): its channel steps
-  // run inline, its clock is WebGs's pass clock, and a channel dwell's sleep
-  // ADVANCES that clock. true (default) = the core's threads, the real
-  // steady clock, real sleeps.
-  bool core_threads = true;
-  // Replay: pins the rendezvous vrx_nonce (GsOpts::rz_nonce) and the wall
-  // run's nonces, so the control trace is reproducible native vs WASM.
-  // 0 = random (live).
-  uint32_t rz_nonce = 0;
-  // Tests: called from the core's sleep after the clock advance (or the
-  // real sleep), with the slept ms -- keeps a test's own clock (a fake
-  // card's energy clock) in step with the core's.
-  std::function<void(int ms)> sleep_hook;
-};
-
-class WebGs final : public Engine {
+class GsEngine final : public Engine {
  public:
+  struct Opts {
+    // false = the core runs without threads (tests, replay): its channel steps
+    // run inline, its clock is GsEngine's pass clock, and a channel dwell's sleep
+    // ADVANCES that clock. true (default) = the core's threads, the real
+    // steady clock, real sleeps.
+    bool core_threads = true;
+    // Replay: pins the rendezvous vrx_nonce (GsOpts::rz_nonce) and the wall
+    // run's nonces, so the control trace is reproducible native vs WASM.
+    // 0 = random (live).
+    uint32_t rz_nonce = 0;
+    // Tests: called from the core's sleep after the clock advance (or the
+    // real sleep), with the slept ms -- keeps a test's own clock (a fake
+    // card's energy clock) in step with the core's.
+    std::function<void(int ms)> sleep_hook;
+  };
+
   // cards: the roster, USB first (n_usb of them), at least one
   // (std::invalid_argument otherwise). They outlive this object: the
   // destructor shuts the core down while they are still alive.
-  WebGs(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::LinkCard*> cards,
-        int n_usb, Io io, Opts opts = {});
-  ~WebGs() override;
-  WebGs(const WebGs&) = delete;
-  WebGs& operator=(const WebGs&) = delete;
+  GsEngine(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::LinkCard*> cards,
+        int n_usb, EngineIo io, Opts opts);
+  // Default Opts (a nested type's member initializers cannot default the
+  // argument inside the class).
+  GsEngine(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::LinkCard*> cards,
+           int n_usb, EngineIo io);
+  ~GsEngine() override;
+  GsEngine(const GsEngine&) = delete;
+  GsEngine& operator=(const GsEngine&) = delete;
   void begin_pass(uint64_t now_us) override;   // the cards' ticks, then the core's
   // m.mono_us = core clock.
   void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) override;
@@ -203,7 +207,7 @@ class WebGs final : public Engine {
   void sleep_(int ms);                 // the host's sleep_ms (see Opts::core_threads)
   uint64_t now_ms_() const { return now_us_.load(std::memory_order_relaxed) / 1000; }
 
-  Io io_;
+  EngineIo io_;
   const Opts opts_;
   // Newest clock seen (a pass call or an on_rx stamp). With core_threads =
   // false it is the host clock and a dwell's sleep advances it.
@@ -223,4 +227,4 @@ class WebGs final : public Engine {
   maburgs::GsCore core_;               // last: built from the members above
 };
 
-}  // namespace webgs
+}  // namespace maburgs

@@ -1,4 +1,4 @@
-// WebGs (web/src/web_gs.h): the browser GS's host of GsCore. Pins what the
+// GsEngine (gs/src/gs_engine.h): the browser GS's host of GsCore. Pins what the
 // page sees -- EngineStats, params_json, AUs, the OSD, the
 // MAVLink ring, the CHANNEL store -- and that every page request reaches
 // the core. The link rules themselves are the core's (test_gs_core_e2e.cpp,
@@ -17,7 +17,7 @@
 #include "mav_ring.h"
 #include "mtest.h"
 #include "param_client.h"
-#include "web_gs.h"
+#include "gs_engine.h"
 #include "mabur/config_params.h"
 #include "mabur/mav.h"
 #include "mabur/msp_dp.h"
@@ -25,7 +25,7 @@
 #include "mabur/param_value.h"
 #include "osd_source.h"
 #include "rc_at_version.h"
-using namespace webgs;
+using namespace maburgs;
 
 namespace {
 // One body as its own batch: the drain stamp is the body's own.
@@ -115,7 +115,7 @@ std::vector<uint8_t> last_of_type(const std::vector<std::vector<uint8_t>>& sent,
 
 // GS mode on one fake USB card, the bundle config with a channel set, the
 // core unthreaded: its channel steps run inside tick() and their sleeps
-// advance WebGs's clock (and, through Opts::sleep_hook, the rig's clock and
+// advance GsEngine's clock (and, through Opts::sleep_hook, the rig's clock and
 // the card's energy clock with it). A pass is begin_pass, the bodies, tick,
 // on the rig's clock t. Pinned, the card cannot scout, so no search ever
 // owns it and every frame the core sends reaches it; auto, the card is the
@@ -128,8 +128,8 @@ struct GsRig {
   std::vector<std::string> logs;
   std::vector<uint8_t> stored;
   std::vector<Au> aus;
-  std::vector<std::vector<uint8_t>> msp;   // one entry per snapshot Io::on_msp handed out
-  std::unique_ptr<WebGs> g;
+  std::vector<std::vector<uint8_t>> msp;   // one entry per snapshot EngineIo::on_msp handed out
+  std::unique_ptr<GsEngine> g;
   uint64_t t = 1'000'000;
   const uint8_t start;
   const bool two_;
@@ -155,21 +155,21 @@ struct GsRig {
   }
   GsRig(const GsRig&) = delete;
   GsRig& operator=(const GsRig&) = delete;
-  // A fresh WebGs on `c` (after a test changed it).
+  // A fresh GsEngine on `c` (after a test changed it).
   void rebuild() {
     g.reset();
-    Io io;
+    EngineIo io;
     io.on_au = [this](Au&& a) { aus.push_back(std::move(a)); };
     io.on_msp = [this](const uint8_t* p, size_t n) { msp.emplace_back(p, p + n); };
     io.on_log = [this](const std::string& l) { logs.push_back(l); };
     io.on_channel_store = [this](uint8_t ch) { stored.push_back(ch); };
-    Opts o;
+    GsEngine::Opts o;
     o.core_threads = false;
     o.sleep_hook = [this](int ms) {
       clk.ms += static_cast<uint64_t>(ms);
       t += static_cast<uint64_t>(ms) * 1000;
     };
-    g = std::make_unique<WebGs>(c, start, two_ ? std::vector<maburgs::LinkCard*>{&card, &card2}
+    g = std::make_unique<GsEngine>(c, start, two_ ? std::vector<maburgs::LinkCard*>{&card, &card2}
                                  : std::vector<maburgs::LinkCard*>{&card},
                                 two_ ? 2 : 1, io, o);
   }
@@ -263,7 +263,7 @@ struct GsRig {
 
 // Auto roster, two cards: card 1 is the boot scout's. Kill it while the scout
 // works (the setup of tests/test_channel_core.cpp's dead-scout-card tests).
-// Revert: drop the on_card_died loop in WebGs::begin_pass -> no such log
+// Revert: drop the on_card_died loop in GsEngine::begin_pass -> no such log
 // line, the CHECK fires.
 TEST(a_dead_scout_card_is_reported_to_the_core) {
   GsRig r(40, /*pinned=*/false, /*two_cards=*/true);
@@ -277,7 +277,7 @@ TEST(a_dead_scout_card_is_reported_to_the_core) {
 // Pins the two-card roster (card 2's tick, TX failover, video from either
 // card), not the on_card_died loop: without the loop this test still passes
 // (a_dead_scout_card_is_reported_to_the_core pins that). Revert: build
-// WebGs with {&card} only and n_usb 1 -> both `r.aus.size() >= aus0 + 25`
+// GsEngine with {&card} only and n_usb 1 -> both `r.aus.size() >= aus0 + 25`
 // and `other.sent.size() > sent0` fire.
 TEST(two_cards_one_dies_video_and_control_carry_on) {
   GsRig r(40, /*pinned=*/true, /*two_cards=*/true);
@@ -361,7 +361,7 @@ TEST(stats_twice_reports_the_nack_window_once) {
 TEST(gs_needs_a_card) {
   maburgs::Config c = cfg();
   bool threw = false;
-  try { WebGs g(c, 40, {}, 0, Io{}); } catch (const std::invalid_argument&) { threw = true; }
+  try { GsEngine g(c, 40, {}, 0, EngineIo{}); } catch (const std::invalid_argument&) { threw = true; }
   CHECK(threw);
 }
 
@@ -821,48 +821,48 @@ TEST(channel_width_override_validation) {
   auto c = cfg();
   c.link.ladder_cfg.ladder = {{0, 0.5, 0.25, 20}, {3, 0.5, 0.25, 40}};   // one 40 MHz rung
   c.radio.channels = {136};   // the start channel must be a member (set checks: the test below)
-  CHECK(!channel_width_error(c, Mode::Gs, 136, 40));
-  CHECK(!channel_width_error(c, Mode::Spotter, 136, 40));
-  CHECK(channel_width_error(c, Mode::Gs, 0, 20).has_value());
-  CHECK(channel_width_error(c, Mode::Gs, 201, 20).has_value());
-  CHECK(channel_width_error(c, Mode::Spotter, 136, 80).has_value());
+  CHECK(!channel_width_error(c, EngineMode::Gs, 136, 40));
+  CHECK(!channel_width_error(c, EngineMode::Spotter, 136, 40));
+  CHECK(channel_width_error(c, EngineMode::Gs, 0, 20).has_value());
+  CHECK(channel_width_error(c, EngineMode::Gs, 201, 20).has_value());
+  CHECK(channel_width_error(c, EngineMode::Spotter, 136, 80).has_value());
   // Gs mode's width isn't an independent pick: c's ladder has a 40 MHz
   // rung, so the link settings derive 40, and a page width of 20 is
   // refused as disagreeing with it.
-  auto g = channel_width_error(c, Mode::Gs, 136, 20);      // c has a 40 rung → derives 40
+  auto g = channel_width_error(c, EngineMode::Gs, 136, 20);      // c has a 40 rung → derives 40
   REQUIRE(g.has_value());
   CHECK(*g == "page width 20 but the link settings derive 40");
 
   c.radio.channels = {165};
-  auto e = channel_width_error(c, Mode::Spotter, 165, 40);   // no HT40 pair: the set check says so
+  auto e = channel_width_error(c, EngineMode::Spotter, 165, 40);   // no HT40 pair: the set check says so
   REQUIRE(e.has_value());
   CHECK(e->find("radio.channels") != std::string::npos && e->find("165") != std::string::npos);
-  CHECK(!channel_width_error(c, Mode::Spotter, 165, 20));  // spotter: the pick stands
+  CHECK(!channel_width_error(c, EngineMode::Spotter, 165, 20));  // spotter: the pick stands
 }
 
 TEST(channel_width_error_checks_the_set_membership_and_pin) {
   auto c = cfg();
   c.link.ladder_cfg.ladder = {{0, 0.5, 0.25, 20}, {3, 0.5, 0.25, 40}};   // derives 40: the Gs checks below use width 40
   c.radio.channels = {40, 64, 112, 144};
-  CHECK(!channel_width_error(c, Mode::Gs, 40, 40).has_value());
-  CHECK(!channel_width_error(c, Mode::Spotter, 144, 20).has_value());
+  CHECK(!channel_width_error(c, EngineMode::Gs, 40, 40).has_value());
+  CHECK(!channel_width_error(c, EngineMode::Spotter, 144, 20).has_value());
   // Review Focus 2: a non-member start
-  auto e = channel_width_error(c, Mode::Gs, 136, 40);
+  auto e = channel_width_error(c, EngineMode::Gs, 136, 40);
   REQUIRE(e.has_value());
   CHECK(e->find("136") != std::string::npos && e->find("member") != std::string::npos);
   // Review Focus 1: pinned, --ch is a stale remembered member
   c.radio.pin = 40;
-  e = channel_width_error(c, Mode::Gs, 64, 40);
+  e = channel_width_error(c, EngineMode::Gs, 64, 40);
   REQUIRE(e.has_value());
   CHECK(e->find("pinned to 40") != std::string::npos);
-  CHECK(!channel_width_error(c, Mode::Gs, 40, 40).has_value());
+  CHECK(!channel_width_error(c, EngineMode::Gs, 40, 40).has_value());
   // the set itself vs the PAGE width: 40 needs pairs on one offset
   c.radio.pin.reset();
   c.radio.channels = {40, 44};                // 44 is HT40-, 40 is HT40+
-  e = channel_width_error(c, Mode::Gs, 40, 40);
+  e = channel_width_error(c, EngineMode::Gs, 40, 40);
   REQUIRE(e.has_value());
   CHECK(e->find("radio.channels") != std::string::npos);
-  CHECK(!channel_width_error(c, Mode::Spotter, 40, 20).has_value());   // fine at 20 (Spotter: the ladder's 40 MHz rung refuses a 20 MHz GS)
+  CHECK(!channel_width_error(c, EngineMode::Spotter, 40, 20).has_value());   // fine at 20 (Spotter: the ladder's 40 MHz rung refuses a 20 MHz GS)
 }
 
 TEST(engine_extras_are_a_fragment_the_line_can_take) {
@@ -889,13 +889,13 @@ TEST(relay_stats_fields_keeps_the_page_keys) {
              "\"relay_tx_refused\":2,\"relay_your_drops\":4,\"relay_tx_scan_drop\":7,\"relay_sweeps\":8");
 }
 
-// MavRing (web_main.cpp's page bridge, and WebGs's own inbound buffer):
+// MavRing (web_main.cpp's page bridge, and GsEngine's own inbound buffer):
 // bounded by total bytes, drops the OLDEST queued packets to make room for
 // a new one, and counts every drop -- this is what keeps the bridge's
 // inbound buffer from growing forever when nothing ever calls
 // webgs_mav_take (no page MAVLink UI yet).
 TEST(mav_ring_drops_oldest_when_full) {
-  webgs::MavRing r(10);   // 10 bytes total
+  MavRing r(10);   // 10 bytes total
   const std::vector<uint8_t> a(4, 'a'), b(4, 'b'), c(4, 'c');
   r.push(a.data(), a.size());
   r.push(b.data(), b.size());

@@ -1,6 +1,6 @@
 #pragma once
 // SpotterFollow: the spotter page's channel follower. Pure: injected
-// clock, no I/O. Decides the member the one card should sit on; WebGs
+// clock, no I/O. Decides the member the one card should sit on; GsEngine
 // (spotter mode) feeds it and retunes.
 //
 //  Sweeping  round-robin over the set; a member's dwell counts from the
@@ -25,7 +25,7 @@
 #include <utility>
 #include <vector>
 
-namespace webgs {
+namespace maburgs {
 
 struct SpotterFollowCfg {
   std::vector<uint8_t> channels;   // the set (1..8 members, validated upstream)
@@ -73,4 +73,4 @@ class SpotterFollow {
   uint64_t follows_ = 0;
 };
 
-}  // namespace webgs
+}  // namespace maburgs

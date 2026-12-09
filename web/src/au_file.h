@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "web_gs.h"
+#include "gs_engine.h"
 
 namespace webgs {
 class AuFileWriter {
@@ -16,7 +16,7 @@ class AuFileWriter {
   AuFileWriter& operator=(const AuFileWriter&) = delete;
   ~AuFileWriter() { if (f_) std::fclose(f_); }
   bool open(const char* path) { f_ = std::fopen(path, "wb"); return f_ != nullptr; }
-  void write(const Au& a) {
+  void write(const maburgs::Au& a) {
     if (!f_) return;
     const uint32_t len = static_cast<uint32_t>(a.data.size());
     const uint8_t flags = static_cast<uint8_t>(a.flags | (a.complete ? 0x04 : 0));

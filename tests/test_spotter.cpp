@@ -1,4 +1,4 @@
-// Spotter (web/src/spotter.h): the browser GS's passive mode on RxPath. Pins
+// Spotter (gs/src/spotter.h): the browser GS's passive mode on RxPath. Pins
 // its silence, the receive path, the drone-restart reset, the MSP OSD and
 // the channel follower on its one card.
 #include <cstdio>
@@ -15,8 +15,8 @@
 #include "mtest.h"
 #include "osd_source.h"
 #include "spotter.h"
-#include "web_gs.h"
-using namespace webgs;
+#include "gs_engine.h"
+using namespace maburgs;
 
 namespace {
 // One body as its own batch: the drain stamp is the body's own.
@@ -78,7 +78,7 @@ std::vector<mabur::node::RxBody> msp_bodies(const std::string& text, uint64_t mo
 
 TEST(spotter_never_sends_over_lossy_replay) {
   int aus = 0;
-  Io io;
+  EngineIo io;
   io.on_au = [&](Au&&) { ++aus; };
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 0;
@@ -99,7 +99,7 @@ TEST(spotter_never_sends_over_lossy_replay) {
 // rate (mcs 4) the fixed op never names.
 TEST(spotter_loss_row_reads_real_loss) {
   auto run = [](int drop_every) {
-    Io io;
+    EngineIo io;
     io.on_au = [](Au&&) {};
     Spotter g(cfg(), 136, 40, {}, io, {});
     uint64_t t = 0;
@@ -129,7 +129,7 @@ TEST(spotter_loss_row_reads_real_loss) {
 // layer the NACK protects. Counted from the same AU-end the page sees.
 TEST(trunc_base_counts_sid0_truncations) {
   uint64_t base_trunc = 0, enh_trunc = 0;
-  Io io;
+  EngineIo io;
   io.on_au = [&](Au&& au) {
     if (!au.complete) ++(au.sid == 0 ? base_trunc : enh_trunc);
   };
@@ -155,7 +155,7 @@ TEST(trunc_base_counts_sid0_truncations) {
 
 // A spotter sends nothing and is never fed: no claim, whatever it hears.
 TEST(spotter_uplink_stays_none) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 1'000'000;
@@ -172,18 +172,18 @@ TEST(spotter_uplink_stays_none) {
 }
 
 // A spotter has no send path to carry a record wish or an IDR request: the
-// calls do not exist on it (web_main makes them on a WebGs only).
+// calls do not exist on it (web_main makes them on a GsEngine only).
 template <class T>
 constexpr bool takes_vtx_rec = requires(T& t) { t.set_vtx_rec(true); };
 template <class T>
 constexpr bool takes_idr_requests = requires(T& t) { t.set_idr_requests(4u); };
 
 TEST(spotter_has_no_vtx_rec_call) {
-  static_assert(takes_vtx_rec<WebGs> && !takes_vtx_rec<Spotter>);
+  static_assert(takes_vtx_rec<GsEngine> && !takes_vtx_rec<Spotter>);
 }
 
 TEST(spotter_has_no_idr_request_call) {
-  static_assert(takes_idr_requests<WebGs> && !takes_idr_requests<Spotter>);
+  static_assert(takes_idr_requests<GsEngine> && !takes_idr_requests<Spotter>);
 }
 
 // Spotter has no tunnel to list parameters over: it has no ParamClient and
@@ -208,7 +208,7 @@ TEST(spotter_has_no_param_client) {
 // applied-op echo is not in Telem). Its mcs readout comes off the air
 // (spotter_mcs_is_base_stream_rx_mcs), never from a Telem.
 TEST(spotter_op_is_configured_width_no_mcs) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   g.tick(1'000'000);
@@ -230,7 +230,7 @@ TEST(spotter_op_is_configured_width_no_mcs) {
 // (255: legacy/VHT, or a relay frame without one) keeps the last value.
 // Display only: the spotter's link-health op stays width-only.
 TEST(spotter_mcs_is_base_stream_rx_mcs) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   CHECK(g.stats().in.op.mcs == -1);                          // nothing heard yet
@@ -258,7 +258,7 @@ TEST(spotter_mcs_is_base_stream_rx_mcs) {
 }
 
 TEST(drone_temp_from_telem_in_stats) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   CHECK(!g.stats().in.telem.has_value());
@@ -277,7 +277,7 @@ TEST(drone_temp_from_telem_in_stats) {
 }
 
 TEST(rec_status_from_telem_in_stats) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   CHECK(!g.stats().in.telem.has_value());
@@ -292,7 +292,7 @@ TEST(rec_status_from_telem_in_stats) {
 
 TEST(spotter_drone_restart_resets_and_flows) {
   int n = 0;
-  Io io;
+  EngineIo io;
   io.on_au = [&](Au&&) { ++n; };
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 1'000'000;
@@ -313,7 +313,7 @@ TEST(spotter_drone_restart_resets_and_flows) {
 
 TEST(spotter_msp_bodies_reach_on_msp) {
   std::vector<std::vector<uint8_t>> msp;
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   io.on_msp = [&](const uint8_t* p, size_t n) { msp.emplace_back(p, p + n); };
   Spotter g(cfg(), 136, 40, {}, io, {});
@@ -334,7 +334,7 @@ TEST(spotter_msp_bodies_reach_on_msp) {
 
 TEST(msp_disabled_hands_out_nothing) {
   int n = 0;
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   io.on_msp = [&](const uint8_t*, size_t) { ++n; };
   auto c = cfg();
@@ -347,8 +347,8 @@ TEST(msp_disabled_hands_out_nothing) {
 // Revert: building the MspSink despite cfg.msp.enable == false -> n == 1.
 
 TEST(msp_without_on_msp_does_not_crash) {
-  // Replay/Node builds leave Io::on_msp unset.
-  Io io;
+  // Replay/Node builds leave EngineIo::on_msp unset.
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   const uint64_t t = 1'000'000;
@@ -369,7 +369,7 @@ struct SpotRig {
   explicit SpotRig(uint8_t start = 40) {
     c.radio.channels = {40, 64, 112, 144};
     card.ch = start; card.width_mhz = 40;
-    Io io;
+    EngineIo io;
     io.on_au = [this](Au&&) { ++aus; };
     g = std::make_unique<Spotter>(c, start, 40, std::vector<maburgs::LinkCard*>{&card}, io, Spotter::Opts{});
   }
@@ -496,7 +496,7 @@ TEST(spotter_relay_style_card_dwell_counts_from_ready) {
 }
 
 TEST(spotter_needs_no_send) {
-  Io io;
+  EngineIo io;
   Spotter s(cfg(), 136, 40, {}, io, {});   // there is no send path to supply
   CHECK(s.stats().sends == 0);
 }
@@ -518,7 +518,7 @@ TEST(follow_fields_are_the_rosters_only) {
   CHECK(r.g->stats().follow_state == "sweeping");
   CHECK(r.g->stats().follows == 0);
   // spotter without a roster (replay): no follower
-  Io io; io.on_au = [](Au&&) {};
+  EngineIo io; io.on_au = [](Au&&) {};
   Spotter s(cfg(), 136, 40, {}, io, {});
   CHECK(!s.stats().follow_state.has_value());
   CHECK(!s.stats().follows.has_value());
@@ -527,7 +527,7 @@ TEST(follow_fields_are_the_rosters_only) {
 // Revert: dropping the `if (follow_)` fill -> the first two checks fire.
 
 TEST(nack_stats_null_in_spotter) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter s(cfg(), 136, 40, {}, io, {});
   CHECK(!s.stats().in.nack.enabled);

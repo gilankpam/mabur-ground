@@ -5,10 +5,10 @@
 
 #include "mabur/sbi.h"
 
-namespace webgs {
+namespace maburgs {
 
 Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
-                 std::vector<maburgs::LinkCard*> cards, Io io, Opts opts)
+                 std::vector<maburgs::LinkCard*> cards, EngineIo io, Opts opts)
     : io_(std::move(io)),
       lha_(link_health_cfg(cfg)),
       rx_(cfg, 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
@@ -148,7 +148,7 @@ void Spotter::tick(uint64_t now_us) {
 
 EngineStats Spotter::stats() {
   EngineStats s;
-  s.mode = Mode::Spotter;
+  s.mode = EngineMode::Spotter;
   auto& in = s.in;
   in.channel = cards_.empty() ? start_ch_ : cards_[0]->channel();
   in.width = op_.bw;      // configured width
@@ -241,4 +241,4 @@ EngineStats Spotter::stats() {
   return s;
 }
 
-}  // namespace webgs
+}  // namespace maburgs
