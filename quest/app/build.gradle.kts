@@ -140,9 +140,10 @@ dependencies {
   testImplementation("junit:junit:4.13.2")
 }
 
-// Only a release build needs the key; debug builds and sync work without it.
+// Only producing a release APK needs the key; debug builds, sync and the unit tests work without it.
+val releaseTasks = setOf("assembleRelease", "bundleRelease", "packageRelease", "validateSigningRelease")
 gradle.taskGraph.whenReady {
-  if (allTasks.any { it.project == project && it.name.contains("Release") }) {
+  if (allTasks.any { it.project == project && it.name in releaseTasks }) {
     val missing = signingEnv.filter { env(it) == null }
     if (missing.isNotEmpty()) {
       throw GradleException("release signing needs ${signingEnv.joinToString(", ")}; missing: ${missing.joinToString(", ")}")

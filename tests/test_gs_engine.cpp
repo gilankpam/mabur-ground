@@ -981,8 +981,6 @@ TEST(web_overlay_link_nack_switch_loads_over_the_bundle) {
   std::remove(path.c_str());
 }
 
-MTEST_MAIN
-
 // A host that is not the page (the Quest app) starts and aborts the core's
 // calibration through the engine and may name a cal log at construction.
 TEST(the_host_reaches_the_cores_calibration) {
@@ -1003,3 +1001,5 @@ TEST(the_host_reaches_the_cores_calibration) {
                     e2.calibration_width());
   CHECK(reply.rfind("ok started", 0) == 0 || reply.rfind("err ", 0) == 0);
 }
+
+MTEST_MAIN
