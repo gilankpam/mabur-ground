@@ -51,6 +51,10 @@ class UsbCardHelper(
         fun planCards(devices: List<String>, granted: Set<String>, max: Int): List<String> =
             devices.filter { it in granted }.take(max)
 
+        // A permission result counts only for the device being asked about.
+        fun resultBelongsTo(pendingName: String?, resultName: String?): Boolean =
+            pendingName != null && pendingName == resultName
+
         fun describe(d: UsbDevice): String {
             val prod = d.productName?.takeIf { it.isNotBlank() } ?: "Realtek USB"
             return "$prod (%04x:%04x)".format(d.vendorId, d.productId)
@@ -61,6 +65,7 @@ class UsbCardHelper(
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
     private val connections = mutableListOf<UsbDeviceConnection>()
     private var pendingPerm: ((granted: Boolean) -> Unit)? = null
+    private var pendingName: String? = null
     private var registered = false
 
     private val receiver = object : BroadcastReceiver() {
@@ -75,9 +80,14 @@ class UsbCardHelper(
                     }
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     Log.i(TAG, "USB permission result: granted=$granted dev=${dev?.let { describe(it) }}")
+                    if (!resultBelongsTo(pendingName, dev?.deviceName)) {
+                        Log.w(TAG, "Ignoring USB permission result for ${dev?.deviceName} (pending $pendingName)")
+                        return
+                    }
                     val cb = pendingPerm
                     pendingPerm = null
-                    cb?.invoke(granted && dev != null)
+                    pendingName = null
+                    cb?.invoke(granted)
                     notifyCurrent()
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED,
@@ -130,7 +140,14 @@ class UsbCardHelper(
     // after the previous answer), then opens the granted ones. A denied card is
     // skipped; a granted card that will not open fails the call. err is set
     // only when fds is empty.
+    // A second call while a permission dialog is pending is refused with an
+    // error: the first caller (Connect or the settings button) still gets its
+    // answer, and the refused one reports instead of silently hanging.
     fun requestAndOpenAll(max: Int, callback: (fds: IntArray, err: String?) -> Unit) {
+        if (pendingPerm != null) {
+            callback(IntArray(0), "USB permission request already in progress — answer the prompt on Quest.")
+            return
+        }
         close()
         val devices = usbManager.deviceList.values.filter { isSupported(it) }
         if (devices.isEmpty()) {
@@ -148,14 +165,19 @@ class UsbCardHelper(
             return
         }
         val granted = mutableSetOf<String>()
+        var permError: String? = null
         fun finish() {
             val plan = planCards(devices.map { it.deviceName }, granted, max)
             val fds = IntArray(plan.size)
             for ((i, name) in plan.withIndex()) {
                 val dev = devices.first { it.deviceName == name }
-                val fd = openDeviceFd(dev)
+                val fd = try {
+                    openDeviceFd(dev)
+                } catch (e: Exception) {
+                    Log.e(TAG, "usbManager.openDevice failed for ${describe(dev)}", e)
+                    null
+                }
                 if (fd == null) {
-                    Log.e(TAG, "usbManager.openDevice returned null for ${describe(dev)}")
                     close()
                     callback(IntArray(0), "Failed to open USB device ${describe(dev)}.")
                     return
@@ -165,7 +187,11 @@ class UsbCardHelper(
             notifyCurrent()
             callback(
                 fds,
-                if (fds.isEmpty()) "USB permission denied — accept the prompt on Quest and press Connect." else null
+                if (fds.isEmpty()) {
+                    permError ?: "USB permission denied — accept the prompt on Quest and press Connect."
+                } else {
+                    null
+                }
             )
         }
         fun next(i: Int) {
@@ -176,13 +202,16 @@ class UsbCardHelper(
                 return next(i + 1)
             }
             Log.i(TAG, "Requesting Android USB permission for ${describe(dev)}")
+            pendingName = dev.deviceName
             pendingPerm = { ok ->
                 if (ok) granted.add(dev.deviceName) else Log.w(TAG, "USB permission denied for ${describe(dev)}")
                 next(i + 1)
             }
             requestPermission(dev) { msg ->
                 pendingPerm = null
+                pendingName = null
                 Log.e(TAG, msg)
+                permError = msg
                 next(i + 1)
             }
         }

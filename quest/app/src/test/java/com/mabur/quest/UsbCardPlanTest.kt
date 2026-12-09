@@ -1,6 +1,8 @@
 package com.mabur.quest
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UsbCardPlanTest {
@@ -18,5 +20,15 @@ class UsbCardPlanTest {
 
     @Test fun keepsDeviceListOrder() {
         assertEquals(listOf("a", "b", "c"), UsbCardHelper.planCards(listOf("a", "b", "c"), setOf("c", "b", "a"), Int.MAX_VALUE))
+    }
+
+    @Test fun resultForThePendingDeviceCounts() {
+        assertTrue(UsbCardHelper.resultBelongsTo("a", "a"))
+    }
+
+    @Test fun staleOrUnknownResultIsIgnored() {
+        assertFalse(UsbCardHelper.resultBelongsTo("a", "b"))
+        assertFalse(UsbCardHelper.resultBelongsTo("a", null))
+        assertFalse(UsbCardHelper.resultBelongsTo(null, "a"))
     }
 }
