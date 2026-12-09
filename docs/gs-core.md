@@ -188,8 +188,9 @@ sampler pass or an in-flight dwell on that card finishes first.
 `Opts::reopen_when_none_alive` is true for `maburgs`, which reopens its
 last card too; `GsEngine` leaves it false, so a roster with no card alive
 is left alone and the host ends its session. `Opts::reopen` opts single
-cards out: such a card is reported dead every pass and never reopened
-(empty, as in `maburgs`, = every card reopens). The web glue opts its USB
+cards out: such a card is reported dead every pass, stopped once (which
+frees its device, so nothing reads it again), and never reopened (empty,
+as in `maburgs`, = every card reopens). The web glue opts its USB
 cards out, through `GsEngine::Opts::reopen`; the roster's log lines reach
 `EngineIo::on_log`. The per-card and per-stream
 rows of the stats snapshot are copied by `card_rows.h`, shared by

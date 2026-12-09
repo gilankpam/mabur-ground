@@ -48,7 +48,7 @@ struct FakeCard : maburgs::LinkCard {
     if (!open_ok) return false;
     is_alive = true; is_ready = true; return true;
   }
-  void stop() override { calls.push_back("stop"); if (shared_log) shared_log->push_back("stop"); }
+  void stop() override { calls.push_back("stop"); if (shared_log) shared_log->push_back("stop"); is_ready = false; }
   int ticks = 0;                      // tick() count (not in `calls`: tests compare that)
   void tick(uint64_t) override { ++ticks; }
   // Called on every ready() read: a test sequences another thread against
