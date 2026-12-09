@@ -970,7 +970,7 @@ int run_live(const LiveOpts& o) {
       // included (it scans at the link width, as maburgs's does).
       fc.width_mhz = static_cast<uint8_t>(width);
       fc.card_id = static_cast<uint8_t>(n_usb);
-      fc.usb_late_gauge = true;
+      fc.usb_late_gauge = idx == 0;   // only the first USB card's gauge is drained (stats line)
       auto fe = std::make_unique<maburgs::RadioFrontend>(fc, q);
       if (!fe->open_and_start()) {
         const std::string e = fe->open_error();

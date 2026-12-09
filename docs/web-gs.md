@@ -1500,7 +1500,8 @@ constants are pinned by `web/tests/colortrans.test.mjs` (see
   another card lives: the engine's `CardRoster` reopens it (2 s backoff) and
   `webgs: card <i> back` follows once it is owned again. The session ends
   when every card is lost at the same time; the last card is not reopened.
-  Two USB cards in Chrome are untested.
+  If the dropped card was the scout, the search after a link loss is off
+  until the next Connect. Two USB cards in Chrome are untested.
 - **CPE relay radio from https needs Chrome 142+, a private-IP relay
   address, and a one-time "local network access" Allow.** See "CPE relay
   radio" above; Firefox needs the local page.

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <ios>
 #include <memory>
 
@@ -170,6 +171,9 @@ bool RadioFrontend::open_and_start() {
   // Any control call can be in flight at that instant (a dwell, the window
   // sampler, a reopen), so each one below turns the throw into a failed call;
   // the RX loop then ends by itself and the card lifecycle sees !alive().
+  // Bring-up catches any std::exception: a batched register write or a
+  // firmware load on a pulled card fails as a plain std::runtime_error, and a
+  // config refusal (the ACK responder) is reported, not an abort.
   try {
     device_->InitWrite(width() == 40
                            ? SelectedChannel{cfg_.channel, mabur::ht40_offset(cfg_.channel), CHANNEL_WIDTH_40}
@@ -199,8 +203,8 @@ bool RadioFrontend::open_and_start() {
       caps_.nhm_ok = e.valid_nhm;
       caps_.floor_ok = e.valid_noise_floor;
     }
-  } catch (const std::ios_base::failure&) {
-    open_error_ = "card gone during bring-up";
+  } catch (const std::exception& e) {
+    open_error_ = e.what();
     stop();
     return false;
   }
