@@ -462,3 +462,10 @@ test('drone_lp is null once the telemetry is older than 3 s', () => {
   assert.equal(lp(3001, true), null);
   assert.equal(flatten(line({})).drone_lp, null);
 });
+
+test('drone_armed follows drone.armed while telemetry is fresh', () => {
+  assert.equal(flatten({ drone: { armed: true, tlm_age_ms: 100 } }).drone_armed, true);
+  assert.equal(flatten({ drone: { armed: false, tlm_age_ms: 100 } }).drone_armed, false);
+  assert.equal(flatten({ drone: { armed: true, tlm_age_ms: 3001 } }).drone_armed, null);
+  assert.equal(flatten({}).drone_armed, null);
+});

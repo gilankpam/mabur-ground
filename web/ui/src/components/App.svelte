@@ -427,7 +427,7 @@
       sinceStartMs: sess.startedAt ? Date.now() - sess.startedAt : 0, hiddenBanner,
       hasPicture: video.hasPicture });
     if (questMode) {
-      const armState = armStateFromCore(core);
+      const armState = armStateFromCore(flatten(core));
       const recRunning = recOn || recWaiting || sess.recWish || sess.localWish;
       const otaRunning = otaProgressInfo(otaState, otaDlState).active;
       const armEnabled =
@@ -730,7 +730,7 @@
     {dvrBurnOsd} {dvrActive} onDvrBurnOsd={setDvrBurnOsd}
     recordOnArm={Boolean(quest.recordOnArm)}
     disarmStopS={quest.disarmStopS ?? DEFAULT_DISARM_STOP_S}
-    armStateMissing={armStateMissingWarning({ recordOnArm: quest.recordOnArm, live, core })}
+    armStateMissing={armStateMissingWarning({ recordOnArm: quest.recordOnArm, live, core: flatten(core) })}
     onRecordOnArm={setRecordOnArm}
     onDisarmStopS={setDisarmStopS}
     {questRecOn} {questRecStarting} {questRecLabel} questRecError={quest.questRecError || null}

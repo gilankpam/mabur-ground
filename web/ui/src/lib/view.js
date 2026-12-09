@@ -29,6 +29,7 @@ export function flatten(s) {
     drone_state: d?.state, drone_temp_c: temp === -128 ? null : temp,
     // Old telemetry is not a reading: low_power is the drone's, last heard tlm_age_ms ago.
     drone_lp: d && d.tlm_age_ms <= 3000 ? d.low_power : null,
+    drone_armed: d && d.tlm_age_ms <= 3000 ? (d.armed ?? null) : null,
     nack: l?.nack ?? null,
     aus: l?.video?.clean, trunc: l?.video?.truncated, salvaged: l?.video?.slice_salvaged,
     bodies: (s.cards || []).reduce((n, c) => n + (c.frames || 0), 0),

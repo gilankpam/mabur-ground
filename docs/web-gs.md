@@ -1073,6 +1073,8 @@ Telem `soc_temp_c` (`drone.sys`), null until a Telem lands or when the drone
 reports −128 (no thermal source), shown as "Drone temp" on both the Stats tab
 and the floating panel; and `drone_lp`, `drone.low_power` while that Telem is
 fresh (`drone.tlm_age_ms` ≤ 3 s), else null (always null in spotter mode).
+`drone_armed` is `drone.armed` (true, false, or null while the drone does not
+know) under the same 3 s rule, in both modes; the record-on-arm control reads it.
 The page feeds `drone_lp` straight into the phase lock's rate-mismatch check
 as `getLowPower()` (see "Phase lock" below); it is not otherwise shown on the
 panel. The Debug tab's Cards group has one row per card in `cards[]`: its
