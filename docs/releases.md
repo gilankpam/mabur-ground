@@ -86,6 +86,10 @@ A PR may pin a mabur branch commit. Master and `v*` tags may not:
 `tools/release.py pin-check` fails a master build whose pin is not on mabur
 master, and `check` fails such a tag.
 
+`tools/release.py drone-pair` prints the newest drone tag whose contract equals
+the pin's (empty when none). The Quest build stamps it as
+`BuildConfig.DRONE_PAIR`; its OTA stable channel offers that tag's minor.
+
 ## Cutting a release
 
 First write the release's section in `CHANGELOG.md` at the repo root, newest

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 # The mabur checkout the build uses (ctest passes CMake's MABUR_DIR): mabur's
@@ -123,6 +124,33 @@ class MaburRepo(unittest.TestCase):
         self.assertEqual(release.paired_drone_tag(self.repo, release.contract_in(self.repo, self.c1)),
                          "v0.1.1")
         self.assertIsNone(release.paired_drone_tag(self.repo, release.contract_in(self.repo, self.c2)))
+
+    def drone_pair(self, ref, mabur=None):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), \
+                unittest.mock.patch.object(release, "pin", lambda r: r):
+            rc = release.main(["--mabur", mabur or self.repo, "drone-pair", "--ref", ref])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_drone_pair_prints_the_paired_tag(self):
+        self.assertEqual(self.drone_pair(self.c1)[:2], (0, "v0.1.1\n"))
+
+    def test_drone_pair_empty_when_no_release_matches(self):
+        self.assertEqual(self.drone_pair(self.c2)[:2], (0, "\n"))
+
+    def test_drone_pair_fails_without_tags(self):
+        bare = tempfile.mkdtemp()
+        try:
+            git(bare, "init", "-q", "-b", "master")
+            shutil.copytree(os.path.join(self.repo, "tools"), os.path.join(bare, "tools"))
+            sha = commit_contract(bare, 18, "x")
+            rc, out, err = self.drone_pair(sha, bare)
+        finally:
+            shutil.rmtree(bare)
+        self.assertEqual(rc, 1)
+        self.assertIn("fetch --tags", err)
 
     def test_contract_change_reaches_check_tag(self):
         m = release.load_mabur(self.repo)

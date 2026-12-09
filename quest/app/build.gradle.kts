@@ -1,3 +1,4 @@
+import java.io.ByteArrayOutputStream
 import org.gradle.api.tasks.Exec
 
 plugins {
@@ -22,6 +23,21 @@ val buildQuestUi = tasks.register<Exec>("buildQuestUi") {
   outputs.dir(file("src/main/assets/ui"))
 }
 
+// The drone release this build pairs with, computed from the mabur pin.
+val dronePair: String = run {
+  val out = ByteArrayOutputStream()
+  val err = ByteArrayOutputStream()
+  val rc = project.exec {
+    commandLine("python3", "tools/release.py", "drone-pair")
+    workingDir = rootDir.parentFile
+    standardOutput = out
+    errorOutput = err
+    isIgnoreExitValue = true
+  }.exitValue
+  if (rc != 0) throw GradleException(err.toString().trim())
+  out.toString().trim()
+}
+
 android {
   namespace = "com.mabur.quest"
   compileSdk = 34
@@ -33,6 +49,7 @@ android {
     targetSdk = 34
     versionCode = 1
     versionName = "0.1.0"
+    buildConfigField("String", "DRONE_PAIR", "\"$dronePair\"")
 
     ndk {
       abiFilters += "arm64-v8a"
@@ -72,6 +89,7 @@ android {
 
   buildFeatures {
     prefab = true
+    buildConfig = true
   }
 
   externalNativeBuild {

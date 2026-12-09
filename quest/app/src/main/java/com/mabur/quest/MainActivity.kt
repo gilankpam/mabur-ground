@@ -337,8 +337,10 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
     }
 
     override fun onOtaState(otaJson: String) {
-        lastOtaJson = otaJson
-        settingsPanel.evalHandler("onOtaState", JSONObject.quote(otaJson))
+        lastOtaJson = JSONObject(otaJson)
+            .put("stableMinor", DroneOtaManager.minorOf(BuildConfig.DRONE_PAIR) ?: JSONObject.NULL)
+            .toString()
+        settingsPanel.evalHandler("onOtaState", JSONObject.quote(lastOtaJson!!))
     }
 
     override fun onChannel(channel: Int) {

@@ -22,7 +22,11 @@ class DroneOtaManager(
     companion object {
         private const val TAG = "mabur_ota"
         private const val DRONE_API = "https://api.github.com/repos/gilankpam/mabur"
-        private const val GS_MINOR = "v0.4"
+        /** "v0.4" for "v0.4.0"; null when there is no paired release. */
+        fun minorOf(tag: String): String? =
+            Regex("^(v\\d+\\.\\d+)\\.\\d+$").find(tag)?.groupValues?.get(1)
+
+        private val STABLE_MINOR = minorOf(BuildConfig.DRONE_PAIR)
         private val SEMVER_RE = Regex("^v(\\d+)\\.(\\d+)\\.(\\d+)$")
         private val SHA256_RE = Regex("\\b([0-9a-fA-F]{64})\\b")
     }
@@ -70,13 +74,34 @@ class DroneOtaManager(
                         .put("changelog", parseChangelog(relObj.optString("body", "")))
                     emitCheck(checking = false, channel = ch, release = releaseJson, error = null)
                 } else {
+                    val minor = STABLE_MINOR
+                    if (minor == null) {
+                        emitCheck(
+                            checking = false,
+                            channel = ch,
+                            release = null,
+                            error = "this build's contract has no drone release yet — use Snapshot"
+                        )
+                        return@execute
+                    }
+                    val cur = SEMVER_RE.matchEntire(currentVersion.trim())?.groupValues
+                    val curMinor = cur?.let { "v${it[1]}.${it[2]}" }
+                    if (curMinor != null && isSemverNewer("$minor.0", "$curMinor.0")) {
+                        emitCheck(
+                            checking = false,
+                            channel = ch,
+                            release = null,
+                            error = "drone is newer than this app supports — update the app first"
+                        )
+                        return@execute
+                    }
                     val listArr = fetchJsonArray("$DRONE_API/releases?per_page=100")
                     var bestTag: String? = null
                     for (i in 0 until listArr.length()) {
                         val rel = listArr.optJSONObject(i) ?: continue
                         if (rel.optBoolean("draft", false)) continue
                         val tag = rel.optString("tag_name", "")
-                        if (!tag.startsWith("$GS_MINOR.") || !SEMVER_RE.matches(tag)) continue
+                        if (!tag.startsWith("$minor.") || !SEMVER_RE.matches(tag)) continue
                         if (bestTag == null || isSemverNewer(bestTag, tag)) {
                             bestTag = tag
                         }
@@ -86,7 +111,7 @@ class DroneOtaManager(
                             checking = false,
                             channel = ch,
                             release = null,
-                            error = "No drone release found for $GS_MINOR"
+                            error = "No drone release found for $minor"
                         )
                         return@execute
                     }

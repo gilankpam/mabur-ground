@@ -280,6 +280,8 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pin-check")
     p.add_argument("--ref", default="HEAD")
+    d = sub.add_parser("drone-pair")
+    d.add_argument("--ref", default="HEAD")
     k = sub.add_parser("check")
     k.add_argument("tag")
     n = sub.add_parser("notes")
@@ -301,6 +303,16 @@ def main(argv):
                   file=sys.stderr)
             return 1
         print(f"pin {sha[:8]} is on mabur master")
+        return 0
+    if a.cmd == "drone-pair":
+        sha = pin(a.ref)
+        if not _drone_tags(a.mabur) or _git(a.mabur, "cat-file", "-e", sha + "^{commit}",
+                                            check=False).returncode:
+            print("error: cannot compute the drone pairing (no v* tags, or the pin commit "
+                  "is missing); run: git -C third_party/mabur fetch --tags --force origin "
+                  "'+refs/heads/master:refs/remotes/origin/master'", file=sys.stderr)
+            return 1
+        print(paired_drone_tag(a.mabur, contract_in(a.mabur, sha)) or "")
         return 0
     if a.cmd == "check":
         m = TAG_RE.match(a.tag)

@@ -121,7 +121,7 @@
           disabled={prog.active || check?.checking}
           onchange={() => (channel = 'stable')}
         />
-        Stable (v0.4)
+        Stable ({ota?.stableMinor ?? 'unavailable'})
       </label>
       <label class="seg-opt qseg">
         <input
