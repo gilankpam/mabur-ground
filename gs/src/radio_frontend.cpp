@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ios>
 #include <memory>
 
 #include "AdapterCaps.h"
@@ -164,33 +165,44 @@ bool RadioFrontend::open_and_start() {
   // width_, not the constructor's cfg_.width_mhz: a set_width() that landed
   // while the card was down (the core's width resync) is the width a revive
   // must come up at.
-  device_->InitWrite(width() == 40
-                         ? SelectedChannel{cfg_.channel, mabur::ht40_offset(cfg_.channel), CHANNEL_WIDTH_40}
-                         : SelectedChannel{cfg_.channel, 0, CHANNEL_WIDTH_20});
-  channel_.store(cfg_.channel, std::memory_order_release);
-  rx_channel_.store(cfg_.channel, std::memory_order_release);
-  {
-    const devourer::AdapterCaps ac = device_->GetAdapterCaps();
-    const RxEnergy e = device_->GetRxEnergy(/*with_nhm=*/true);
-    caps_.valid = ac.supported;
-    // "?" rather than "": the scan.log C record is a positional,
-    // space-separated line, so an empty field silently shifts every column
-    // after it. devourer returns a null chip_name on an unrecognised chip
-    // and generation_name can return an empty string for an unmapped
-    // generation.
-    caps_.chip = (ac.chip_name && *ac.chip_name) ? ac.chip_name : "?";
-    const char* gen = devourer::generation_name(ac.generation);
-    caps_.gen = (gen && *gen) ? gen : "?";
-    caps_.tx_chains = ac.tx_chains;
-    caps_.rx_chains = ac.rx_chains;
-    caps_.bw_mask = ac.bw_mask;
-    caps_.tune5g_lo = ac.tune_5g.valid ? ac.tune_5g.min_mhz : 0;
-    caps_.tune5g_hi = ac.tune_5g.valid ? ac.tune_5g.max_mhz : 0;
-    caps_.fast_retune = ac.fastretune_ok;
-    caps_.fa_ok = e.valid_fa;
-    caps_.igi_ok = e.valid_igi;
-    caps_.nhm_ok = e.valid_nhm;
-    caps_.floor_ok = e.valid_noise_floor;
+  // devourer's register reads throw std::ios_base::failure when the transfer
+  // fails, which is every read on a pulled USB card (LIBUSB_ERROR_NO_DEVICE).
+  // Any control call can be in flight at that instant (a dwell, the window
+  // sampler, a reopen), so each one below turns the throw into a failed call;
+  // the RX loop then ends by itself and the card lifecycle sees !alive().
+  try {
+    device_->InitWrite(width() == 40
+                           ? SelectedChannel{cfg_.channel, mabur::ht40_offset(cfg_.channel), CHANNEL_WIDTH_40}
+                           : SelectedChannel{cfg_.channel, 0, CHANNEL_WIDTH_20});
+    channel_.store(cfg_.channel, std::memory_order_release);
+    rx_channel_.store(cfg_.channel, std::memory_order_release);
+    {
+      const devourer::AdapterCaps ac = device_->GetAdapterCaps();
+      const RxEnergy e = device_->GetRxEnergy(/*with_nhm=*/true);
+      caps_.valid = ac.supported;
+      // "?" rather than "": the scan.log C record is a positional,
+      // space-separated line, so an empty field silently shifts every column
+      // after it. devourer returns a null chip_name on an unrecognised chip
+      // and generation_name can return an empty string for an unmapped
+      // generation.
+      caps_.chip = (ac.chip_name && *ac.chip_name) ? ac.chip_name : "?";
+      const char* gen = devourer::generation_name(ac.generation);
+      caps_.gen = (gen && *gen) ? gen : "?";
+      caps_.tx_chains = ac.tx_chains;
+      caps_.rx_chains = ac.rx_chains;
+      caps_.bw_mask = ac.bw_mask;
+      caps_.tune5g_lo = ac.tune_5g.valid ? ac.tune_5g.min_mhz : 0;
+      caps_.tune5g_hi = ac.tune_5g.valid ? ac.tune_5g.max_mhz : 0;
+      caps_.fast_retune = ac.fastretune_ok;
+      caps_.fa_ok = e.valid_fa;
+      caps_.igi_ok = e.valid_igi;
+      caps_.nhm_ok = e.valid_nhm;
+      caps_.floor_ok = e.valid_noise_floor;
+    }
+  } catch (const std::ios_base::failure&) {
+    open_error_ = "card gone during bring-up";
+    stop();
+    return false;
   }
   // Bring-up record for the non-standard MAC state requested via
   // dev_cfg.tuning.disable_cca above. devourer logs its own carrier-sense line at
@@ -324,7 +336,11 @@ bool RadioFrontend::retune(uint8_t ch) {
   const uint64_t dbg_t0 = hopdbg ? mono_us_now() : 0;
   const uint8_t dbg_from = channel_.load(std::memory_order_acquire);
   rx_channel_.store(0, std::memory_order_release);
-  device_->FastRetune(ch, /*cache_rf=*/true);
+  try {
+    device_->FastRetune(ch, /*cache_rf=*/true);
+  } catch (const std::ios_base::failure&) {
+    return false;   // card gone: rx_channel_ stays 0 (unknown)
+  }
   channel_.store(ch, std::memory_order_release);
   if (hopdbg)
     std::fprintf(stderr, "retunedbg card=%u tid=%lu %u->%u t0=%llu dur_us=%llu rf_central=%d\n",
@@ -332,7 +348,7 @@ bool RadioFrontend::retune(uint8_t ch) {
                  static_cast<unsigned long>(std::hash<std::thread::id>{}(std::this_thread::get_id()) % 100000),
                  static_cast<unsigned>(dbg_from), static_cast<unsigned>(ch),
                  static_cast<unsigned long long>(dbg_t0 / 1000),
-                 static_cast<unsigned long long>(mono_us_now() - dbg_t0), device_->ReadTunedCentral());
+                 static_cast<unsigned long long>(mono_us_now() - dbg_t0), tuned_central());
   rx_channel_.store(ch, std::memory_order_release);
   return true;
 }
@@ -346,9 +362,13 @@ bool RadioFrontend::set_width(uint8_t ch, uint8_t width_mhz) {
   width_.store(width_mhz, std::memory_order_release);
   if (!ready_.load(std::memory_order_acquire) || !device_) return false;
   rx_channel_.store(0, std::memory_order_release);   // same blinding as retune()
-  device_->SetMonitorChannel(width_mhz == 40
-                                 ? SelectedChannel{ch, mabur::ht40_offset(ch), CHANNEL_WIDTH_40}
-                                 : SelectedChannel{ch, 0, CHANNEL_WIDTH_20});
+  try {
+    device_->SetMonitorChannel(width_mhz == 40
+                                   ? SelectedChannel{ch, mabur::ht40_offset(ch), CHANNEL_WIDTH_40}
+                                   : SelectedChannel{ch, 0, CHANNEL_WIDTH_20});
+  } catch (const std::ios_base::failure&) {
+    return false;   // card gone
+  }
   channel_.store(ch, std::memory_order_release);
   rx_channel_.store(ch, std::memory_order_release);
   std::fprintf(stderr, "maburgs radio: card %u width %u -> %u MHz on ch %u\n",
@@ -360,7 +380,8 @@ bool RadioFrontend::set_width(uint8_t ch, uint8_t width_mhz) {
 ScoutEnergy RadioFrontend::read_energy(bool with_nhm) {
   ScoutEnergy out;
   if (!ready_.load(std::memory_order_acquire) || !device_) return out;
-  const RxEnergy e = device_->GetRxEnergy(with_nhm);
+  RxEnergy e;
+  try { e = device_->GetRxEnergy(with_nhm); } catch (const std::ios_base::failure&) { return out; }
   out.fa_valid = e.valid_fa;
   out.cca_ofdm = e.cca_ofdm;
   out.fa_ofdm = e.fa_ofdm;
@@ -375,7 +396,8 @@ ScoutEnergy RadioFrontend::read_energy(bool with_nhm) {
 ScoutEnergy RadioFrontend::read_energy_scout() {
   ScoutEnergy out;
   if (!ready_.load(std::memory_order_acquire) || !device_) return out;
-  const RxEnergy e = device_->GetRxEnergyScout();
+  RxEnergy e;
+  try { e = device_->GetRxEnergyScout(); } catch (const std::ios_base::failure&) { return out; }
   out.fa_valid = e.valid_fa;
   out.cca_ofdm = e.cca_ofdm;
   out.fa_ofdm = e.fa_ofdm;
@@ -391,17 +413,23 @@ bool RadioFrontend::arm_nhm_busy(uint16_t period_4us) {
   if (!ready_.load(std::memory_order_acquire) || !device_) return false;
   // shortcut: ticks are 4 us only at >= 20 MHz (8/16 us at 10/5) — fine while
   // the GS never runs narrowband; NhmBusy.period comes back in those ticks.
-  return device_->ArmNhmBusy(uint32_t{period_4us} * 4) != 0;
+  try {
+    return device_->ArmNhmBusy(uint32_t{period_4us} * 4) != 0;
+  } catch (const std::ios_base::failure&) {
+    return false;
+  }
 }
 
 int RadioFrontend::tuned_central() {
-  return (ready_.load(std::memory_order_acquire) && device_) ? device_->ReadTunedCentral() : -1;
+  if (!ready_.load(std::memory_order_acquire) || !device_) return -1;
+  try { return device_->ReadTunedCentral(); } catch (const std::ios_base::failure&) { return -1; }
 }
 
 NhmBusyRead RadioFrontend::read_nhm_busy() {
   NhmBusyRead out;
   if (!ready_.load(std::memory_order_acquire) || !device_) return out;
-  const NhmBusy b = device_->ReadNhmBusy();
+  NhmBusy b;
+  try { b = device_->ReadNhmBusy(); } catch (const std::ios_base::failure&) { return out; }
   out.valid = b.valid;
   for (int i = 0; i < 12; ++i) out.buckets[i] = b.buckets[i];
   out.duration = b.duration;
@@ -416,7 +444,8 @@ bool RadioFrontend::send_control(const std::vector<uint8_t>& body) {
   }
   const auto frame = build_control_frame(tx_seq_, body.data(), body.size());
   tx_seq_ = static_cast<uint16_t>((tx_seq_ + 1) & 0xFFF);
-  const bool ok = device_->send_packet(frame.data(), frame.size());
+  bool ok = false;
+  try { ok = device_->send_packet(frame.data(), frame.size()); } catch (const std::ios_base::failure&) {}
   (ok ? tx_frames_ : tx_fail_).fetch_add(1, std::memory_order_relaxed);
   return ok;
 }
@@ -450,7 +479,9 @@ void RadioFrontend::stop() {
                  static_cast<unsigned long long>((mono_us_now() - t_stop0) / 1000),
                  released_early ? " (reads aborted)" : "");
 #endif
-  if (device_) device_->Stop();
+  if (device_) {
+    try { device_->Stop(); } catch (const std::ios_base::failure&) {}   // de-init reads on a gone card
+  }
   device_.reset();
   driver_.reset();
   ready_.store(false, std::memory_order_release);
