@@ -1635,8 +1635,7 @@ TEST(link_walls_block_reports_the_running_entry_and_the_last_result) {
 // Revert: make the `if (in.ctl)` and `if (in.telem)` branches dereference
 // unconditionally (`*in.ctl`, `*in.telem`, with a default value standing in
 // for the empty optional). The `j["link"]["ctl"].is_null()` and
-// `j["drone"].is_null()` CHECKs then fail. Passes on first run: the guards
-// already exist, so no exporter change was needed.
+// `j["drone"].is_null()` CHECKs then fail.
 TEST(a_spotters_part_of_a_snapshot_exports) {
   std::string out;
   maburgs::StatsExporter e(0, 1000, [&](const std::string& s) { out = s; return true; });

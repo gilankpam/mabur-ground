@@ -1599,8 +1599,8 @@ refresh, calibration session, MAVLink tunnel, parameter client and
 (`run_live`, `web/src/web_main.cpp`): the USB cards in ordinal order, then
 the relay, each with `card_id` = its roster position; `WebGs` takes the vector
 and the USB count, and `begin_pass` tells the core about each dead card. The
-stats line carries the first USB card's fields, the relay's, and `cards` (the
-roster size). `web/src/web_gs.h`'s `WebGs` is the
+stats line carries the first USB card's fields, the relay's, and `cards`, the
+sideport's per-card array. `web/src/web_gs.h`'s `WebGs` is the
 page's host and has no link code of its own. It fills `GsHost`: whole AUs
 to `Io::on_au` (an AU's passthrough tail included), MSP datagrams to the
 OSD screen, MAVLink packets to the page's ring, the core's lines to
