@@ -1635,8 +1635,8 @@ mode, `GsCore::begin_pass`), `on_rx` per body with the batch's drain stamp,
 `tick` after, and `stats`. The host build's `mabur_web_core` holds only the player files the
 page uses (`phase_lock`, `phase_driver`, `osd_source`) and links
 `mabur_gs_core`, where the engines live; the WASM page build (`web/CMakeLists.txt`'s `webgs_core`)
-compiles the same `gs/core_sources.cmake` list, the page's radio files and
-only the receive + control subset of `mabur_common`, never `fec_worker` /
+compiles `gs/engine_sources.cmake`'s `MABUR_GS_ENGINE_SOURCES` (the core list,
+the radio files and only the receive + control subset of `mabur_common`), never `fec_worker` /
 `sw_encoder` / `uep_encoder`, which call `pthread_setaffinity_np` and do not
 build under Emscripten. The dot11 frame-building/parsing pure functions
 (`build_control_frame`, foreign-SA drop, CRC-fail pass-through) live in
