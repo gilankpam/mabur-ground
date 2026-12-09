@@ -132,7 +132,7 @@ std::vector<uint8_t> last_of_type(const std::vector<std::vector<uint8_t>>& sent,
 struct GsRig {
   maburgs::Config c = cfg();
   FakeClock clk;
-  FakeCard card;
+  FakeCard card, card2;   // card2 is on the roster only when two_cards
   std::vector<std::string> logs;
   std::vector<uint8_t> stored;
   std::vector<Au> aus;
@@ -140,18 +140,24 @@ struct GsRig {
   std::unique_ptr<WebGs> g;
   uint64_t t = 1'000'000;
   const uint8_t start;
+  const bool two_;
   // link_up() turns it on: a Telem every telem_us, every RCF sent so far heard.
   bool telem = false;
   uint64_t telem_us = 100'000;
   uint64_t next_telem = 0;
   uint16_t tlm_seq = 0;
-  explicit GsRig(uint8_t start_ch = 40, bool pinned = false) : start(start_ch) {
+  explicit GsRig(uint8_t start_ch = 40, bool pinned = false, bool two_cards = false)
+      : start(start_ch), two_(two_cards) {
     c.radio.channels = {40, 64, 112, 144};
     if (pinned) c.radio.pin = start;
     card.scout_ok = !pinned;
     card.ch = start;
     card.width_mhz = 20;
     card.clk = &clk;
+    card2.scout_ok = !pinned;
+    card2.ch = start;
+    card2.width_mhz = 20;
+    card2.clk = &clk;
     clk.ms = t / 1000;
     rebuild();
   }
@@ -171,7 +177,9 @@ struct GsRig {
       clk.ms += static_cast<uint64_t>(ms);
       t += static_cast<uint64_t>(ms) * 1000;
     };
-    g = std::make_unique<WebGs>(c, start, std::vector<maburgs::LinkCard*>{&card}, 1, io, o);
+    g = std::make_unique<WebGs>(c, start, two_ ? std::vector<maburgs::LinkCard*>{&card, &card2}
+                                 : std::vector<maburgs::LinkCard*>{&card},
+                                two_ ? 2 : 1, io, o);
   }
   bool has_log(const std::string& needle) const {
     for (auto& l : logs) if (l.find(needle) != std::string::npos) return true;
@@ -260,6 +268,36 @@ struct GsRig {
 }  // namespace
 
 // ---- the host contract ----
+
+// Auto roster, two cards: card 1 is the boot scout's. Kill it while the scout
+// works (the setup of tests/test_channel_core.cpp's dead-scout-card tests).
+// Revert: drop the on_card_died loop in WebGs::begin_pass -> no such log
+// line, the CHECK fires.
+TEST(a_dead_scout_card_is_reported_to_the_core) {
+  GsRig r(40, /*pinned=*/false, /*two_cards=*/true);
+  r.pass();                       // the scout is working on card2
+  r.card2.is_alive = false;
+  r.pass();
+  CHECK(r.has_log("scout card 1 died"));
+}
+
+// Pattern: tests/test_gs_core_e2e.cpp a_dead_card_moves_tx_to_the_other.
+// Revert: build WebGs with {&card} only -> other.sent never grows (the
+// last CHECK fires).
+TEST(two_cards_one_dies_video_and_control_carry_on) {
+  GsRig r(40, /*pinned=*/true, /*two_cards=*/true);
+  r.link_up();
+  const bool first = r.card.sent.size() >= r.card2.sent.size();
+  FakeCard& tx = first ? r.card : r.card2;
+  FakeCard& other = first ? r.card2 : r.card;
+  tx.is_alive = false; tx.is_ready = false;
+  const size_t aus0 = r.aus.size(), sent0 = other.sent.size();
+  auto bodies = gen_bodies(30, 16.0, 0);
+  for (auto& b : bodies) b.card_id = first ? 1 : 0;   // heard by the live card
+  r.feed(std::move(bodies));
+  CHECK(r.aus.size() >= aus0 + 25);
+  CHECK(other.sent.size() > sent0);         // RCFs now leave on the other card
+}
 
 // GsCore calls every GsHost callback without a null check: an unlinked
 // core (beacons, polls) and video before a session must find each one set.

@@ -174,6 +174,9 @@ void WebGs::sleep_(int ms) {
 void WebGs::begin_pass(uint64_t now_us) {
   if (now_us > now_us_) now_us_ = now_us;
   for (auto* c : cards_) c->tick(now_ms_());
+  // shortcut: a dead card stays dead, add the reopen loop when the roster code is shared with maburgs.
+  for (size_t i = 0; i < cards_.size(); ++i)
+    if (!cards_[i]->alive()) core_.on_card_died(static_cast<int>(i));
   core_.begin_pass(now_ms_());
 }
 
