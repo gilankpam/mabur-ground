@@ -86,7 +86,16 @@ export function statsView({ connected, connecting = false, mode, ch, w, core: li
   const n = sessionCfg.ladder.length;
   const rung = on && !spot && !pinned && core.rung >= 0 ? core.rung : -1;
   const rssi = on ? core.rssi_dbm : null;
-  const barPct = has(rssi) ? Math.max(5, Math.min(100, (rssi + 90) / 60 * 100)) : 0;
+  const bar = (r) => (has(r) ? Math.max(5, Math.min(100, (r + 90) / 60 * 100)) : 0);
+  // One row per GS card (the video class's RSSI/SNR); a down card dashes.
+  // Not connected: one dashed row.
+  const cards = on && core.cards?.length
+    ? core.cards.map((c) => {
+      const s0 = c.up ? c.classes?.s0 : null;
+      return { idx: c.id, tx: !spot && core.link?.tx_card === c.id, rssi: fx(s0?.rssi, 0), snr: fx(s0?.snr, 0),
+        barPct: bar(s0?.rssi) };
+    })
+    : [{ idx: 0, tx: !spot, rssi: D, snr: D, barPct: 0 }];
   const liveCh = on && has(core.channel) ? core.channel : ch;
   const state = !on ? '' : core.scan_state === 'scouting' ? 'scanning' : core.scan_state === 'moving' ? 'moving'
     : core.hop && core.hop.state && core.hop.state !== 'idle' ? 'hop'
@@ -104,7 +113,7 @@ export function statsView({ connected, connecting = false, mode, ch, w, core: li
     // A spotter drives no ladder: one unlit full-width line, not a rung per segment.
     segs: spot ? [false] : sessionCfg.ladder.map((_, i) => rung >= 0 && i <= rung),
     chLine: `${on ? liveCh : idle} · ${w} MHz${state ? ' · ' + state : ''}`,
-    cards: [{ idx: 0, tx: !spot, rssi: fx(rssi, 0), snr: fx(on ? core.snr_db : null, 0), barPct }],
+    cards,
     bestRssi: fx(rssi, 0),
     // Telem.soc_temp_c, 1 Hz; the core sends null until a Telem with a
     // reading lands (-128 on the wire = the drone has no thermal source).

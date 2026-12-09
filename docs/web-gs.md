@@ -1077,7 +1077,9 @@ The page feeds `drone_lp` straight into the phase lock's rate-mismatch check
 as `getLowPower()` (see "Phase lock" below); it is not otherwise shown on the
 panel. The Debug tab's Cards group has one row per card in `cards[]`: its
 video class's RSSI and SNR and the window's loss, or `down` when `up` is
-false. Below the temperature, both
+false. The Stats tab's and the floating panel's **Radio cards** list has
+one row per card too: that card's RSSI and SNR (dashes when it is down)
+and a **TX** tag on `link.tx_card`. Below the temperature, both
 show **Uplink**, the share of this GS's RCFs the drone accepted
 (`drone.rcf.delivery_pct`, with its state in `drone.rcf.uplink`; see "RCF
 heard %" below):

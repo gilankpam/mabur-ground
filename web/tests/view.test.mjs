@@ -27,7 +27,7 @@ const line = (over = {}) => merge({
   mode: 'gs', peer_acked: false, snr_db: null, rssi_dbm: null, sends: 0, rcf_sent: 0, idr_req: 0,
   follow_state: null, follows: null, drone_rcf_rx: null, rc_version: 19 }, over);
 const core = line({
-  link: { state: 'session', channel: 136, op: { mcs: 3, bw: 40 }, ctl: { rung: { idx: 3 } }, probe: { state: 'armed' },
+  link: { state: 'session', channel: 136, tx_card: 0, op: { mcs: 3, bw: 40 }, ctl: { rung: { idx: 3 } }, probe: { state: 'armed' },
     pre_fec_loss: 0.032, residual_loss: 0.0004, rtt: { ms: 8, min_ms: 4.2 } },
   drone: { state: 'linked', tlm_age_ms: 100, low_power: false, rcf: { delivery_pct: null, uplink: 'none' },
     rec: { state: 0, err: 0 }, sys: { soc_temp_c: 67 } },
@@ -111,9 +111,19 @@ test('disconnected: every value is a dash, bars empty', () => {
 });
 
 test('rssi bar clamps to 5..100 %', () => {
-  assert.equal(statsView({ ...base, core: at({ rssi_dbm: -95 }) }).cards[0].barPct, 5);
-  assert.equal(statsView({ ...base, core: at({ rssi_dbm: -20 }) }).cards[0].barPct, 100);
+  const rssi = (r) => at({ cards: [card({ classes: { s0: { rssi: r, snr: 20 } } })] });
+  assert.equal(statsView({ ...base, core: rssi(-95) }).cards[0].barPct, 5);
+  assert.equal(statsView({ ...base, core: rssi(-20) }).cards[0].barPct, 100);
 });
+
+test('stats view lists every GS card with its own RSSI/SNR; TX follows link.tx_card', () => {
+  const v = statsView({ ...base, core: at({ link: { tx_card: 1 }, cards: [
+    card({ id: 0, up: false }),
+    card({ id: 1, classes: { s0: { rssi: -47.4, snr: 33.2 } } })] }) });
+  assert.equal(v.cards.length, 2);
+  assert.deepEqual({ ...v.cards[0] }, { idx: 0, tx: false, rssi: '–', snr: '–', barPct: 0 });
+  assert.deepEqual({ ...v.cards[1], barPct: undefined }, { idx: 1, tx: true, rssi: '-47', snr: '33', barPct: undefined });
+});   // Revert: the old single row from the session RSSI -> v.cards.length reads 1.
 
 test('latency pick: GS capture->glass, spotter rx->glass sum', () => {
   const seg = (p50, n = 5) => ({ p50, p99: p50, max: p50, n });
