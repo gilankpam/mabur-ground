@@ -24,10 +24,8 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
            [this](bool complete, const maburgs::AuLatMeta& lat) {
              cur_.complete = complete;
              cur_.salvaged = !complete && lat.slice.salvaged;
-             if (cur_.salvaged) ++aus_salvaged_;
              cur_.t_first_us = lat.t_first_us;
              cur_.t_complete_us = now_us_;
-             ++(complete ? aus_complete_ : aus_truncated_);
              if (!complete && cur_.sid == 0) ++aus_truncated_base_;
              if (io_.on_au) io_.on_au(std::move(cur_));
              cur_ = Au{};
@@ -57,7 +55,7 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
     if (type == mabur::rc::T_TELEM) {
       if (auto t = mabur::rc::parse_telem(f.data(), f.size())) {
         telem_ = t;
-        telem_rx_us_ = us;
+        telem_rx_ms_ = us / 1000;
         // No session edge here: a maburd restart (new seqs, frame_ids from
         // 0) is the one discontinuity a spotter can see. Safe mid-drain: an
         // RC body never reaches the decoder.
@@ -118,7 +116,6 @@ void Spotter::begin_pass(uint64_t now_us) {
 
 void Spotter::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   if (m.mono_us > now_us_) now_us_ = m.mono_us;
-  ++bodies_;
   rx_ch_cur_ = m.rx_channel;
   // Before the aggregator routes it (the rc sink runs inside on_rx_body):
   // a sweep hearing the GS on the member locks before the RCF is read.
@@ -151,36 +148,72 @@ void Spotter::tick(uint64_t now_us) {
   last_health_ = lh.health;
 }
 
-Stats Spotter::stats() {
-  Stats s;
+EngineStats Spotter::stats() {
+  EngineStats s;
   s.mode = Mode::Spotter;
-  s.bw = op_.bw;      // configured width
-  s.mcs = air_mcs_;   // base-stream RX MCS, -1 until one is heard
-  s.key_fp = key_fp_;
+  auto& in = s.in;
+  in.channel = cards_.empty() ? start_ch_ : cards_[0]->channel();
+  in.width = op_.bw;      // configured width
+  in.op.bw = op_.bw;
+  in.op.mcs = air_mcs_;   // base-stream RX MCS, -1 until one is heard
+  in.key_fp = key_fp_;
   const auto pre = lha_.pre_all();
-  if (pre.valid) s.pre_fec_loss = pre.loss;
-  s.residual = lha_.residual();
+  if (pre.valid) in.pre_fec_loss = pre.loss;
+  in.residual_loss = lha_.residual();
   s.snr_db = last_health_.rf_snr_db;
   s.rssi_dbm = last_health_.rf_rssi_dbm;
-  s.bodies = bodies_;
-  s.aus_complete = aus_complete_;
-  s.aus_truncated = aus_truncated_;
+  auto& fs = rx_.frames();
+  in.frames_clean = fs.frames_clean();
+  in.frames_truncated = fs.frames_truncated();
+  in.frames_dropped = fs.frames_dropped();
+  in.stall_resets = fs.stall_resets();
+  in.slice_salvaged = fs.slice_salvaged();
   s.aus_truncated_base = aus_truncated_base_;
-  s.aus_salvaged = aus_salvaged_;
-  if (telem_) {
-    s.drone_rcf_rx = telem_->rcf_rx;
-    s.drone_state = telem_->state;
-    s.rec_status = telem_->rec_status;
-    if (telem_->soc_temp_c != -128) s.drone_temp_c = telem_->soc_temp_c;
-    constexpr uint64_t kDroneTelemStaleUs = 3'000'000;
-    if (now_us_ >= telem_rx_us_ && now_us_ - telem_rx_us_ <= kDroneTelemStaleUs &&
-        (telem_->flags & mabur::rc::kTelemArmKnown) != 0) {
-      s.drone_armed = (telem_->flags & mabur::rc::kTelemArmed) != 0;
-    }
+  // shortcut: the card-row fill is GsCore::fill_stats's, share it when maburgs is next gated.
+  // One row on the receive path's one card (a replay has no card: always up).
+  const auto& t = rx_.agg().card(0);
+  maburgs::StatsCardIn ci;
+  ci.up = cards_.empty() || cards_[0]->alive();
+  ci.frames = t.frames;
+  ci.crc_fail = t.crc_fail;
+  ci.seq_expected = t.seq_expected;
+  ci.seq_received = t.seq_received;
+  ci.rx_bytes = t.rx_bytes;
+  ci.last_frame_us = t.last_frame_us;
+  ci.self_frames = t.self_frames;
+  if (!cards_.empty()) {
+    ci.foreign = cards_[0]->foreign();
+    ci.tx_frames = cards_[0]->tx_frames();
+    ci.tx_fail = cards_[0]->tx_fail();
+    ci.relay = cards_[0]->relay_stats();
+    ci.kind = ci.relay ? "relay" : "usb";
+    ci.snr_ok = cards_[0]->caps().snr_ok;
   }
-  s.osd_snaps = msp_ ? msp_->snapshots_out() : 0;
-  s.osd_screens = osd_.screens();
-  s.channel = cards_.empty() ? start_ch_ : cards_[0]->channel();
+  for (int k = 0; k < maburgs::kNumStatsClasses; ++k) {
+    auto& cls = ci.classes[static_cast<size_t>(k)];
+    const auto& tcls = t.cls[static_cast<size_t>(k)];
+    cls.frames = tcls.frames;
+    cls.bytes = tcls.bytes;
+    cls.has_ema = tcls.has_ema;
+    cls.rssi_ema = tcls.rssi_ema;
+    cls.rssi_a_ema = tcls.rssi_a_ema;
+    cls.rssi_b_ema = tcls.rssi_b_ema;
+    cls.snr_ema = tcls.snr_ema;
+    cls.snr_a_ema = tcls.snr_a_ema;
+    cls.snr_b_ema = tcls.snr_b_ema;
+    cls.evm_ema = tcls.evm_ema;
+    cls.evm_a_ema = tcls.evm_a_ema;
+    cls.evm_b_ema = tcls.evm_b_ema;
+    cls.evm_has = tcls.evm_has;
+    cls.evm_a_has = tcls.evm_a_has;
+    cls.evm_b_has = tcls.evm_b_has;
+  }
+  in.cards.push_back(ci);
+  if (telem_) {
+    in.telem = telem_;
+    in.telem_rx_ms = telem_rx_ms_;
+    s.drone_rcf_rx = telem_->rcf_rx;
+  }
   if (follow_) {
     s.follow_state = to_string(follow_->state());
     s.follows = follow_->follows();

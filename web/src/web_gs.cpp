@@ -119,13 +119,11 @@ maburgs::GsHost WebGs::make_host_() {
   h.video.end_frame = [this](bool complete, const maburgs::AuLatMeta& lat) {
     cur_.complete = complete;
     cur_.salvaged = !complete && lat.slice.salvaged;
-    if (cur_.salvaged) ++aus_salvaged_;
     cur_.t_first_us = lat.t_first_us;
     cur_.t_complete_us = now_us_for_core_();
     if (core_.rtt().has_offset())
       cur_.cap_to_complete_us =
           cap_to_complete_us(cur_.pts_us, cur_.t_complete_us, core_.rtt().pts_off_us());
-    ++(complete ? aus_complete_ : aus_truncated_);
     if (!complete && cur_.sid == 0) ++aus_truncated_base_;
     if (io_.on_au) io_.on_au(std::move(cur_));
     cur_ = Au{};
@@ -135,10 +133,7 @@ maburgs::GsHost WebGs::make_host_() {
     if (io_.on_log && line.rfind("stats:", 0) != 0) io_.on_log(line);
   };
   h.mav_to_peer = [this](const uint8_t* p, size_t n) { mav_in_.push(p, n); };
-  h.msp_out = [this](const uint8_t* p, size_t n) {
-    ++osd_snaps_;
-    osd_.feed(p, n, now_ms_());
-  };
+  h.msp_out = [this](const uint8_t* p, size_t n) { osd_.feed(p, n, now_ms_()); };
   // The page's requests reach the core through WebGs's methods, between passes.
   h.poll_cal = [] {};
   h.poll_mav = [] {};
@@ -182,7 +177,6 @@ void WebGs::begin_pass(uint64_t now_us) {
 
 void WebGs::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   if (m.mono_us > now_us_) now_us_ = m.mono_us;
-  ++bodies_;
   core_.on_rx(m, batch_drain_us);
 }
 
@@ -228,194 +222,49 @@ bool WebGs::param_set(const std::string& id, const std::string& text, std::strin
 
 void WebGs::param_refresh() { core_.param_refresh(now_ms_()); }
 
-Stats WebGs::stats() {
-  Stats s;
+EngineStats WebGs::stats() {
+  EngineStats s;
   const uint64_t now_ms = now_ms_();
-  maburgs::StatsInput sin;
-  core_.fill_stats(sin, now_ms);
-  s.session = sin.in_session;
-  s.key_mismatch = sin.key_mismatch;
-  s.version_mismatch = sin.version_mismatch;
-  s.drone_rc_version = sin.drone_rc_version;
-  s.key_fp = sin.key_fp;
-  s.channel = sin.channel;
-  s.mcs = sin.op.mcs;
-  s.bw = sin.op.bw;
-  s.pre_fec_loss = sin.pre_fec_loss;
-  s.residual = sin.residual_loss;
-  s.uplink_pct = sin.uplink.pct;
-  s.uplink = maburgs::to_string(sin.uplink.state);
-  s.probe_state = sin.probe.state;
-  s.chan = ChanStats{sin.scan_state, sin.scan_rounds, sin.scan_pick, sin.hop};
-  if (sin.nack.enabled) {
-    NackStatsOut n;
-    n.cum = sin.nack.cum;
-    n.settle_ms = sin.nack.settle_ms;
-    auto& w = sin.nack.win;
-    if (sin.nack.interval_s > 0) n.fill_pps = static_cast<double>(w.filled) / sin.nack.interval_s;
-    n.late_ms_max = w.late_ms_max;
-    // Nearest-rank percentiles, as the sideport exporter computes them.
-    std::sort(w.fill_ms.begin(), w.fill_ms.end());
-    auto pct = [&w](double p) -> std::optional<uint32_t> {
-      if (w.fill_ms.empty()) return std::nullopt;
-      const double rank = std::ceil(p * static_cast<double>(w.fill_ms.size()));
-      const size_t i = rank < 1.0 ? 0 : static_cast<size_t>(rank) - 1;
-      return w.fill_ms[std::min(w.fill_ms.size() - 1, i)];
-    };
-    n.fill_p50_ms = pct(0.5);
-    n.fill_p90_ms = pct(0.9);
-    if (!w.fill_ms.empty()) n.fill_max_ms = w.fill_ms.back();
-    n.sent = core_.tx_counts().nack;
-    n.drone_rx = drone_nack_rx_;
-    n.drone_retx_syms = drone_retx_syms_;
-    n.drone_retx_refused = drone_retx_refused_;
-    s.nack = n;
-  }
+  core_.fill_stats(s.in, now_ms);
   s.peer_acked = core_.vrx_controller().peer_acked();
-  s.rung = core_.vrx_controller().ctl().rung();
   s.snr_db = core_.link_health().rf_snr_db;
   s.rssi_dbm = core_.link_health().rf_rssi_dbm;
-  const auto& rtt = core_.rtt();
-  if (rtt.has_rtt()) {
-    s.rtt_ms = rtt.rtt_ms();
-    s.rtt_min_ms = rtt.rtt_min_ms();
-  }
-  if (rtt.has_offset()) s.pts_off_us = rtt.pts_off_us();
   const auto tx = core_.tx_counts();
   s.sends = tx.sends;
   s.rcf_sent = tx.rcf;
-  if (const auto& t = core_.telem()) {
-    s.drone_rcf_rx = t->rcf_rx;
-    s.drone_state = t->state;
-    s.rec_status = t->rec_status;
-    if (t->soc_temp_c != -128) s.drone_temp_c = t->soc_temp_c;
-    constexpr uint64_t kDroneTelemStaleMs = 3000;
-    if (now_ms >= core_.telem_rx_ms() && now_ms - core_.telem_rx_ms() <= kDroneTelemStaleMs) {
-      s.drone_lp = (t->flags & 0x80) != 0;
-      if ((t->flags & mabur::rc::kTelemArmKnown) != 0)
-        s.drone_armed = (t->flags & mabur::rc::kTelemArmed) != 0;
-    }
-  }
-  s.bodies = bodies_;
-  s.aus_complete = aus_complete_;
-  s.aus_truncated = aus_truncated_;
+  s.nack_sent = tx.nack;
   s.aus_truncated_base = aus_truncated_base_;
-  s.aus_salvaged = aus_salvaged_;
   s.idr_req = idr_req_;
-  s.osd_snaps = osd_snaps_;
-  s.osd_screens = osd_.screens();
+  s.drone_nack_rx = drone_nack_rx_;
+  s.drone_retx_syms = drone_retx_syms_;
+  s.drone_retx_refused = drone_retx_refused_;
+  if (const auto& t = core_.telem()) s.drone_rcf_rx = t->rcf_rx;
   return s;
 }
 
-std::string stats_json(const Stats& s) {
+std::string engine_extras_json(const EngineStats& s) {
   nlohmann::json j;
+  auto opt = [&](const char* k, const auto& v) { j[k] = v ? nlohmann::json(*v) : nlohmann::json(nullptr); };
+  auto num = [](double v) { return std::isnan(v) ? nlohmann::json(nullptr) : nlohmann::json(v); };
   j["mode"] = s.mode == Mode::Gs ? "gs" : "spotter";
-  j["session"] = s.session;
   j["peer_acked"] = s.peer_acked;
-  j["rung"] = s.rung;
-  j["mcs"] = s.mcs;
-  j["bw"] = s.bw;
-  j["probe"] = s.probe_state;
-  j["key_mismatch"] = s.key_mismatch;
-  j["version_mismatch"] = s.version_mismatch;
-  if (s.drone_rc_version) j["drone_rc_version"] = *s.drone_rc_version;
   j["rc_version"] = mabur::rc::RC_VERSION;   // ours, for the page to say which side is older
-  j["key_fp"] = s.key_fp;
-  auto opt = [&](const char* k, const auto& v) {
-    if (v)
-      j[k] = *v;
-    else
-      j[k] = nullptr;
-  };
-  j["channel"] = s.channel;
-  if (s.chan) {
-    j["scan_state"] = s.chan->scan_state;
-    j["scan_rounds"] = s.chan->scan_rounds;
-    opt("scan_pick", s.chan->scan_pick);
-    const auto& hp = s.chan->hop;
-    auto optj = [](const auto& v) { return v ? nlohmann::json(*v) : nlohmann::json(nullptr); };
-    nlohmann::json h;
-    h["verdict"] = hp.verdict;
-    h["evidence"] = hp.evidence;
-    h["ref_rung"] = optj(hp.ref_rung);
-    h["epoch"] = hp.epoch;
-    h["state"] = hp.state;
-    h["target"] = optj(hp.target);
-    h["hops"] = hp.hops;
-    h["holds"] = hp.holds;
-    h["last_ms"] = optj(hp.last_ms);
-    h["sweep_timeouts"] = hp.sweep_timeouts;
-    j["hop"] = h;
-  } else {
-    j["scan_state"] = nullptr;
-    j["scan_rounds"] = nullptr;
-    j["scan_pick"] = nullptr;
-    j["hop"] = nullptr;
-  }
-  opt("follow_state", s.follow_state);
-  opt("follows", s.follows);
-  opt("pre_fec_loss", s.pre_fec_loss);
-  opt("residual", s.residual);
-  opt("rtt_ms", s.rtt_ms);
-  opt("rtt_min_ms", s.rtt_min_ms);
-  opt("pts_off_us", s.pts_off_us);
-  opt("drone_rcf_rx", s.drone_rcf_rx);
-  opt("uplink_pct", s.uplink_pct);
-  j["uplink"] = s.uplink;
-  opt("drone_state", s.drone_state);
-  opt("drone_temp_c", s.drone_temp_c);
-  opt("drone_lp", s.drone_lp);
-  opt("drone_armed", s.drone_armed);
-  if (s.rec_status) {
-    j["rec_state"] = *s.rec_status & 0x03;
-    j["rec_err"] = *s.rec_status >> 2;
-  } else {
-    j["rec_state"] = nullptr;
-    j["rec_err"] = nullptr;
-  }
-  j["snr_db"] = std::isnan(s.snr_db) ? nlohmann::json(nullptr) : nlohmann::json(s.snr_db);
-  j["rssi_dbm"] = std::isnan(s.rssi_dbm) ? nlohmann::json(nullptr) : nlohmann::json(s.rssi_dbm);
-  j["bodies"] = s.bodies;
-  j["aus"] = s.aus_complete;
-  j["trunc"] = s.aus_truncated;
-  j["trunc_base"] = s.aus_truncated_base;
-  j["salvaged"] = s.aus_salvaged;
+  j["snr_db"] = num(s.snr_db);
+  j["rssi_dbm"] = num(s.rssi_dbm);
   j["sends"] = s.sends;
   j["rcf_sent"] = s.rcf_sent;
+  j["nack_sent"] = s.nack_sent;
+  j["trunc_base"] = s.aus_truncated_base;
   j["idr_req"] = s.idr_req;
-  j["osd_snaps"] = s.osd_snaps;
-  j["osd_screens"] = s.osd_screens;
-  if (s.nack) {
-    nlohmann::json n;
-    const auto& c = s.nack->cum;
-    n["req"] = c.requests;
-    n["rep"] = c.repeats;
-    n["syms"] = c.syms_requested;
-    n["tail"] = c.tail_requests;
-    n["fill"] = c.filled;
-    n["late"] = c.late_fill;
-    n["waste"] = c.wasted;
-    n["drop"] = c.dropped_deadline;
-    n["sup"] = c.suppressed;
-    n["lead"] = c.lead_skipped;
-    n["sent"] = s.nack->sent;
-    n["settle_ms"] = s.nack->settle_ms;
-    auto o = [&n](const char* k, const auto& v) {
-      if (v) n[k] = *v; else n[k] = nullptr;
-    };
-    o("fill_pps", s.nack->fill_pps);
-    o("fill_p50", s.nack->fill_p50_ms);
-    o("fill_p90", s.nack->fill_p90_ms);
-    o("fill_max", s.nack->fill_max_ms);
-    n["late_max"] = s.nack->late_ms_max;
-    n["drone_rx"] = s.nack->drone_rx;
-    n["drone_syms"] = s.nack->drone_retx_syms;
-    n["drone_refused"] = s.nack->drone_retx_refused;
-    j["nack"] = n;
-  } else {
-    j["nack"] = nullptr;
-  }
-  return j.dump();
+  j["drone_nack_rx"] = s.drone_nack_rx;
+  j["drone_retx_syms"] = s.drone_retx_syms;
+  j["drone_retx_refused"] = s.drone_retx_refused;
+  opt("drone_rcf_rx", s.drone_rcf_rx);
+  opt("follow_state", s.follow_state);
+  opt("follows", s.follows);
+  // Each key as ,"k":v after the caller's line; the object's braces go.
+  const std::string d = j.dump();
+  return "," + d.substr(1, d.size() - 2);
 }
 
 namespace {

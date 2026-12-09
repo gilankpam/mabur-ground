@@ -1,5 +1,5 @@
 // WebGs (web/src/web_gs.h): the browser GS's host of GsCore. Pins what the
-// page sees -- Stats and stats_json, params_json, AUs, the OSD, the
+// page sees -- EngineStats, params_json, AUs, the OSD, the
 // MAVLink ring, the CHANNEL store -- and that every page request reaches
 // the core. The link rules themselves are the core's (test_gs_core_e2e.cpp,
 // test_channel_core.cpp, test_param_host.cpp); the spotter's tests are in
@@ -13,6 +13,7 @@
 
 #include "body_gen.h"
 #include "fake_link_card.h"
+#include "json.hpp"
 #include "mav_ring.h"
 #include "mtest.h"
 #include "param_client.h"
@@ -246,8 +247,8 @@ struct GsRig {
     const auto ack = ack_for_last_disc(vtx_nonce);
     REQUIRE(ack.has_value());
     pass(rc_body(mabur::rc::pack_disc_ack(*ack, c.link.key), t, card.ch));
-    for (int i = 0; i < 100 && !g->stats().session; ++i) ticks(1);
-    REQUIRE(g->stats().session);
+    for (int i = 0; i < 100 && !g->stats().in.in_session; ++i) ticks(1);
+    REQUIRE(g->stats().in.in_session);
     telem = true;
     next_telem = t;
   }
@@ -325,7 +326,7 @@ TEST(a_drone_restart_reaches_the_host_and_the_core_carries_on) {
   REQUIRE(r.g->core().telem().has_value());
   CHECK(r.g->core().telem()->tlm_seq < 10);   // the new drone's Telem was taken
   r.feed(gen_bodies(30, 16.0, 0));
-  CHECK(r.g->stats().session);
+  CHECK(r.g->stats().in.in_session);
   CHECK(!r.aus.empty());
 }
 
@@ -359,11 +360,11 @@ TEST(stats_twice_reports_the_nack_window_once) {
   r.ticks(120);
   const auto a = r.g->stats();
   const auto b = r.g->stats();
-  REQUIRE(a.nack.has_value());
-  REQUIRE(b.nack.has_value());
-  CHECK(b.nack->cum.requests == a.nack->cum.requests);   // cumulative, not windowed
-  REQUIRE(a.nack->fill_pps.has_value());
-  CHECK(!b.nack->fill_pps.has_value());
+  REQUIRE(a.in.nack.enabled);
+  REQUIRE(b.in.nack.enabled);
+  CHECK(b.in.nack.cum.requests == a.in.nack.cum.requests);   // cumulative, not windowed
+  CHECK(a.in.nack.interval_s > 0);                           // a fill rate
+  CHECK(b.in.nack.interval_s == 0);                          // the second window spans nothing
 }
 
 TEST(gs_needs_a_card) {
@@ -399,12 +400,12 @@ TEST(replay_ack_links_under_a_non_default_key) {
   r.c.link.key[0] ^= 0x5a;
   r.rebuild();
   r.link_up();
-  CHECK(r.g->stats().session);
+  CHECK(r.g->stats().in.in_session);
 }
 
 TEST(web_state_reports_version_mismatch) {
   GsRig r(40, true);
-  CHECK(stats_json(r.g->stats()).find("\"version_mismatch\":false") != std::string::npos);
+  CHECK(!r.g->stats().in.version_mismatch);
   r.ticks(30);
   // A genuine ack from a drone at another RC version, tagged under our key,
   // through the page's receive path (aggregator -> rc sink).
@@ -414,11 +415,10 @@ TEST(web_state_reports_version_mismatch) {
                                          r.c.link.key),
                  r.t, 40));
   r.ticks(1);
-  const std::string j = stats_json(r.g->stats());
-  CHECK(j.find("\"version_mismatch\":true") != std::string::npos);
-  CHECK(j.find("\"drone_rc_version\":18") != std::string::npos);
-  CHECK(j.find("\"rc_version\":" + std::to_string(mabur::rc::RC_VERSION)) != std::string::npos);
-  CHECK(j.find("\"key_mismatch\":false") != std::string::npos);
+  const auto st = r.g->stats();
+  CHECK(st.in.version_mismatch);
+  CHECK(st.in.drone_rc_version == 18);
+  CHECK(!st.in.key_mismatch);
 }
 
 // Another version's Telem is not video: it must not hold or reopen a
@@ -429,14 +429,14 @@ TEST(other_version_telem_never_reopens_a_session) {
   r.link_up();
   r.telem = false;
   r.ticks(150);                               // 1.5 s of silence
-  REQUIRE(!r.g->stats().session);
+  REQUIRE(!r.g->stats().in.in_session);
   mabur::rc::Telem tl;
   for (int i = 0; i < 20; ++i) {
     tl.tlm_seq = static_cast<uint16_t>(i);
     r.t += 10'000;
     r.pass(rc_body(rc_test::untagged_at_version(mabur::rc::pack_telem(tl), 18), r.t));
   }
-  CHECK(!r.g->stats().session);
+  CHECK(!r.g->stats().in.in_session);
 }
 
 TEST(gs_beacons_then_rcf_after_ack) {
@@ -456,12 +456,11 @@ TEST(gs_beacons_then_rcf_after_ack) {
   // ~1.9 s at link.feedback_ms: at least half the nominal count gets out
   const int nominal = static_cast<int>(1900 / r.c.link.feedback_ms);
   CHECK(rcf >= nominal / 2);
-  const Stats st = r.g->stats();
-  CHECK(st.session);
+  const auto st = r.g->stats();
+  CHECK(st.in.in_session);
   CHECK(st.rcf_sent == static_cast<uint64_t>(count_type(r.card.sent, mabur::rc::T_RCF)));
   CHECK(st.sends == r.card.sent.size());
   CHECK(st.rcf_sent < st.sends);
-  CHECK(stats_json(st).find("\"rcf_sent\":" + std::to_string(st.rcf_sent)) != std::string::npos);
 }
 
 TEST(no_cap_without_offset) {
@@ -478,19 +477,16 @@ TEST(no_cap_without_offset) {
 TEST(gs_uplink_counts_only_rcfs) {
   GsRig r(40, true);
   r.ticks(50);                                // beacons only
-  CHECK(r.g->stats().uplink == "none");
-  CHECK(!r.g->stats().uplink_pct);
+  CHECK(r.g->stats().in.uplink.state == maburgs::UplinkState::kNone);
+  CHECK(!r.g->stats().in.uplink.pct);
   r.telem_us = 1'000'000;                     // the drone's 1 Hz Telem: the window holds 16
   r.link_up();                                // its Telem hears every RCF sent
   r.feed(gen_bodies(760, 16.0, 0));           // ~12 s of video
-  const Stats st = r.g->stats();
+  const auto st = r.g->stats();
   CHECK(st.sends > st.rcf_sent);
-  REQUIRE(st.uplink_pct);
-  CHECK(*st.uplink_pct == 100);
-  CHECK(st.uplink == "ok");
-  const std::string j = stats_json(st);
-  CHECK(j.find("\"uplink_pct\":100") != std::string::npos);
-  CHECK(j.find("\"uplink\":\"ok\"") != std::string::npos);
+  REQUIRE(st.in.uplink.pct);
+  CHECK(*st.in.uplink.pct == 100);
+  CHECK(maburgs::to_string(st.in.uplink.state) == std::string("ok"));
 }
 
 TEST(cap_to_complete_from_telem_offset) {
@@ -532,8 +528,8 @@ TEST(cap_to_complete_from_telem_offset) {
   tm.rcf_age_ms = 0;
   tm.pts_at_build = static_cast<uint64_t>(static_cast<int64_t>(rx_us) + off - rtt_us / 2);
   r.pass(rc_body(mabur::rc::pack_telem(tm), rx_us));
-  REQUIRE(r.g->stats().pts_off_us.has_value());
-  CHECK(r.g->stats().rtt_ms.has_value());
+  REQUIRE(r.g->stats().in.rtt.has_value());
+  CHECK(r.g->stats().in.rtt->pts_off_us.has_value());
   r.aus.clear();
   for (; i < bodies.size(); ++i) {
     bodies[i].mono_us += t0;
@@ -589,7 +585,6 @@ TEST(idr_requests_reach_rcf_epoch_byte) {
 
   r.g->set_idr_requests(256 + 5);
   CHECK(r.g->stats().idr_req == 261u);
-  CHECK(stats_json(r.g->stats()).find("\"idr_req\":261") != std::string::npos);
 }
 
 // The T_MAV_UP rc-sink branch (mav_tunnel.h, drone -> GS, tagged under the
@@ -627,7 +622,7 @@ TEST(mav_inbound_frame_delivers_whole_packet_to_take) {
 // "no T_MAV frame", not "nothing sent".
 TEST(mav_outbound_drops_while_unlinked) {
   GsRig r(40, true);
-  CHECK(!r.g->stats().session);
+  CHECK(!r.g->stats().in.in_session);
   const auto hb = mav_heartbeat_bytes(255, 190);
   r.g->mav_push_outbound(hb.data(), hb.size());
   r.ticks(10);
@@ -714,54 +709,22 @@ TEST(stats_report_drone_low_power) {
   t.tlm_seq = 1;
   t.flags = 0x80;
   r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  CHECK(stats_json(r.g->stats()).find("\"drone_lp\":true") != std::string::npos);
+  {
+    const auto st = r.g->stats();
+    REQUIRE(st.in.telem.has_value());
+    CHECK((st.in.telem->flags & 0x80) != 0);
+  }
   r.ticks(100);
   t.tlm_seq = 2;
   t.flags = 0;
   r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  CHECK(stats_json(r.g->stats()).find("\"drone_lp\":false") != std::string::npos);
+  const auto fresh = r.g->stats();
+  REQUIRE(fresh.in.telem.has_value());
+  CHECK((fresh.in.telem->flags & 0x80) == 0);
   r.ticks(350);                               // 3.5 s past the last Telem: stale
-  CHECK(stats_json(r.g->stats()).find("\"drone_lp\":null") != std::string::npos);
-}
-
-// drone_armed (mabur::rc::kTelemArmKnown + mabur::rc::kTelemArmed): true/false
-// while kTelemArmKnown is set and Telem is <= 3 s old on the pass clock, else
-// null.
-TEST(stats_report_drone_armed) {
-  GsRig r(40, true);
-  mabur::rc::Telem t;
-  t.tlm_seq = 1;
-  t.flags = 0x00;
-  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  CHECK(!r.g->stats().drone_armed.has_value());
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":null") != std::string::npos);
-
-  r.ticks(50);
-  t.tlm_seq = 2;
-  t.flags = mabur::rc::kTelemArmed;  // armed bit without known bit -> unknown
-  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  CHECK(!r.g->stats().drone_armed.has_value());
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":null") != std::string::npos);
-
-  r.ticks(50);
-  t.tlm_seq = 3;
-  t.flags = mabur::rc::kTelemArmKnown;  // arm_known, disarmed
-  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  REQUIRE(r.g->stats().drone_armed.has_value());
-  CHECK(!*r.g->stats().drone_armed);
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":false") != std::string::npos);
-
-  r.ticks(50);
-  t.tlm_seq = 4;
-  t.flags = mabur::rc::kTelemArmKnown | mabur::rc::kTelemArmed;  // arm_known + armed
-  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  REQUIRE(r.g->stats().drone_armed.has_value());
-  CHECK(*r.g->stats().drone_armed);
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":true") != std::string::npos);
-
-  r.ticks(350);  // 3.5 s past the last Telem: stale
-  CHECK(!r.g->stats().drone_armed.has_value());
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":null") != std::string::npos);
+  const auto stale = r.g->stats();
+  // The snapshot hands out the Telem and its arrival stamp; staleness is the reader's.
+  CHECK(stale.in.telem_rx_ms == fresh.in.telem_rx_ms);
 }
 
 // ---- the OSD ----
@@ -774,8 +737,6 @@ TEST(gs_mode_shows_osd_before_session) {
   CHECK(!r.g->stats().peer_acked);
   REQUIRE(r.osd.size() == 1);
   CHECK(r.osd[0].cells[1] == 'S');
-  CHECK(r.g->stats().osd_snaps == 1);
-  CHECK(r.g->stats().osd_screens == 1);
 }
 
 // ---- the channel on the page ----
@@ -785,8 +746,7 @@ TEST(gs_mode_shows_osd_before_session) {
 TEST(gs_roster_builds_core_and_one_card_prelude_commits_and_stores) {
   GsRig r;
   r.card.nhm_busy_pct_on[40] = 100;           // the start pair is blocked
-  CHECK(r.g->stats().chan.has_value());
-  CHECK(r.g->stats().chan->scan_state == "scouting");
+  CHECK(r.g->stats().in.scan_state == "scouting");
   for (int i = 0; i < 800 && !r.has_log("one-card prelude ranking picks"); ++i) r.ticks(1);
   REQUIRE(r.has_log("one-card prelude ranking picks"));
   // the prelude committed away from 40: the card was retuned and CHANNEL fired
@@ -797,28 +757,7 @@ TEST(gs_roster_builds_core_and_one_card_prelude_commits_and_stores) {
   CHECK(r.stored.back() != 40);
   // "channel" is the card's LIVE channel: with one card that can be a scout
   // dwell channel rather than op -- intended, and what the page shows.
-  CHECK(r.g->stats().channel == r.card.ch);
-  CHECK(stats_json(r.g->stats()).find("\"channel\":" + std::to_string(r.card.ch)) != std::string::npos);
-}
-
-TEST(stats_json_carries_channel_fields_gs) {
-  GsRig r(40, true);                          // pinned: the card stays on 40
-  r.ticks(2);
-  const std::string js = stats_json(r.g->stats());
-  CHECK(js.find("\"channel\":40") != std::string::npos);
-  CHECK(js.find("\"scan_state\":\"off\"") != std::string::npos);     // pinned
-  CHECK(js.find("\"scan_pick\":40") != std::string::npos);
-  CHECK(js.find("\"hop\":{") != std::string::npos);
-  CHECK(js.find("\"state\":\"idle\"") != std::string::npos);
-  CHECK(js.find("\"target\":null") != std::string::npos);
-}
-
-TEST(stats_json_follow_fields_null_in_gs) {
-  GsRig g(40, true);
-  g.ticks(1);
-  const std::string js = stats_json(g.g->stats());
-  CHECK(js.find("\"follow_state\":null") != std::string::npos);
-  CHECK(js.find("\"follows\":null") != std::string::npos);
+  CHECK(r.g->stats().in.channel == r.card.ch);
 }
 
 // ---- the software NACK on the page ----
@@ -843,12 +782,12 @@ TEST(gs_nack_stats_block_tracker_counters_and_drone_telem_once_per_tlm_seq) {
   r.telem = false;
   r.feed(gen_bodies(120, 16.0, 2));
   const auto st = r.g->stats();
-  REQUIRE(st.nack.has_value());
-  CHECK(st.nack->cum.requests >= 1);
-  CHECK(st.nack->cum.syms_requested >= st.nack->cum.requests);
-  CHECK(st.nack->sent == static_cast<uint64_t>(count_type(r.card.sent, mabur::rc::T_NACK)));
-  CHECK(st.nack->settle_ms >= r.c.link.nack.settle_min_ms);
-  CHECK(st.nack->settle_ms <= r.c.link.nack.settle_max_ms);
+  REQUIRE(st.in.nack.enabled);
+  CHECK(st.in.nack.cum.requests >= 1);
+  CHECK(st.in.nack.cum.syms_requested >= st.in.nack.cum.requests);
+  CHECK(st.nack_sent == static_cast<uint64_t>(count_type(r.card.sent, mabur::rc::T_NACK)));
+  CHECK(st.in.nack.settle_ms >= r.c.link.nack.settle_min_ms);
+  CHECK(st.in.nack.settle_ms <= r.c.link.nack.settle_max_ms);
   // Telem is repeated per record on the sideport; here the drone's per-period
   // counters are summed once per tlm_seq (as flightreport.py does).
   r.t += 1000;
@@ -858,23 +797,16 @@ TEST(gs_nack_stats_block_tracker_counters_and_drone_telem_once_per_tlm_seq) {
   r.t += 1000;
   r.pass(telem_nack_body(8, 1, 2, 0, r.t));
   const auto s2 = r.g->stats();
-  REQUIRE(s2.nack.has_value());
-  CHECK(s2.nack->drone_rx == 4);
-  CHECK(s2.nack->drone_retx_syms == 7);
-  CHECK(s2.nack->drone_retx_refused == 1);
-  const std::string js = stats_json(s2);
-  CHECK(js.find("\"nack\":{") != std::string::npos);
-  CHECK(js.find("\"drone_rx\":4") != std::string::npos);
-  CHECK(js.find("\"req\":" + std::to_string(s2.nack->cum.requests)) != std::string::npos);
-  CHECK(js.find("\"settle_ms\":") != std::string::npos);
+  CHECK(s2.drone_nack_rx == 4);
+  CHECK(s2.drone_retx_syms == 7);
+  CHECK(s2.drone_retx_refused == 1);
 }
 
 TEST(nack_stats_null_with_nack_off) {
   GsRig r(40, true);
   r.c.link.nack.enable = false;
   r.rebuild();
-  CHECK(!r.g->stats().nack.has_value());
-  CHECK(stats_json(r.g->stats()).find("\"nack\":null") != std::string::npos);
+  CHECK(!r.g->stats().in.nack.enabled);
 }
 
 // ---- pure page helpers ----
@@ -888,18 +820,6 @@ TEST(cap_to_complete_basic_and_wrap) {
   const uint64_t cap_mono = 10'000;                   // pts = 2^32 - 10'000 (pre-wrap)
   const uint32_t pts = static_cast<uint32_t>(cap_mono + off2);
   CHECK(cap_to_complete_us(pts, cap_mono + 35'000, off2) == 35'000);
-}
-
-TEST(stats_json_has_mode_and_nulls) {
-  Stats s;
-  s.mode = Mode::Spotter;
-  const std::string j = stats_json(s);
-  CHECK(j.find("\"mode\":\"spotter\"") != std::string::npos);
-  CHECK(j.find("\"rtt_ms\":null") != std::string::npos);
-  CHECK(j.find("\"uplink_pct\":null") != std::string::npos);
-  CHECK(j.find("\"uplink\":\"none\"") != std::string::npos);
-  CHECK(j.find("\"drone_lp\":null") != std::string::npos);
-  CHECK(j.find('\n') == std::string::npos);
 }
 
 TEST(channel_width_override_validation) {
@@ -949,6 +869,17 @@ TEST(channel_width_error_checks_the_set_membership_and_pin) {
   CHECK(e->find("radio.channels") != std::string::npos);
   CHECK(!channel_width_error(c, Mode::Spotter, 40, 20).has_value());   // fine at 20 (Spotter: the ladder's 40 MHz rung refuses a 20 MHz GS)
 }
+
+TEST(engine_extras_are_a_fragment_the_line_can_take) {
+  EngineStats s; s.peer_acked = true; s.follow_state = "locked"; s.follows = 3;
+  const auto j = nlohmann::json::parse("{\"v\":1" + engine_extras_json(s) + "}");
+  CHECK(j["peer_acked"] == true);
+  CHECK(j["snr_db"].is_null());                     // NaN
+  CHECK(j["follow_state"] == "locked" && j["follows"] == 3);
+  CHECK(j["rc_version"] == mabur::rc::RC_VERSION);
+  CHECK(j["mode"] == "gs");
+}
+// Revert: writing NaN as a number -> parse throws.
 
 TEST(relay_stats_fields_keeps_the_page_keys) {
   maburgs::RelayStatsIn r;

@@ -58,93 +58,37 @@ struct Au {
   std::optional<int64_t> cap_to_complete_us;  // GS mode once RTT has an offset
 };
 
-struct ChanStats {              // GS mode; mirrors ChannelSnapshot / the sideport
-  std::string scan_state;       // off | scouting | moving | frozen
-  uint64_t scan_rounds = 0;
-  std::optional<int> scan_pick;
-  maburgs::StatsHopIn hop;
-};
-
-// Software NACK readout (fec-nack): the tracker's cumulatives, the fill
-// latencies of the window since the previous stats() call (nullopt while it
-// had no fill), and the drone's Telem counters summed once per tlm_seq the
-// core holds at a tick (the sideport repeats a Telem on every record;
-// flightreport.py dedups the same way). Present in Gs mode with
-// [link.nack] enable only.
-struct NackStatsOut {
-  mabur::NackStats cum;
-  uint64_t sent = 0;                 // T_NACK frames that left the card
-  int settle_ms = 0;
-  std::optional<double> fill_pps;    // this window; nullopt on the first stats() call
-  std::optional<uint32_t> fill_p50_ms, fill_p90_ms, fill_max_ms;
-  uint32_t late_ms_max = 0;          // this window's natural lateness
-  uint64_t drone_rx = 0, drone_retx_syms = 0, drone_retx_refused = 0;
-};
-
-struct Stats {
+// What an engine reports at the stats cadence: the core's snapshot (a
+// spotter fills the part its receive path has), and the few values the
+// snapshot does not carry.
+struct EngineStats {
+  maburgs::StatsInput in;
   Mode mode = Mode::Gs;
-  bool session = false;            // rendezvous SESSION (Gs only)
   bool peer_acked = false;
-  int rung = -1;                   // commanded (Gs); -1 in Spotter
-  int mcs = -1, bw = 0;            // commanded (Gs) / base-stream RX mcs + configured width (Spotter)
-  std::string probe_state;         // to_string(ProbeGateState), "" in Spotter
-  std::optional<double> pre_fec_loss, residual;
+  // The link label card (LinkHealth).
   double snr_db = std::numeric_limits<double>::quiet_NaN();
   double rssi_dbm = std::numeric_limits<double>::quiet_NaN();
-  std::optional<double> rtt_ms, rtt_min_ms;
-  std::optional<int64_t> pts_off_us;
-  uint64_t bodies = 0, aus_complete = 0, aus_truncated = 0, sends = 0;
-  uint64_t aus_truncated_base = 0;   // of aus_truncated: sid 0 (the layer the NACK protects)
-  // Slice salvage: of aus_truncated, the
-  // ones FrameStream rebuilt into a decodable picture (kept slices + fills).
-  uint64_t aus_salvaged = 0;
+  uint64_t sends = 0;
   // RCFs only (sends minus DISC beacons/keep-alives): the denominator for
   // "RCF heard %" against the drone's Telem.rcf_rx, which counts RCFs only.
   uint64_t rcf_sent = 0;
-  std::optional<uint32_t> drone_rcf_rx;   // Telem, cumulative
-  // UplinkDelivery's view (gs/src/uplink_delivery.h): delivery % over a
-  // ~10 s window and its state, spelled as on the maburgs sideport.
-  // Spotter: always "none" (it sends no RCFs and is never fed).
-  std::optional<int> uplink_pct;
-  std::string uplink = "none";
-  std::optional<uint8_t> drone_state;
-  std::optional<uint8_t> rec_status;      // Telem.rec_status raw (VTX recorder)
-  // Telem flags bit7 (low_power), while that Telem is <= 3 s old on the
-  // pass clock; null once stale. Always null in Spotter (no RCF to steer).
-  std::optional<bool> drone_lp;
-  // mabur::rc::kTelemArmKnown (bit 2) + mabur::rc::kTelemArmed (bit 5),
-  // while that Telem is <= 3 s old on the pass clock; null when unknown or
-  // stale. Populated in both Gs and Spotter modes.
-  std::optional<bool> drone_armed;
-  uint32_t idr_req = 0;                   // page IDR requests so far (set_idr_requests)
-  std::optional<int> drone_temp_c;        // Telem.soc_temp_c; unset when -128 (unavailable)
-  uint64_t osd_snaps = 0;     // MSP snapshots out of the FEC sink
-  uint64_t osd_screens = 0;   // OSD screens published (Io::on_osd)
-  // Pairing key: the drone's rendezvous
-  // answer told us our key doesn't match its, and the fingerprint of the
-  // key this core is configured with (for the page to show beside it).
-  bool key_mismatch = false;
-  // The drone answered at another RC version (verified ack); its version.
-  bool version_mismatch = false;
-  std::optional<uint8_t> drone_rc_version;
-  std::string key_fp;
-  int channel = 0;              // the TX card's live channel
-  std::optional<ChanStats> chan;   // Gs only
-  // Spotter with a roster (SpotterFollow): "locked"|"following"|"sweeping" and
-  // the number of hop orders followed. Unset in Gs mode and without a roster.
+  uint64_t nack_sent = 0;            // T_NACK frames that left the card
+  uint64_t aus_truncated_base = 0;   // truncated AUs of sid 0 (the layer the NACK protects)
+  uint32_t idr_req = 0;              // page IDR requests so far (set_idr_requests)
+  // The drone's Telem NACK counters, summed once per tlm_seq the core holds
+  // at a tick (the sideport repeats a Telem on every record;
+  // flightreport.py dedups the same way).
+  uint64_t drone_nack_rx = 0, drone_retx_syms = 0, drone_retx_refused = 0;
+  std::optional<uint32_t> drone_rcf_rx;   // Telem.rcf_rx, cumulative (the sideport carries only its rate)
+  // Spotter with a roster (SpotterFollow): "locked"|"following"|"sweeping"
+  // and the number of hop orders followed.
   std::optional<std::string> follow_state;
   std::optional<uint64_t> follows;
-  std::optional<NackStatsOut> nack;   // Gs with [link.nack] enable only
 };
-// One line, no trailing newline. "nack": {req, rep, syms, tail, fill, late,
-// waste, drop, sup, lead, sent, settle_ms, fill_pps|null, fill_p50|null,
-// fill_p90|null, fill_max|null, late_max, drone_rx, drone_syms,
-// drone_refused} | null (spotter, or NACK off). Channel fields: "channel": int;
-// "scan_state": str|null; "scan_rounds": int|null; "scan_pick": int|null;
-// "hop": {enable, verdict, evidence, ref_rung|null, epoch, state,
-// target|null, hops, holds, last_ms|null} | null (spotter);
-// "follow_state": str|null; "follows": int|null (spotter with a roster).
-std::string stats_json(const Stats& s);
+// ,"mode":"gs","peer_acked":true,... : the fields above except `in`, as a
+// fragment to put before the sideport line's closing brace. NaN is null;
+// rc_version (ours, for the page to say which side is older) is included.
+std::string engine_extras_json(const EngineStats& s);
 
 // The parameter table readout: the ParamClient's state, every row keyed by
 // its MAVLink id. "alive" is null until the drone's first HEARTBEAT on the
@@ -221,7 +165,7 @@ class WebGs final : public Engine {
   void tick(uint64_t now_us) override;         // same clock as on_rx stamps
   // One GsCore::fill_stats: it takes the NACK and latency windows, so call
   // it at the stats cadence only.
-  Stats stats() override;
+  EngineStats stats() override;
   // VTX onboard recorder wish, RecControl
   // semantics: the RCF byte stays 0 until the first call, then
   // kRecKnown | (on ? kRecOn : 0).
@@ -271,8 +215,7 @@ class WebGs final : public Engine {
   // at a time by the page (mav_take_inbound).
   MavRing mav_in_;
   Au cur_;
-  uint64_t bodies_ = 0, aus_complete_ = 0, aus_truncated_ = 0, aus_truncated_base_ = 0;
-  uint64_t aus_salvaged_ = 0, osd_snaps_ = 0;
+  uint64_t aus_truncated_base_ = 0;
   uint32_t idr_req_ = 0;
   std::optional<uint16_t> tlm_seen_;   // last tlm_seq whose NACK counters were summed
   uint64_t drone_nack_rx_ = 0, drone_retx_syms_ = 0, drone_retx_refused_ = 0;

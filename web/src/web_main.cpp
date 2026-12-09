@@ -59,6 +59,14 @@
 
 namespace {
 
+// The STATS line, for now: the engine's extras and the bodies count the
+// relay e2e reads. The core's snapshot is not on it yet.
+std::string stats_line(const webgs::EngineStats& st) {
+  uint64_t bodies = 0;
+  for (const auto& c : st.in.cards) bodies += c.frames;
+  return "{\"bodies\":" + std::to_string(bodies) + webgs::engine_extras_json(st) + "}";
+}
+
 // Page -> core requests. Written from the
 // browser main thread (Module._webgs_stop/_webgs_set_rec) or a native signal
 // handler; read by the live loop. Shared memory under pthreads: no proxying.
@@ -446,7 +454,7 @@ int run_replay(const ReplayOpts& o) {
     m.phy_valid = true;
     m.rx_channel = card.channel();
     m.body = mabur::rc::pack_disc_ack(ack, cfg.link.key);
-    for (bool fed = false; !gs->stats().session; shift_us += 10'000) {
+    for (bool fed = false; !gs->stats().in.in_session; shift_us += 10'000) {
       if (shift_us > 10'000'000) {
         std::fprintf(stderr, "error: --fake-ack: the session did not open\n");
         return 2;
@@ -483,12 +491,12 @@ int run_replay(const ReplayOpts& o) {
   }
   if (trace) std::fclose(trace);
 
-  const webgs::Stats st = eng->stats();
+  const webgs::EngineStats st = eng->stats();
   std::fprintf(stderr, "webgs replay: frames=%llu dropped=%llu aus_out=%llu sends=%llu %s\n",
                static_cast<unsigned long long>(src.frames_read()),
                static_cast<unsigned long long>(src.dropped()),
                static_cast<unsigned long long>(w.written()),
-               static_cast<unsigned long long>(st.sends), webgs::stats_json(st).c_str());
+               static_cast<unsigned long long>(st.sends), stats_line(st).c_str());
   return 0;
 }
 
@@ -834,7 +842,7 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
     if (now_us() < next_stat) continue;
     next_stat += 1000000;
     ++s;
-    std::string j = webgs::stats_json(eng->stats());
+    std::string j = stats_line(eng->stats());
     j.pop_back();   // '}'
     const int lst = lrec_armed ? (dvr.state() == mabur::RawDvr::State::Recording ? 2 : 1)
                                : (lrec_err ? 3 : 0);

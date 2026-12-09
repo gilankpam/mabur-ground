@@ -9,7 +9,7 @@
 
 namespace webgs {
 
-struct Stats;   // web_gs.h
+struct EngineStats;   // web_gs.h
 
 struct Engine {
   virtual ~Engine() = default;
@@ -20,7 +20,7 @@ struct Engine {
   virtual void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) = 0;
   // After the drain: control step, timeouts, follower.
   virtual void tick(uint64_t now_us) = 0;
-  virtual Stats stats() = 0;
+  virtual EngineStats stats() = 0;
 };
 
 }  // namespace webgs

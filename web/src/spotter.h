@@ -58,7 +58,7 @@ class Spotter final : public Engine {
   void begin_pass(uint64_t now_us) override;
   void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) override;
   void tick(uint64_t now_us) override;
-  Stats stats() override;
+  EngineStats stats() override;
   // Video-tail resets so far (drone restarts).
   uint64_t resets() const { return resets_; }
   const maburgs::LinkHealthAssembler& health() const { return lha_; }
@@ -81,9 +81,8 @@ class Spotter final : public Engine {
   maburgs::OpPoint op_;                     // fixed: configured width only
   int air_mcs_ = -1;                        // last base-stream RX mcs
   std::optional<mabur::rc::Telem> telem_;
-  uint64_t telem_rx_us_ = 0;
-  uint64_t bodies_ = 0, aus_complete_ = 0, aus_truncated_ = 0, aus_truncated_base_ = 0;
-  uint64_t aus_salvaged_ = 0;
+  uint64_t aus_truncated_base_ = 0;
+  uint64_t telem_rx_ms_ = 0;
   uint64_t resets_ = 0;
   std::string key_fp_;
   std::vector<maburgs::LinkCard*> cards_;
