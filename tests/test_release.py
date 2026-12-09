@@ -144,6 +144,8 @@ class MaburRepo(unittest.TestCase):
         bare = tempfile.mkdtemp()
         try:
             git(bare, "init", "-q", "-b", "master")
+            git(bare, "config", "user.email", "t@example.com")
+            git(bare, "config", "user.name", "t")
             shutil.copytree(os.path.join(self.repo, "tools"), os.path.join(bare, "tools"))
             sha = commit_contract(bare, 18, "x")
             rc, out, err = self.drone_pair(sha, bare)
