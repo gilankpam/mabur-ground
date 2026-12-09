@@ -985,7 +985,9 @@ int run_live(const LiveOpts& o) {
       cards.push_back(std::move(fe));
       ++n_usb;
     }
-  } else {
+  }
+  // Not an else: with --usb the relay joins after the USB cards.
+  if (!o.relay.empty()) {
     maburgs::RemoteCard::Cfg rcfg;
     rcfg.addr = o.relay;
     rcfg.channel = ch;
