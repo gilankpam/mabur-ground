@@ -4,11 +4,11 @@ import { recView, RecClock, formatClock } from '../ui/src/lib/rec.js';
 
 test('rec view from core stats', () => {
   assert.deepEqual(recView(null), { state: 'unknown', err: null });
-  assert.deepEqual(recView({ rec_state: null }), { state: 'unknown', err: null });
-  assert.deepEqual(recView({ rec_state: 0, rec_err: 0 }), { state: 'off', err: null });
-  assert.deepEqual(recView({ rec_state: 1, rec_err: 0 }), { state: 'recording', err: null });
-  assert.deepEqual(recView({ rec_state: 2, rec_err: 5 }), { state: 'error', err: 'SD card full' });
-  assert.equal(recView({ rec_state: 2, rec_err: 42 }).err, 'VTX recorder error 42');
+  assert.deepEqual(recView({ drone: null }), { state: 'unknown', err: null });
+  assert.deepEqual(recView({ drone: { rec: { state: 0, err: 0 } } }), { state: 'off', err: null });
+  assert.deepEqual(recView({ drone: { rec: { state: 1, err: 0 } } }), { state: 'recording', err: null });
+  assert.deepEqual(recView({ drone: { rec: { state: 2, err: 5 } } }), { state: 'error', err: 'SD card full' });
+  assert.equal(recView({ drone: { rec: { state: 2, err: 42 } } }).err, 'VTX recorder error 42');
 });
 
 test('clock starts on the first recording report, resets when it stops', () => {

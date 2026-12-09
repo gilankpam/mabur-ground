@@ -7,6 +7,34 @@ const has = (v) => v !== null && v !== undefined && !(typeof v === 'number' && N
 const fx = (v, d) => (has(v) ? Number(v).toFixed(d) : D);
 const fmt = (v, d = 1, suf = '') => (has(v) ? Number(v).toFixed(d) + suf : D);
 
+// The sideport line (docs/observability.md) -> the flat keys the views below
+// read. Absent sections read as null/undefined, so the first line of a
+// session (no drone telemetry, no rtt, no controller) renders as dashes. A
+// spotter has no scan or hop: the exporter's rest values are not shown.
+export function flatten(s) {
+  if (!s) return s;
+  const l = s.link, d = s.drone, spot = s.mode === 'spotter';
+  const temp = d?.sys?.soc_temp_c;
+  return {
+    ...s,
+    session: l?.state === 'session', key_mismatch: l?.state === 'key_mismatch',
+    version_mismatch: l?.state === 'version_mismatch',
+    drone_rc_version: l?.drone_rc_version, key_fp: l?.key_fp, channel: l?.channel,
+    mcs: l?.op?.mcs, bw: l?.op?.bw, rung: l?.ctl ? l.ctl.rung.idx : -1, probe: l?.probe?.state,
+    pre_fec_loss: l?.pre_fec_loss, residual: l?.residual_loss,
+    rtt_ms: l?.rtt?.ms, rtt_min_ms: l?.rtt?.min_ms, pts_off_us: l?.rtt?.pts_off_us,
+    scan_state: spot ? null : s.scan?.state, scan_rounds: s.scan?.rounds, scan_pick: s.scan?.pick,
+    hop: spot ? null : s.hop,
+    uplink_pct: d?.rcf?.delivery_pct ?? null, uplink: d?.rcf?.uplink ?? 'none',
+    drone_state: d?.state, drone_temp_c: temp === -128 ? null : temp,
+    // Old telemetry is not a reading: low_power is the drone's, last heard tlm_age_ms ago.
+    drone_lp: d && d.tlm_age_ms <= 3000 ? d.low_power : null,
+    nack: l?.nack ?? null,
+    aus: l?.video?.clean, trunc: l?.video?.truncated, salvaged: l?.video?.slice_salvaged,
+    bodies: (s.cards || []).reduce((n, c) => n + (c.frames || 0), 0),
+  };
+}
+
 export function latencyNow(snap, mode) {
   const w1 = snap?.w1 || {};
   if (mode === 'gs') {
@@ -50,7 +78,8 @@ function phaseGroup(phase, spot) {
 // ch/w: the session's start channel and width; cfg: the form (the
 // disconnected header line shows its link channel, or "auto"; while
 // connecting it shows ch).
-export function statsView({ connected, connecting = false, mode, ch, w, core, page, sessionCfg, cfg, videoSize, colour }) {
+export function statsView({ connected, connecting = false, mode, ch, w, core: line, page, sessionCfg, cfg, videoSize, colour }) {
+  const core = flatten(line);
   const on = !!connected && !!core;
   const spot = mode === 'spotter';
   const pinned = !spot && sessionCfg.staticMcs >= 0;
@@ -131,7 +160,8 @@ function lrecText(l) {
 }
 
 // phase: PhaseController.snapshot(), or null.
-export function debugGroups({ connected, mode, core, ausRate, hitches60, hitchesTotal, seg, lrec, phase = null }) {
+export function debugGroups({ connected, mode, core: line, ausRate, hitches60, hitchesTotal, seg, lrec, phase = null }) {
+  const core = flatten(line);
   const on = !!connected && !!core;
   const spot = mode === 'spotter';
   // By the fields the line carries, not by `radio`: a USB + relay roster
@@ -168,6 +198,14 @@ export function debugGroups({ connected, mode, core, ausRate, hitches60, hitches
       ['RTT', v(!spot && has(core?.rtt_ms) ? `${fmt(core.rtt_ms)} ms (min ${fmt(core.rtt_min_ms)} ms)` : D)],
       ['RCF heard %', v(!spot && has(core?.uplink_pct) ? String(core.uplink_pct) : D)],
     ]) },
+    // One row per GS card: the video class's RSSI/SNR, the window's loss.
+    { title: 'Cards', rows: !on || !core.cards ? [{ k: 'cards', v: D }] : core.cards.map((c) => {
+      const s0 = c.classes?.s0;
+      return c.up
+        ? { k: `card ${c.id} (${c.kind})`,
+            v: `${fmt(s0?.rssi, 0, ' dBm')} · ${fmt(s0?.snr, 0, ' dB')} · ${fmt(c.loss_pct, 1, ' % loss')}` }
+        : { k: `card ${c.id} (${c.kind})`, v: 'down', tone: 'low' };
+    }) },
     { title: 'Drone', rows: rows([
       ['drone_state', v(core?.drone_state ?? D)], ['drone_rcf_rx', v(core?.drone_rcf_rx ?? D)],
       ['IDR req', v(spot ? 'n/a' : core?.idr_req ?? D)],
@@ -198,22 +236,22 @@ export function debugGroups({ connected, mode, core, ausRate, hitches60, hitches
       ['qdrop', v(core?.qdrop ?? D)],
     ]) },
   ];
-  // Software NACK (fec-nack): the core's "nack" block, null when off or in
-  // spotter mode. Cumulative counts; fill ms + /s over the core's last 1 s.
+  // Software NACK (fec-nack): the line's link.nack, absent when off or in
+  // spotter mode. Cumulative counts; fill ms + /s over the last 1 s.
   const nk = core?.nack;
   const nv = (x) => (x == null ? D : x);
   groups.push({ title: 'NACK', rows: rows(!on ? [['state', D]]
     : spot ? [['state', 'n/a']]
       : !nk ? [['state', 'off']]
         : [
-          ['requests', `${nk.req} (${nk.syms} syms, ${nk.tail} tail)`],
-          ['sent / repeats', `${nk.sent} / ${nk.rep}`],
-          ['filled / late / wasted', `${nk.fill} / ${nk.late} / ${nk.waste}`],
-          ['dropped / suppressed / lead', `${nk.drop} / ${nk.sup} / ${nk.lead}`],
-          ['fill ms p50 / p90 / max', `${nv(nk.fill_p50)} / ${nv(nk.fill_p90)} / ${nv(nk.fill_max)}`
+          ['requests', `${nk.requests} (${nk.syms_requested} syms, ${nk.tail_requests} tail)`],
+          ['sent / repeats', `${core.nack_sent} / ${nk.repeats}`],
+          ['filled / late / wasted', `${nk.filled} / ${nk.late_fill} / ${nk.wasted}`],
+          ['dropped / suppressed / lead', `${nk.dropped_deadline} / ${nk.suppressed} / ${nk.lead_skipped}`],
+          ['fill ms p50 / p90 / max', `${nv(nk.fill_ms?.p50)} / ${nv(nk.fill_ms?.p90)} / ${nv(nk.fill_ms?.max)}`
             + (nk.fill_pps == null ? '' : ` (${fmt(nk.fill_pps, 1)}/s)`)],
           ['settle', `${nk.settle_ms} ms`],
-          ['drone rx / syms / refused', `${nk.drone_rx} / ${nk.drone_syms} / ${nk.drone_refused}`],
+          ['drone rx / syms / refused', `${core.drone_nack_rx} / ${core.drone_retx_syms} / ${core.drone_retx_refused}`],
         ]) });
   groups.push(phaseGroup(phase, spot));
   if (hasRelay) {
@@ -235,8 +273,9 @@ export function debugGroups({ connected, mode, core, ausRate, hitches60, hitches
 // the screen is black, so say what the page is waiting for; after it, a
 // frozen gate shows nothing here: the last frame stays up while the page
 // requests an IDR.
-export function statusText({ state, mode, ch, core, sinceStartMs, w, hiddenBanner, hasPicture }) {
+export function statusText({ state, mode, ch, core: line, sinceStartMs, w, hiddenBanner, hasPicture }) {
   if (state !== 'live') return '';
+  const core = flatten(line);
   let primary = '';
   const shownCh = has(core?.channel) ? core.channel : ch;
   if (mode === 'gs' && core?.key_mismatch) {
@@ -257,7 +296,8 @@ export function statusText({ state, mode, ch, core, sinceStartMs, w, hiddenBanne
   return [primary, banner].filter(Boolean).join('\n');
 }
 
-export function linkTag({ state, mode, core }) {
+export function linkTag({ state, mode, core: line }) {
+  const core = flatten(line);
   if (state === 'connecting') return { label: 'Connecting…', on: false };
   if (state === 'stopping') return { label: 'Disconnecting…', on: false };
   if (state !== 'live') return { label: 'Disconnected', on: false };

@@ -31,6 +31,7 @@
 #include "mav_ring.h"
 #include "replay_card.h"
 #include "spotter.h"
+#include "stats_exporter.h"
 #include "web_gs.h"
 #include "web_phase.h"
 #ifdef WEBGS_LIVE
@@ -58,14 +59,6 @@
 #endif
 
 namespace {
-
-// The STATS line, for now: the engine's extras and the bodies count the
-// relay e2e reads. The core's snapshot is not on it yet.
-std::string stats_line(const webgs::EngineStats& st) {
-  uint64_t bodies = 0;
-  for (const auto& c : st.in.cards) bodies += c.frames;
-  return "{\"bodies\":" + std::to_string(bodies) + webgs::engine_extras_json(st) + "}";
-}
 
 // Page -> core requests. Written from the
 // browser main thread (Module._webgs_stop/_webgs_set_rec) or a native signal
@@ -276,7 +269,7 @@ void emit_au(webgs::Au&& a) {
 }
 
 // Hands one MSP OSD screen to the page.
-// Native live: nothing (the STATS line counts osd_screens).
+// Native live: nothing.
 void emit_osd(int rows, int cols, const uint16_t* cells) {
 #ifdef WEBGS_PAGE
   const size_t bytes = static_cast<size_t>(rows) * static_cast<size_t>(cols) * sizeof(uint16_t);
@@ -496,7 +489,7 @@ int run_replay(const ReplayOpts& o) {
                static_cast<unsigned long long>(src.frames_read()),
                static_cast<unsigned long long>(src.dropped()),
                static_cast<unsigned long long>(w.written()),
-               static_cast<unsigned long long>(st.sends), stats_line(st).c_str());
+               static_cast<unsigned long long>(st.sends), webgs::engine_extras_json(st).c_str() + 1);
   return 0;
 }
 
@@ -595,10 +588,19 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
     report_rec_closed(lrec_name, bytes, err);
   };
 
+  // The sideport's JSON (docs/observability.md). The loop below sets the
+  // once-a-second cadence (interval 0: every poll emits); the glue appends the
+  // engine's extras and its own fields before it reports the line.
+  std::string stats_json;
+  maburgs::StatsExporter exporter(0, 0, [&stats_json](const std::string& l) {
+    stats_json = l;
+    return true;
+  });
   webgs::Io io;
   // Can fire from inside on_rx (spotter drone-restart reset) as well as from
   // tick(): emit_au keeps no glue state.
-  io.on_au = [&dvr](webgs::Au&& a) {
+  io.on_au = [&dvr, &exporter](webgs::Au&& a) {
+    exporter.on_frame(now_us() / 1000);
     dvr.feed(a.data.data(), a.data.size(), a.pts_us, a.complete);
     emit_au(std::move(a));
   };
@@ -842,8 +844,12 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
     if (now_us() < next_stat) continue;
     next_stat += 1000000;
     ++s;
-    std::string j = stats_line(eng->stats());
+    // stats() takes the NACK and latency windows: only when the line is written.
+    const webgs::EngineStats est = eng->stats();
+    exporter.poll(now_us() / 1000, est.in);
+    std::string j = stats_json;
     j.pop_back();   // '}'
+    j += webgs::engine_extras_json(est);
     const int lst = lrec_armed ? (dvr.state() == mabur::RawDvr::State::Recording ? 2 : 1)
                                : (lrec_err ? 3 : 0);
     // lrec_name is page-built from [A-Za-z0-9.-] only (localrec.js recFileName),
@@ -877,7 +883,6 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
       extra2 += b;
       break;   // the first USB card's fields
     }
-    extra2 += ",\"cards\":" + std::to_string(cards.size());
     report_stats(j + extra + extra2 + "}");
   }
   // Every exit (Disconnect, card lost) seals the local recording before the

@@ -45,6 +45,9 @@ def run_webgs(port, mode, secs, ch=136, w=None, ov=OVERLAY):
 def stats(out):
     return [json.loads(l[6:]) for l in out.splitlines() if l.startswith('STATS ')]
 
+def bodies(st):
+    return sum(c['frames'] for c in st['cards'])
+
 class RelayE2E(unittest.TestCase):
     def test_gs_owned_tunes_receives_and_transmits(self):
         r = FakeRelay()
@@ -58,10 +61,10 @@ class RelayE2E(unittest.TestCase):
         self.assertEqual(tx[16:22], bytes([0x57, 0x42, 0x75, 0x05, 0xd6, 0x00]))
         st = stats(p.stdout)[-1]
         self.assertEqual(st['radio'], 'relay'); self.assertEqual(st['relay_owned'], 1)
-        self.assertGreater(st['bodies'], 100); self.assertEqual(st['relay_gaps'], 0)
-        self.assertEqual(st['channel'], 136)
-        self.assertEqual(st['cards'], 1)                         # revert: drop ",\"cards\":N" from the STATS line -> KeyError here
-        self.assertEqual(st['scan_state'], 'off')                # auto, relay-only roster: search-only
+        self.assertGreater(bodies(st), 100); self.assertEqual(st['relay_gaps'], 0)
+        self.assertEqual(st['link']['channel'], 136)
+        self.assertEqual(len(st['cards']), 1)                    # revert: the line carries no sideport cards[] -> KeyError here
+        self.assertEqual(st['scan']['state'], 'off')                # auto, relay-only roster: search-only
         self.assertIsNone(st['follow_state'])
 
     def test_gs_20mhz_set_passes_the_loader(self):
@@ -73,7 +76,7 @@ class RelayE2E(unittest.TestCase):
         self.assertNotIn('ERROR', p.stdout)
         self.assertEqual(r.tuned, (165, 0))
         st = stats(p.stdout)[-1]
-        self.assertEqual(st['channel'], 165); self.assertEqual(st['bw'], 20)
+        self.assertEqual(st['link']['channel'], 165); self.assertEqual(st['link']['op']['bw'], 20)
 
     def test_spotter_20mhz_set_passes_the_loader(self):
         r = FakeRelay()
@@ -107,10 +110,10 @@ class RelayE2E(unittest.TestCase):
         self.assertEqual(r.tuned, (136, 2))
         self.assertNotIn(TX, r.types())
         st = stats(p.stdout)[-1]
-        self.assertEqual(st['channel'], 136); self.assertIsNone(st['scan_state'])
+        self.assertEqual(st['link']['channel'], 136)
         self.assertEqual(st['follow_state'], 'locked')   # the fake relay's frames arrive on 136 (FRAME header channel)
         self.assertEqual(st['follows'], 0)
-        self.assertGreater(st['bodies'], 100)
+        self.assertGreater(bodies(st), 100)
 
     def test_silent_relay_is_unreachable(self):
         r = FakeRelay(answer=False)

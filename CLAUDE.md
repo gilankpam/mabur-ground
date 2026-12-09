@@ -129,7 +129,7 @@ the code), are in mabur's `CLAUDE.md`. The part that lands here: the
 sideport schema and the debug-log session layout are NOT additive-only,
 and their in-repo consumers — `tools/maburtop.py`, `tools/flightreport.py`
 (which reads both the sideport jsonl and the session directory's log
-files), `gs/player`'s OSD — are fixed **in the same commit** as the change.
+files), `gs/player`'s OSD, `web/ui` (the web GS page reads the line) — are fixed **in the same commit** as the change.
 
 **Release versions — a rule, not advice.** GS releases are
 `v0.MINOR.PATCH`, and MINOR is the drone release minor they pair with: GS

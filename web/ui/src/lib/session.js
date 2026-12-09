@@ -34,7 +34,7 @@ export class Session {
     this.stopRequested = false; // true once disconnect() has asked the current module to stop
     this.lastCore = null;
     this.stopTimer = null;
-    this.recWaiter = null;   // resolve fn while waiting for rec_state != 1
+    this.recWaiter = null;   // resolve fn while waiting for drone.rec.state != 1
     this.relayWorker = null;
     this.snapshot = { state: 'idle', mode: 'spotter', ch: null, w: null, error: null, errorCode: null, notice: null,
                       startedAt: null, recWish: false, localWish: false };
@@ -134,7 +134,7 @@ export class Session {
     let s;
     try { s = JSON.parse(text); } catch { return; }
     this.lastCore = s;
-    if (this.recWaiter && s.rec_state !== 1) { const r = this.recWaiter; this.recWaiter = null; r(); }
+    if (this.recWaiter && s.drone?.rec?.state !== 1) { const r = this.recWaiter; this.recWaiter = null; r(); }
     this.onStats(text, s);
   }
 
@@ -230,7 +230,7 @@ export class Session {
     if (this.snapshot.recWish) {
       mod._webgs_set_rec(0);
       this.set({ recWish: false });
-      if (this.lastCore && this.lastCore.rec_state === 1) {
+      if (this.lastCore && this.lastCore.drone?.rec?.state === 1) {
         await new Promise((resolve) => {
           const h = this.timers.setTimeout(() => { this.recWaiter = null; resolve(); }, this.recOffTimeoutMs);
           this.recWaiter = () => { this.timers.clearTimeout(h); resolve(); };

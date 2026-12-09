@@ -1060,20 +1060,27 @@ from `lrec_state`/`lrec_bytes` deltas).
 
 ## Stats panel
 
-The panel shows a 1 Hz snapshot from the core (`webgs::Stats` /
-`stats_json()` in `web/src/web_gs.cpp`; in GS mode one `GsCore::fill_stats`
-per line, the snapshot `maburgs`'s sideport is built from), plus page-side
-timing JS adds on receipt. The snapshot includes the recorder's `rec_state`/`rec_err` (Record,
-above) and `drone_temp_c`. That is Telem `soc_temp_c`, null until a Telem
-lands or when the drone reports −128 (no thermal source), and it is shown as
-"Drone temp" on both the Stats tab and the floating panel. It also carries
-`drone_lp`: true/false from the latest Telem's low-power flag while that
-Telem is fresh (≤ 3 s old), else null; always null in spotter mode. The
-page feeds it straight into the phase lock's rate-mismatch check as
-`getLowPower()` (see "Phase lock" below); it is not otherwise shown on the
-panel. Below it, both
-show **Uplink**, the share of this GS's RCFs the drone accepted (`uplink_pct`,
-with its state in `uplink`; see "RCF heard %" below):
+The panel shows a 1 Hz line from the core: the sideport's JSON
+(`maburgs::StatsExporter`, `docs/observability.md`, built from the engine's
+`Engine::stats()`), then the engine's extras (`engine_extras_json` in
+`web/src/web_gs.cpp`: `mode`, `peer_acked`, `rc_version`, `snr_db`,
+`rssi_dbm`, `sends`, `rcf_sent`, the NACK and drone counters, `follow_state`)
+and the glue's own fields (`qdrop`, `lrec_*`, `radio`, `usb_*`, `txfail`,
+`relay_*`), plus page-side timing JS adds on receipt. `flatten()` in
+`web/ui/src/lib/view.js` maps the line to the keys the views read: the
+recorder's `drone.rec.{state,err}` (Record, above); the drone temperature,
+Telem `soc_temp_c` (`drone.sys`), null until a Telem lands or when the drone
+reports −128 (no thermal source), shown as "Drone temp" on both the Stats tab
+and the floating panel; and `drone_lp`, `drone.low_power` while that Telem is
+fresh (`drone.tlm_age_ms` ≤ 3 s), else null (always null in spotter mode).
+The page feeds `drone_lp` straight into the phase lock's rate-mismatch check
+as `getLowPower()` (see "Phase lock" below); it is not otherwise shown on the
+panel. The Debug tab's Cards group has one row per card in `cards[]`: its
+video class's RSSI and SNR and the window's loss, or `down` when `up` is
+false. Below the temperature, both
+show **Uplink**, the share of this GS's RCFs the drone accepted
+(`drone.rcf.delivery_pct`, with its state in `drone.rcf.uplink`; see "RCF
+heard %" below):
 - amber below 80 %
 - red `0` when the drone reports it has stopped hearing us
 - dimmed while the GS sends no RCFs or the drone's Telem is stale
@@ -1148,14 +1155,11 @@ GS mode's own vsync lock is the phase lock, below — the one piece of this
 build that steers rather than only measures. Everything else on the panel
 is measurement-only, by design.
 
-The core stats line also carries `osd_snaps` (MSP snapshots out of the FEC
-sink) and `osd_screens` (OSD screens handed to the page); see MSP OSD below.
-
 `trunc` counts truncated AUs of both layers. `trunc_base` is the sid-0
 share of it (Debug tab Counters, `trunc base`). That is the layer the NACK
 protects, and the one whose loss smears until the next GDR/IDR.
 
-`salvaged` (stats key `salvaged`, `webgs::Stats::aus_salvaged`) counts AUs
+`salvaged` (`link.video.slice_salvaged`) counts AUs
 the core rebuilt by H.265 slice salvage ([`docs/slices.md`](https://github.com/gilankpam/mabur/blob/master/docs/slices.md)): a truncated AU
 whose lost row slices were filled with skip slices instead of being passed
 through truncated. The JS Gate decodes a salvaged AU once armed, same as any
@@ -1447,7 +1451,7 @@ in both modes, so the page has the table's rows before any session links;
 then, after each iteration, if the client's `seq()` moved since the last
 push. At most one push per iteration, none while nothing changed; Spotter
 has no client to move a seq, so its start push is its only one. The JSON
-mirrors `stats_json`'s style: `{linked, alive, list, mismatch, pending,
+mirrors the stats line's style: `{linked, alive, list, mismatch, pending,
 rows: [{id, section, key, type, apply, help, value, state, status,
 age_ms}, ...]}` (`alive`: null until the drone's first `HEARTBEAT` on
 the current link, then whether one arrived within the last 3 s; `list`:
@@ -1578,8 +1582,6 @@ constants are pinned by `web/tests/colortrans.test.mjs` (see
   estimator re-converges from live samples over its own window rather than
   snapping to a fresh baseline, so the number briefly reflects the previous
   boot's clock relationship.
-- **`drone_state` renders as a raw number**, not a decoded state name; the
-  panel does not carry the enum-to-text mapping `maburtop.py` has.
 - **No calibration control.** The core the page hosts runs the automatic
   wall run for a drone that flies `offset` power, as `maburgs` does
   ([`docs/calibration.md`](https://github.com/gilankpam/mabur/blob/master/docs/calibration.md)); the page cannot start, stop or watch a run,

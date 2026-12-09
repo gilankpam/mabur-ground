@@ -18,7 +18,7 @@ export class Telemetry {
   onCoreStats(text, s) {
     this.statsRing.push(text);
     if (this.statsRing.length > 60) this.statsRing.shift();
-    this.ausRate = this.core ? Math.max(0, (s.aus ?? 0) - (this.core.aus ?? 0)) : 0;
+    this.ausRate = this.core ? Math.max(0, (s.link?.video?.clean ?? 0) - (this.core.link?.video?.clean ?? 0)) : 0;
     this.core = s;
     this.version++;
   }

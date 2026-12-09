@@ -148,12 +148,12 @@ test('rec off before stop: waits for the drone to report off (or 1 s)', async ()
   await s.connect({ mode: 'gs', ch: 136, w: 40, overlayToml: '' });
   const m = f.made[0];
   s.setRec(true);
-  m.opts.onStats(JSON.stringify({ rec_state: 1, rec_err: 0 }));
+  m.opts.onStats(JSON.stringify({ drone: { rec: { state: 1, err: 0 } } }));
   const done = s.disconnect();
   await tick();
   assert.deepEqual(m.recCalls, [1, 0]);
   assert.ok(!m.stopped, 'still waiting for rec off');
-  m.opts.onStats(JSON.stringify({ rec_state: 0, rec_err: 0 }));
+  m.opts.onStats(JSON.stringify({ drone: { rec: { state: 0, err: 0 } } }));
   await done; await tick();
   assert.ok(m.stopped);
   assert.equal(s.snapshot.state, 'idle');
@@ -165,7 +165,7 @@ test('rec off wait gives up after 1 s', async () => {
   await s.connect({ mode: 'gs', ch: 136, w: 40, overlayToml: '' });
   const m = f.made[0];
   s.setRec(true);
-  m.opts.onStats(JSON.stringify({ rec_state: 1, rec_err: 0 }));
+  m.opts.onStats(JSON.stringify({ drone: { rec: { state: 1, err: 0 } } }));
   const done = s.disconnect();
   await tick();
   t.fire(1000);

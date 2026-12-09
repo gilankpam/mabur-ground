@@ -33,7 +33,7 @@
   import { Session, WORKER_FAILED, isWindowWorkerFailure } from '../lib/session.js';
   import { VideoPipeline } from '../lib/video.js';
   import { Telemetry } from '../lib/telemetry.js';
-  import { statsView, debugGroups, statusText, linkTag } from '../lib/view.js';
+  import { statsView, flatten, debugGroups, statusText, linkTag } from '../lib/view.js';
   import { recView, RecClock, formatClock } from '../lib/rec.js';
   import { sparkPoints } from '../lib/metrics.js';
   import { layoutMode, keyAction, isMobile, uiFrame } from '../lib/layout.js';
@@ -260,7 +260,7 @@
     // Phase lock (docs/phase-lock.md "Web GS"): the live module (null
     // between/before connects) and the drone's low-power flag off the
     // latest core stats, straight through to the PhaseController.
-    getModule: () => session.mod, getLowPower: () => tele.core?.drone_lp ?? null });
+    getModule: () => session.mod, getLowPower: () => flatten(tele.core)?.drone_lp ?? null });
   const tele = new Telemetry(video);
 
   const questCtl = createQuestController(typeof window !== 'undefined' ? window.MaburQuest : null, {
@@ -519,7 +519,7 @@
   const recWaiting = $derived(rec.state === 'waiting');
   const dvrActive = $derived(recOn || recWaiting || (questMode && (sess.localWish || sess.recWish)));
   const activeRecMs = $derived(burnRecOn ? burnRecMs : recMs);
-  const vtxReady = $derived(live && sess.mode === 'gs' && !!core?.session && !!core?.peer_acked);
+  const vtxReady = $derived(live && sess.mode === 'gs' && core?.link?.state === 'session' && !!core?.peer_acked);
   const localReady = $derived(live && opfsOk && (core?.lrec_avail !== 0 || dvrBurnOsd));
   // Local needs only a live module with OPFS; VTX-only keeps today's rule.
   // Both falls back to the VTX-only rule when there's no browser storage --
