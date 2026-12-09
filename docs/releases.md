@@ -47,6 +47,14 @@ image from before `gs-upgrade` upgrades by hand ([`gs-image.md`](gs-image.md)
 `snapshot` release by tag and takes the versioned package
 ([`gs-image.md`](gs-image.md)).
 
+## The Quest APK
+
+The `snapshot` pre-release also carries the signed Quest APK,
+`mabur-ground-quest-snapshot-<sha8>.apk`, built by `quest.yml` (called from
+`firmware.yml`; a failed APK build blocks the snapshot). A PR touching `quest/`,
+`gs/` or `web/ui/` attaches an unsigned debug APK (`app-debug.apk`) to its
+`Quest APK` run as an artifact. Tags carry no APK.
+
 ## Version rule
 
 GS releases are `v0.MINOR.PATCH`. **MINOR is the drone release minor the GS
