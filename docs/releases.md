@@ -40,10 +40,9 @@ Files, where `<version>` is the tag, `snapshot-<sha8>` or `pr<N>-<sha8>`:
   stamps: a PR test build's package (`pr<N>-<sha8>`) has neither, and the
   menu shows it as "version unknown".
 
-A release also carries every file under its unversioned name
-(`<board>.tar.gz`, `<board>_sdcard.img`, …): older images' `sysupgrade` URL
-is `https://github.com/gilankpam/mabur-ground/releases/latest/download/<board>.tar.gz`.
-Snapshots are pre-releases and never Latest, so `gs-upgrade`'s Stable channel
+Every file name carries the version; there are no unversioned copies, so an
+image from before `gs-upgrade` upgrades by hand ([`gs-image.md`](gs-image.md)
+"From an older image"). Snapshots are pre-releases and never Latest, so `gs-upgrade`'s Stable channel
 (`releases/latest`) only ever takes a release; its Snapshot channel reads the
 `snapshot` release by tag and takes the versioned package
 ([`gs-image.md`](gs-image.md)).
