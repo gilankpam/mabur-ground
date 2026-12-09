@@ -59,7 +59,10 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
     private var usbAttached = false
     private var usbName = ""
     private var lastCalJson: String? = null
-    private var lastOtaJson: String? = null
+    // Seeded so the Stable label is right before the first native OTA state.
+    private var lastOtaJson: String? = JSONObject()
+        .put("stableMinor", DroneOtaManager.minorOf(BuildConfig.DRONE_PAIR) ?: JSONObject.NULL)
+        .toString()
     private var lastOtaCheckJson: String? = null
     private var lastOtaDownloadJson: String? = null
     private var questRec = false
@@ -402,23 +405,24 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
         Log.i("mabur_usb", "connect requested mode=$mode ch=$ch w=$w relay='${relay}'")
         bridge.nativeResetVideo(nativeHandle)
 
-        if (relay.isBlank()) {
-            onSessionState("connecting", mode, ch, w)
-            try {
-                val max = if (mode == "gs") Int.MAX_VALUE else 1
-                usbHelper.requestAndOpenAll(max) { fds, err ->
-                    if (fds.isEmpty()) {
-                        onError(err ?: "No RTL8812EU/8812AU/8812CU/8821AU card found or USB permission denied.")
-                        return@requestAndOpenAll
-                    }
-                    bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, "", fds)
-                }
-            } catch (e: Exception) {
-                Log.e("mabur_usb", "connect USB exception", e)
-                onError("USB connect failed: ${e.message}")
-            }
-        } else {
+        val hasRelay = relay.isNotBlank()
+        val max = UsbCardHelper.usbMax(mode == "gs", hasRelay)
+        if (max == 0) {
             bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, relay, intArrayOf())
+            return
+        }
+        onSessionState("connecting", mode, ch, w)
+        try {
+            usbHelper.requestAndOpenAll(max, hasRelay) { fds, err ->
+                if (err != null || !UsbCardHelper.hasRadio(fds.size, hasRelay)) {
+                    onError(err ?: "No RTL8812EU/8812AU/8812CU/8821AU card found or USB permission denied.")
+                    return@requestAndOpenAll
+                }
+                bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, relay, fds)
+            }
+        } catch (e: Exception) {
+            Log.e("mabur_usb", "connect USB exception", e)
+            onError("USB connect failed: ${e.message}")
         }
     }
 

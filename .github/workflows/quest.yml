@@ -9,6 +9,7 @@ on:
       - 'gs/**'
       - 'web/ui/**'
       - 'third_party/mabur'
+      - 'tools/release.py'
       - '.github/workflows/quest.yml'
   workflow_dispatch:
   workflow_call:

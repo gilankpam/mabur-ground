@@ -79,7 +79,9 @@ adapters alongside the CPE510 relay:
   supported Realtek/TP-Link cards (`0bda:a81a`, `0bda:881a`, `0bda:8812`,
   `0bda:c812`, `2357:011e`, `2357:0120`, `2357:0122`) and passes the
   `UsbDeviceConnection` file descriptor (one `RadioFrontend` per fd: GS mode
-  takes every fd plus the relay, the spotter the first fd or the relay) to
+  takes every fd plus the relay when one is set, and a relay-only session is
+  fine; the spotter takes the first fd, or only the relay, with no USB
+  prompt, when one is set) to
   `RadioFrontend::Cfg::usb_fd`, which
   wraps it via `libusb_wrap_sys_device` with
   `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` (`gs/src/radio_frontend.cpp`). Use a
@@ -186,6 +188,7 @@ tags in the submodule to compute the drone pairing, hence the fetch.
 docker build -t mabur-quest-builder -f quest/Dockerfile quest
 docker run --rm -v "$PWD:/work/mabur-ground" -w /work/mabur-ground/quest mabur-quest-builder \
   sh -c "git config --global --add safe.directory '*' && \
+         npm ci --prefix ../web/ui && \
          git -C ../third_party/mabur fetch --tags --force origin '+refs/heads/master:refs/remotes/origin/master' && \
          gradle assembleDebug"
 ```

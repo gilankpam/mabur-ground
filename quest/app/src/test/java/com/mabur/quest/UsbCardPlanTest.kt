@@ -31,4 +31,27 @@ class UsbCardPlanTest {
         assertFalse(UsbCardHelper.resultBelongsTo("a", null))
         assertFalse(UsbCardHelper.resultBelongsTo(null, "a"))
     }
+
+    @Test fun onlyTheNativeCardIdsAreSupported() {
+        assertTrue(UsbCardHelper.isSupportedId(0x0bda, 0x8812))
+        assertTrue(UsbCardHelper.isSupportedId(0x2357, 0x0122))
+        assertFalse(UsbCardHelper.isSupportedId(0x0bda, 0x8153))
+        assertFalse(UsbCardHelper.isSupportedId(0x2357, 0x0001))
+    }
+
+    @Test fun gsTakesEveryCardEvenWithRelay() {
+        assertEquals(Int.MAX_VALUE, UsbCardHelper.usbMax(true, true))
+        assertEquals(Int.MAX_VALUE, UsbCardHelper.usbMax(true, false))
+    }
+
+    @Test fun spotterTakesOneCardOrNoneWithRelay() {
+        assertEquals(1, UsbCardHelper.usbMax(false, false))
+        assertEquals(0, UsbCardHelper.usbMax(false, true))
+    }
+
+    @Test fun relayAloneIsARadio() {
+        assertTrue(UsbCardHelper.hasRadio(0, true))
+        assertTrue(UsbCardHelper.hasRadio(2, false))
+        assertFalse(UsbCardHelper.hasRadio(0, false))
+    }
 }

@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
@@ -33,19 +32,22 @@ class UsbCardHelper(
             0x2357 to 0x0122
         )
 
-        private fun hasVendorInterface(d: UsbDevice): Boolean {
-            for (i in 0 until d.interfaceCount) {
-                if (d.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_VENDOR_SPEC) {
-                    return true
-                }
-            }
-            return false
+        // Exactly the ids native kCards (quest_gs_engine.cpp) opens; any other
+        // Realtek/TP-Link device (a USB Ethernet, say) is not a card.
+        fun isSupportedId(vid: Int, pid: Int): Boolean = (vid to pid) in SUPPORTED
+
+        fun isSupported(d: UsbDevice): Boolean = isSupportedId(d.vendorId, d.productId)
+
+        // USB cards a session asks for: GS takes every card, the spotter one,
+        // and the spotter with a relay none (it listens on the relay alone).
+        fun usbMax(gs: Boolean, relay: Boolean): Int = when {
+            gs -> Int.MAX_VALUE
+            relay -> 0
+            else -> 1
         }
 
-        fun isSupported(d: UsbDevice): Boolean {
-            if ((d.vendorId to d.productId) in SUPPORTED) return true
-            return (d.vendorId == 0x0bda || d.vendorId == 0x2357) && hasVendorInterface(d)
-        }
+        // A session needs a radio: a card, or the relay.
+        fun hasRadio(fdCount: Int, relay: Boolean): Boolean = fdCount > 0 || relay
 
         // Granted devices in device-list order, at most max.
         fun planCards(devices: List<String>, granted: Set<String>, max: Int): List<String> =
@@ -139,11 +141,13 @@ class UsbCardHelper(
     // Asks permission for each supported card one at a time (the next dialog
     // after the previous answer), then opens the granted ones. A denied card is
     // skipped; a granted card that will not open fails the call. err is set
-    // only when fds is empty.
+    // only when fds is empty. With relay, finding no card or no granted card is
+    // not an error (relay-only session): fds is empty and err null; a granted
+    // card that will not open still sets err.
     // A second call while a permission dialog is pending is refused with an
     // error: the first caller (Connect or the settings button) still gets its
     // answer, and the refused one reports instead of silently hanging.
-    fun requestAndOpenAll(max: Int, callback: (fds: IntArray, err: String?) -> Unit) {
+    fun requestAndOpenAll(max: Int, relay: Boolean = false, callback: (fds: IntArray, err: String?) -> Unit) {
         if (pendingPerm != null) {
             callback(IntArray(0), "USB permission request already in progress — answer the prompt on Quest.")
             return
@@ -151,6 +155,7 @@ class UsbCardHelper(
         close()
         val devices = usbManager.deviceList.values.filter { isSupported(it) }
         if (devices.isEmpty()) {
+            if (relay) return callback(IntArray(0), null)
             val attached = describeAllAttached()
             Log.w(TAG, "No supported USB Wi-Fi dongle found (attached: $attached)")
             notifyCurrent()
@@ -187,7 +192,7 @@ class UsbCardHelper(
             notifyCurrent()
             callback(
                 fds,
-                if (fds.isEmpty()) {
+                if (fds.isEmpty() && !relay) {
                     permError ?: "USB permission denied — accept the prompt on Quest and press Connect."
                 } else {
                     null
