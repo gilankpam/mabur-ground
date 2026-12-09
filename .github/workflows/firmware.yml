@@ -238,15 +238,8 @@ jobs:
           gh release delete snapshot --cleanup-tag -y || true
           gh release create snapshot dist/mabur-ground-* --prerelease --latest=false \
             --target "$SHA" --title "snapshot (${SHA:0:8})" --notes-file notes.md
-      # Each file also goes up under its unversioned name: older images'
-      # sysupgrade URL is releases/latest/download/<board>.tar.gz.
       - name: Release
         if: needs.version.outputs.kind == 'release'
         run: |
-          mkdir -p latest
-          for f in dist/mabur-ground-"$VERSION"-*; do
-            cp "$f" "latest/${f#dist/mabur-ground-"$VERSION"-}"
-          done
-          ls -l latest
-          gh release create "$VERSION" dist/mabur-ground-* latest/* --verify-tag \
+          gh release create "$VERSION" dist/mabur-ground-* --verify-tag \
             --title "$VERSION" --notes-file notes.md --latest

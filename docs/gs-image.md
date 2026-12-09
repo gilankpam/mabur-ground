@@ -160,12 +160,13 @@ that the drone decides alone and a cancel is ignored).
 ### From an older image
 
 An image from before `gs-upgrade` has `sysupgrade` instead, which installs
-the same package: leave `<board>.tar.gz` on a FAT SD card or the `DVR`
+the same package. Releases carry only versioned names, so its built-in
+upgrade URL finds nothing: download `mabur-ground-<tag>-<board>.tar.gz`,
+rename it `<board>.tar.gz` and leave it on a FAT SD card or the `DVR`
 partition and reboot (those images flash it at boot), or run
-`sysupgrade --archive=<file>`. A board flashed before this repo built the
-images has an upgrade URL that points elsewhere: upgrade it once with
-`sysupgrade --url=https://github.com/gilankpam/mabur-ground/releases/latest/download/<board>.tar.gz`,
-or reflash.
+`sysupgrade --archive=<file>`, or
+`sysupgrade --url=https://github.com/gilankpam/mabur-ground/releases/download/<tag>/mabur-ground-<tag>-<board>.tar.gz`.
+Or reflash.
 
 ## Updating the drone: maburup
 
