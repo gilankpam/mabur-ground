@@ -23,7 +23,7 @@
 #include "mabur/msp_dp.h"
 #include "mabur/msp_source.h"
 #include "mabur/param_value.h"
-#include "osd_screen.h"
+#include "osd_source.h"
 #include "rc_at_version.h"
 using namespace webgs;
 
@@ -91,15 +91,6 @@ std::vector<uint8_t> osd_blob(const std::string& text, int hd_option = -1, bool 
   }
   return s;
 }
-struct Pub {
-  int rows = 0, cols = 0;
-  std::vector<uint16_t> cells;
-};
-OsdScreen::PublishFn collect(std::vector<Pub>& out) {
-  return [&out](int r, int c, const uint16_t* p) {
-    out.push_back({r, c, std::vector<uint16_t>(p, p + static_cast<size_t>(r) * c)});
-  };
-}
 // The drone's MSP path for one screen: MspSource (defaults 1312/16 == the
 // bundle's [msp]) -> SBI/FEC bodies stamped at mono_us.
 std::vector<mabur::node::RxBody> msp_bodies(const std::string& text, uint64_t mono_us) {
@@ -137,7 +128,7 @@ struct GsRig {
   std::vector<std::string> logs;
   std::vector<uint8_t> stored;
   std::vector<Au> aus;
-  std::vector<Pub> osd;
+  std::vector<std::vector<uint8_t>> msp;   // one entry per snapshot Io::on_msp handed out
   std::unique_ptr<WebGs> g;
   uint64_t t = 1'000'000;
   const uint8_t start;
@@ -169,7 +160,7 @@ struct GsRig {
     g.reset();
     Io io;
     io.on_au = [this](Au&& a) { aus.push_back(std::move(a)); };
-    io.on_osd = collect(osd);
+    io.on_msp = [this](const uint8_t* p, size_t n) { msp.emplace_back(p, p + n); };
     io.on_log = [this](const std::string& l) { logs.push_back(l); };
     io.on_channel_store = [this](uint8_t ch) { stored.push_back(ch); };
     Opts o;
@@ -728,15 +719,20 @@ TEST(stats_carry_telem_flags_and_rx_stamp) {
 
 // ---- the OSD ----
 
-TEST(gs_mode_shows_osd_before_session) {
-  // MSP is independent of the video gate: the OSD shows while rendezvous
-  // is still beaconing.
+TEST(gs_mode_hands_out_msp_before_session) {
+  // MSP is independent of the video gate: it flows while rendezvous is
+  // still beaconing.
   GsRig r(40, true);
   for (const auto& b : msp_bodies("GS", r.t)) r.pass(b);
   CHECK(!r.g->stats().peer_acked);
-  REQUIRE(r.osd.size() == 1);
-  CHECK(r.osd[0].cells[1] == 'S');
+  REQUIRE(r.msp.size() == 1);
+  maburplay::OsdSource s;
+  s.feed_open();
+  CHECK(s.feed(r.msp[0].data(), r.msp[0].size(), 1));
+  CHECK((s.screen().cell(0, 1) & 0xFF) == 'S');
 }
+// Revert: the engine not forwarding msp_out (web_gs.cpp) -> r.msp is empty,
+// REQUIRE(r.msp.size() == 1) fires.
 
 // ---- the channel on the page ----
 
@@ -931,81 +927,6 @@ TEST(mav_ring_drops_oldest_when_full) {
   CHECK(r.take(buf, 2) == 0);   // cap smaller than the queued packet
   CHECK(!r.empty());
   CHECK(r.take(buf, sizeof buf) == a.size());
-}
-
-TEST(osd_screen_publishes_one_snapshot) {
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const auto b = osd_blob("HELLO");
-  o.feed(b.data(), b.size(), 1000);
-  REQUIRE(pubs.size() == 1);
-  CHECK(pubs[0].rows == 18);
-  CHECK(pubs[0].cols == 50);
-  CHECK(pubs[0].cells[0] == 'H');
-  CHECK(pubs[0].cells[4] == 'O');
-  CHECK(pubs[0].cells[5] == 0);
-  CHECK(o.screens() == 1);
-}
-
-TEST(osd_screen_holds_inside_interval_latest_wins) {
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const auto a = osd_blob("AAA"), b = osd_blob("BBB"), c = osd_blob("CCC");
-  o.feed(a.data(), a.size(), 1000);
-  o.feed(b.data(), b.size(), 1010);
-  o.feed(c.data(), c.size(), 1020);
-  CHECK(pubs.size() == 1);
-  o.tick(1029);
-  CHECK(pubs.size() == 1);
-  o.tick(1030);
-  REQUIRE(pubs.size() == 2);
-  CHECK(pubs[1].cells[0] == 'C');   // latest wins, B never shown
-  o.tick(2000);
-  CHECK(pubs.size() == 2);          // nothing pending: no re-publish
-  CHECK(o.screens() == 2);
-}
-
-TEST(osd_screen_ignores_garbage_and_unfinished) {
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const std::string junk = "not msp at all $M< garbage";
-  o.feed(reinterpret_cast<const uint8_t*>(junk.data()), junk.size(), 1000);
-  const auto part = osd_blob("XYZ", -1, /*finish=*/false);
-  o.feed(part.data(), part.size(), 1100);
-  o.tick(5000);
-  CHECK(pubs.empty());
-  CHECK(o.screens() == 0);
-}
-
-TEST(osd_screen_held_copy_survives_later_partial) {
-  // A held screen is the copy taken at its DRAW_SCREEN: a later unfinished
-  // snapshot (CLEAR + DRAW_STRING, no DRAW_SCREEN) must not leak into it.
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const auto a = osd_blob("AAA"), b = osd_blob("BBB"), z = osd_blob("ZZZ", -1, false);
-  o.feed(a.data(), a.size(), 1000);
-  o.feed(b.data(), b.size(), 1010);   // held
-  o.feed(z.data(), z.size(), 1015);   // unfinished
-  o.tick(1040);
-  REQUIRE(pubs.size() == 2);
-  CHECK(pubs[1].cells[0] == 'B');
-}
-
-TEST(osd_screen_sd_canvas_from_set_options) {
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const auto sd = osd_blob("SD", /*hd_option=*/0);   // msp_hd_options_e 0 = SD 30x16
-  o.feed(sd.data(), sd.size(), 1000);
-  REQUIRE(pubs.size() == 1);
-  CHECK(pubs[0].rows == 16);
-  CHECK(pubs[0].cols == 30);
-  CHECK(pubs[0].cells.size() == 480);
-  CHECK(pubs[0].cells[1] == 'D');
-  const auto hd = osd_blob("HD", /*hd_option=*/1);   // back to HD 50x18
-  o.feed(hd.data(), hd.size(), 1100);
-  REQUIRE(pubs.size() == 2);
-  CHECK(pubs[1].rows == 18);
-  CHECK(pubs[1].cols == 50);
 }
 
 // The page's overlay (web/ui/src/lib/config.js toOverlayToml, GS mode) carries

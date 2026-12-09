@@ -34,9 +34,6 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
            // frame_data, so the page's AU stays whole.
            nullptr},
           {[this] { return now_us_ / 1000; }, [this] { return now_us_; }}),
-      osd_([this](int rows, int cols, const uint16_t* cells) {
-        if (io_.on_osd) io_.on_osd(rows, cols, cells);
-      }),
       key_fp_(mabur::key_fingerprint(cfg.link.key)),
       cards_(std::move(cards)),
       start_ch_(start_ch) {
@@ -76,7 +73,9 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
   if (cfg.msp.enable) {
     msp_ = std::make_unique<maburgs::MspSink>(
         cfg.msp.symbol_size, cfg.msp.window,
-        [this](const uint8_t* d, size_t n) { osd_.feed(d, n, now_us_ / 1000); });
+        [this](const uint8_t* d, size_t n) {
+          if (io_.on_msp) io_.on_msp(d, n);
+        });
     rx_.agg().set_msp_sink([this](const uint8_t* b, size_t n, uint64_t us) {
       msp_->on_body(b, n, us / 1000);
     });
@@ -140,7 +139,6 @@ void Spotter::tick(uint64_t now_us) {
     msp_tick_ms_ = now_ms_u;
     msp_->tick(now_ms_u);   // expire stale repair rows (~1 Hz, as maburgs)
   }
-  osd_.tick(now_ms_u);      // publishes a held screen once its 30 ms is up
   rx_.poll(now_ms_u);
   maburgs::LinkHealthInputs in;
   in.op = op_;

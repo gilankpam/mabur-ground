@@ -78,9 +78,6 @@ WebGs::WebGs(const maburgs::Config& cfg, uint8_t start_ch, std::vector<maburgs::
              int n_usb, Io io, Opts opts)
     : io_(std::move(io)),
       opts_(std::move(opts)),
-      osd_([this](int rows, int cols, const uint16_t* cells) {
-        if (io_.on_osd) io_.on_osd(rows, cols, cells);
-      }),
       cards_(need_a_card(cards)),
       host_(make_host_()),
       core_(cfg, start_ch, n_usb, cards_, host_, logs_, [&] {
@@ -133,7 +130,9 @@ maburgs::GsHost WebGs::make_host_() {
     if (io_.on_log && line.rfind("stats:", 0) != 0) io_.on_log(line);
   };
   h.mav_to_peer = [this](const uint8_t* p, size_t n) { mav_in_.push(p, n); };
-  h.msp_out = [this](const uint8_t* p, size_t n) { osd_.feed(p, n, now_ms_()); };
+  h.msp_out = [this](const uint8_t* p, size_t n) {
+    if (io_.on_msp) io_.on_msp(p, n);
+  };
   // The page's requests reach the core through WebGs's methods, between passes.
   h.poll_cal = [] {};
   h.poll_mav = [] {};
@@ -183,7 +182,6 @@ void WebGs::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
 void WebGs::tick(uint64_t now_us) {
   if (now_us > now_us_) now_us_ = now_us;
   core_.tick(now_ms_(), false);
-  osd_.tick(now_ms_());   // publishes a held screen once its 30 ms is up
   // The drone's NACK counters are per Telem period: sum each period once.
   if (const auto& t = core_.telem(); t && (!tlm_seen_ || *tlm_seen_ != t->tlm_seq)) {
     tlm_seen_ = t->tlm_seq;

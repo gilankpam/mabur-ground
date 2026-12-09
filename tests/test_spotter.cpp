@@ -13,6 +13,7 @@
 #include "mabur/msp_source.h"
 #include "mabur/sbi.h"
 #include "mtest.h"
+#include "osd_source.h"
 #include "spotter.h"
 #include "web_gs.h"
 using namespace webgs;
@@ -61,15 +62,6 @@ std::vector<uint8_t> osd_blob(const std::string& text) {
   const uint8_t scr = mabur::MSP_DP_DRAW_SCREEN;
   mabur::msp_append_message(s, mabur::MSP_CMD_DISPLAYPORT, &scr, 1);
   return s;
-}
-struct Pub {
-  int rows = 0, cols = 0;
-  std::vector<uint16_t> cells;
-};
-OsdScreen::PublishFn collect(std::vector<Pub>& out) {
-  return [&out](int r, int c, const uint16_t* p) {
-    out.push_back({r, c, std::vector<uint16_t>(p, p + static_cast<size_t>(r) * c)});
-  };
 }
 // The drone's MSP path for one screen: MspSource (defaults 1312/16 == the
 // bundle's [msp]) -> SBI/FEC bodies stamped at mono_us.
@@ -319,37 +311,43 @@ TEST(spotter_drone_restart_resets_and_flows) {
   CHECK(g.stats().sends == 0);
 }
 
-TEST(spotter_msp_bodies_reach_on_osd) {
-  std::vector<Pub> pubs;
+TEST(spotter_msp_bodies_reach_on_msp) {
+  std::vector<std::vector<uint8_t>> msp;
   Io io;
   io.on_au = [](Au&&) {};
-  io.on_osd = collect(pubs);
+  io.on_msp = [&](const uint8_t* p, size_t n) { msp.emplace_back(p, p + n); };
   Spotter g(cfg(), 136, 40, {}, io, {});
   const uint64_t t = 1'000'000;
   const auto bodies = msp_bodies("HELLO", t);
   REQUIRE(!bodies.empty());
   for (const auto& b : bodies) { rx(g, b); g.tick(t); }
-  REQUIRE(pubs.size() == 1);
-  CHECK(pubs[0].rows == 18);
-  CHECK(pubs[0].cells[0] == 'H');
+  REQUIRE(msp.size() == 1);
+  maburplay::OsdSource s;
+  s.feed_open();
+  CHECK(s.feed(msp[0].data(), msp[0].size(), 1));
+  CHECK(s.screen().rows() == 18);
+  CHECK((s.screen().cell(0, 0) & 0xFF) == 'H');
   CHECK(g.stats().sends == 0);   // OSD never opens a send path in Spotter
 }
+// Revert: the spotter's MSP sink not calling io_.on_msp -> msp is empty,
+// REQUIRE(msp.size() == 1) fires.
 
-TEST(msp_disabled_publishes_nothing) {
-  std::vector<Pub> pubs;
+TEST(msp_disabled_hands_out_nothing) {
+  int n = 0;
   Io io;
   io.on_au = [](Au&&) {};
-  io.on_osd = collect(pubs);
+  io.on_msp = [&](const uint8_t*, size_t) { ++n; };
   auto c = cfg();
   c.msp.enable = false;
   Spotter g(c, 136, 40, {}, io, {});
   const uint64_t t = 1'000'000;
   for (const auto& b : msp_bodies("OFF", t)) { rx(g, b); g.tick(t); }
-  CHECK(pubs.empty());
+  CHECK(n == 0);
 }
+// Revert: building the MspSink despite cfg.msp.enable == false -> n == 1.
 
-TEST(osd_without_on_osd_does_not_crash) {
-  // Replay/Node builds leave Io::on_osd unset.
+TEST(msp_without_on_msp_does_not_crash) {
+  // Replay/Node builds leave Io::on_msp unset.
   Io io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});

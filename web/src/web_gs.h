@@ -32,7 +32,6 @@
 #include "mabur/node.h"
 #include "mabur/rc_proto.h"
 #include "mav_ring.h"
-#include "osd_screen.h"
 #include "param_client.h"
 #include "relay_stats.h"
 #include "stats_exporter.h"
@@ -123,7 +122,7 @@ struct Io {
   std::function<void(Au&&)> on_au;
   // Optional, both modes: one MSP OSD screen,
   // at most every 30 ms. rows x cols cells, row-major, char | page << 8.
-  std::function<void(int rows, int cols, const uint16_t* cells)> on_osd;
+  std::function<void(const uint8_t* p, size_t n)> on_msp;
   // Gs: the core's lines ("maburgs channel: ...", "maburgs hop: ...",
   // "maburgs: ..."), exact text as maburgs prints them, minus its 1 Hz
   // "stats:" line (the page has its own). The glue prints them.
@@ -210,7 +209,6 @@ class WebGs final : public Engine {
   // false it is the host clock and a dwell's sleep advances it.
   std::atomic<uint64_t> now_us_{0};
   std::random_device rd_;
-  OsdScreen osd_;
   // Inbound MAVLink packets (GsHost::mav_to_peer, mav_ring.h), drained one
   // at a time by the page (mav_take_inbound).
   MavRing mav_in_;

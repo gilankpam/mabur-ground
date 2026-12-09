@@ -29,6 +29,7 @@
 #include "mabur/raw_dvr.h"
 #include "mabur/rc_proto.h"
 #include "mav_ring.h"
+#include "osd_source.h"
 #include "replay_card.h"
 #include "spotter.h"
 #include "stats_exporter.h"
@@ -604,7 +605,22 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
     dvr.feed(a.data.data(), a.data.size(), a.pts_us, a.complete);
     emit_au(std::move(a));
   };
-  io.on_osd = emit_osd;
+  // The page's OSD screen: the engine hands out whole MSP snapshots and the
+  // 30 ms gate lives here, as in maburplay.
+  maburplay::OsdSource osd;
+  osd.feed_open();
+  const auto emit_screen = [&osd] {
+    const mabur::MspScreen& sc = osd.screen();
+    std::vector<uint16_t> cells(static_cast<size_t>(sc.rows()) * static_cast<size_t>(sc.cols()));
+    for (int r = 0; r < sc.rows(); ++r)
+      for (int c = 0; c < sc.cols(); ++c)
+        cells[static_cast<size_t>(r) * static_cast<size_t>(sc.cols()) + static_cast<size_t>(c)] =
+            sc.cell(r, c);
+    emit_osd(sc.rows(), sc.cols(), cells.data());
+  };
+  io.on_msp = [&](const uint8_t* p, size_t n) {   // one whole snapshot per call
+    if (osd.feed(p, n, now_us() / 1000)) emit_screen();
+  };
   io.on_log = [](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); };
   io.on_channel_store = [](uint8_t c) {
     std::printf("CHANNEL %u\n", static_cast<unsigned>(c));
@@ -746,6 +762,7 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
     const uint64_t drain_us = now_us();   // when this batch left the RX queue
     for (const auto& m : batch) eng->on_rx(m, drain_us);
     eng->tick(now_us());
+    if (osd.poll(now_us() / 1000)) emit_screen();   // releases a screen the gate held
     {
       // Page param requests (webgs_param_refresh/webgs_param_set): queued
       // since the last iteration, applied to the client now. A set's own

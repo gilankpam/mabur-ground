@@ -1293,11 +1293,13 @@ it does not wait for the GS session. The path is `maburgs`'s: the GS core
 stream-id 4 bodies to the same `maburgs::MspSink` (SBI unpack + sliding-
 window FEC). `symbol_size`/`window` come from the embedded config's `[msp]`
 and must match the drone. `[msp] enable = false` turns it off, and
-`[msp.out]` is ignored (there is no UDP here). `webgs::OsdScreen`
-(`web/src/osd_screen.h`) runs each snapshot through the shared
-`MspParser`/`MspScreen` and publishes a completed screen at most every 30 ms,
-latest wins (`OsdSource`'s gate). The glue posts it as
-`Module.onOsd(rows, cols, Uint16Array)`.
+`[msp.out]` is ignored (there is no UDP here). Neither engine holds a
+screen: each hands out one whole MSP DisplayPort snapshot per `Io::on_msp`
+call. The glue (`web/src/web_main.cpp`) owns one `maburplay::OsdSource` in
+feed mode, feeds it from `on_msp` and polls it once per pass. A completed
+screen is shown at most every 30 ms, latest wins (`OsdSource`'s gate); a held
+one is read from the screen when it is released, not copied at completion.
+The glue posts it as `Module.onOsd(rows, cols, Uint16Array)`.
 
 The page (`web/ui/src/lib/osd.js`) spreads the grid over the video box,
 which is 16:9 in every layout. Immersive (fullscreen, phones) letterboxes
@@ -1602,8 +1604,8 @@ and the USB count, and `begin_pass` tells the core about each dead card. The
 stats line carries the first USB card's fields, the relay's, and `cards`, the
 sideport's per-card array. `web/src/web_gs.h`'s `WebGs` is the
 page's host and has no link code of its own. It fills `GsHost`: whole AUs
-to `Io::on_au` (an AU's passthrough tail included), MSP datagrams to the
-OSD screen, MAVLink packets to the page's ring, the core's lines to
+to `Io::on_au` (an AU's passthrough tail included), MSP snapshots to
+`Io::on_msp`, MAVLink packets to the page's ring, the core's lines to
 `Io::on_log` minus the 1 Hz `stats:` line, the remembered channel to
 `Io::on_channel_store`; the calibration, MAVLink and control polls do
 nothing, since the page's requests reach the core through `WebGs`'s methods

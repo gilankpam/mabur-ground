@@ -21,7 +21,7 @@
 // the card is ready() on it. No tag check: the hop order rides the RCF in
 // the clear.
 //
-// The MSP OSD stream (stream_id 4) is decoded into Io::on_osd.
+// The MSP OSD stream (stream_id 4) is decoded into Io::on_msp.
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -35,7 +35,6 @@
 #include "link_health.h"
 #include "mabur/rc_proto.h"
 #include "msp_sink.h"
-#include "osd_screen.h"
 #include "rx_path.h"
 #include "spotter_follow.h"
 #include "web_gs.h"
@@ -73,7 +72,6 @@ class Spotter final : public Engine {
   maburgs::LinkHealthAssembler lha_;
   Au cur_;
   maburgs::RxPath rx_;
-  OsdScreen osd_;
   std::unique_ptr<maburgs::MspSink> msp_;   // null when [msp] enable = false
   uint64_t msp_tick_ms_ = 0;
   maburgs::DroneRestartDetector restart_;

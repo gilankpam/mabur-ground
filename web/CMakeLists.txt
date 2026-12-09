@@ -40,8 +40,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # common/src file that defines it here.
   include(${GROUND_DIR}/gs/core_sources.cmake)
   add_library(webgs_core STATIC
-    src/web_gs.cpp src/spotter.cpp src/osd_screen.cpp src/spotter_follow.cpp src/web_phase.cpp
-    ${GROUND_DIR}/gs/player/src/phase_lock.cpp
+    src/web_gs.cpp src/spotter.cpp src/spotter_follow.cpp src/web_phase.cpp
+    ${GROUND_DIR}/gs/player/src/phase_lock.cpp ${GROUND_DIR}/gs/player/src/osd_source.cpp
     ${MABUR_DIR}/common/src/crc16.cpp ${MABUR_DIR}/common/src/gf256.cpp
     ${MABUR_DIR}/common/src/sbi.cpp ${MABUR_DIR}/common/src/frag.cpp
     ${MABUR_DIR}/common/src/nal.cpp ${MABUR_DIR}/common/src/uep_decoder.cpp
@@ -118,8 +118,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_custom_target(webgs_ui ALL DEPENDS ${WEB_DIST}/index.html)
 else()
   # Included from the root build: native core + tests.
-  add_library(mabur_web_core STATIC src/web_gs.cpp src/spotter.cpp src/osd_screen.cpp src/spotter_follow.cpp
-    src/web_phase.cpp ${PROJECT_SOURCE_DIR}/gs/player/src/phase_lock.cpp)
+  add_library(mabur_web_core STATIC src/web_gs.cpp src/spotter.cpp src/spotter_follow.cpp
+    src/web_phase.cpp ${PROJECT_SOURCE_DIR}/gs/player/src/phase_lock.cpp
+    ${PROJECT_SOURCE_DIR}/gs/player/src/osd_source.cpp)
   target_include_directories(mabur_web_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${PROJECT_SOURCE_DIR}/gs/player/src
     PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
