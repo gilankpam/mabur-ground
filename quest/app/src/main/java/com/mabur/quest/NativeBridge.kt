@@ -79,7 +79,7 @@ class NativeBridge(private val listener: NativeListener) {
         width: Int,
         overlayToml: String,
         relayAddr: String,
-        usbFd: Int
+        usbFds: IntArray
     )
     external fun nativeDisconnect(handle: Long)
     external fun nativeSetVtxRec(handle: Long, on: Boolean)

@@ -6,9 +6,9 @@ on:
     paths:
       - 'quest/**'
       - 'web/ui/**'
-      - 'web/src/**'
       - 'gs/src/**'
       - 'gs/core_sources.cmake'
+      - 'gs/engine_sources.cmake'
       - 'gs/player/**'
       - 'gs/bundle/**'
       - 'third_party/mabur'
@@ -17,9 +17,9 @@ on:
     paths:
       - 'quest/**'
       - 'web/ui/**'
-      - 'web/src/**'
       - 'gs/src/**'
       - 'gs/core_sources.cmake'
+      - 'gs/engine_sources.cmake'
       - 'gs/player/**'
       - 'gs/bundle/**'
       - 'third_party/mabur'

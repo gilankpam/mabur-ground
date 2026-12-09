@@ -12,10 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include "gs_engine.h"
 #include "gs_layer.h"
 #include "gs_snapshot.h"
-#include "web_gs.h"
-#include "web_phase.h"
 
 namespace maburquest {
 
@@ -35,7 +34,7 @@ struct VideoMetricsSnapshot {
 class QuestGsEngine {
  public:
   struct Callbacks {
-    std::function<void(webgs::Au&&)> onAu;
+    std::function<void(maburgs::Au&&)> onAu;
     std::function<void(int rows, int cols, const uint16_t* cells)> onOsd;
     std::function<void(const std::string& json)> onStats;
     std::function<void(const std::string& json)> onParams;
@@ -55,11 +54,11 @@ class QuestGsEngine {
     std::string defaultConfigPath;
     std::string calLogDir;
     std::string overlayToml;
-    webgs::Mode mode = webgs::Mode::Spotter;
+    maburgs::EngineMode mode = maburgs::EngineMode::Spotter;
     int ch = 40;
     int width = 20;
-    std::string relayAddr;  // empty = USB card
-    int usbFd = -1;
+    std::string relayAddr;    // empty = no relay
+    std::vector<int> usbFds;  // granted USB cards, opened by the app (quest_cards.h picks)
     float displayHz = 90.f;
   };
 

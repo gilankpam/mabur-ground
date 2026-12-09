@@ -407,14 +407,14 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
                         onError(err ?: "No RTL8812EU/8812AU/8812CU/8821AU card found or USB permission denied.")
                         return@requestAndOpenFd
                     }
-                    bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, "", fd)
+                    bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, "", intArrayOf(fd))
                 }
             } catch (e: Exception) {
                 Log.e("mabur_usb", "connect USB exception", e)
                 onError("USB connect failed: ${e.message}")
             }
         } else {
-            bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, relay, -1)
+            bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, relay, intArrayOf())
         }
     }
 

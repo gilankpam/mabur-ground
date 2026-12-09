@@ -37,62 +37,25 @@ set(DEVOURER_JAGUAR1 ON CACHE BOOL "" FORCE)
 set(DEVOURER_LOG_MAX_LEVEL ERROR CACHE STRING "" FORCE)
 add_subdirectory(${DEVOURER_DIR} ${CMAKE_BINARY_DIR}/devourer EXCLUDE_FROM_ALL)
 
-include(${GROUND_DIR}/gs/core_sources.cmake)
-
-# Shared GS core + web facade/spotter + player HUD + native radio/relay/OTA.
+# The shared in-process engine (GsEngine / Spotter, the core, the cards) from
+# gs/, the player's phase/OSD/HUD files, and the Quest's OTA extras.
+include(${GROUND_DIR}/gs/engine_sources.cmake)
 add_library(mabur_quest_core STATIC
-  ${GROUND_DIR}/web/src/web_gs.cpp
-  ${GROUND_DIR}/web/src/spotter.cpp
-  ${GROUND_DIR}/web/src/osd_screen.cpp
-  ${GROUND_DIR}/web/src/spotter_follow.cpp
-  ${GROUND_DIR}/web/src/web_phase.cpp
+  ${MABUR_GS_ENGINE_SOURCES}
+  ${MABUR_DIR}/common/src/sha256.cpp
+  ${GROUND_DIR}/gs/src/relay_transport.cpp
+  ${GROUND_DIR}/gs/src/update_client.cpp
+  ${GROUND_DIR}/gs/player/src/phase_driver.cpp
   ${GROUND_DIR}/gs/player/src/phase_lock.cpp
+  ${GROUND_DIR}/gs/player/src/osd_source.cpp
+  ${GROUND_DIR}/gs/player/src/gs_snapshot.cpp
   ${GROUND_DIR}/gs/player/src/gs_font.cpp
   ${GROUND_DIR}/gs/player/src/gs_draw.cpp
   ${GROUND_DIR}/gs/player/src/gs_layer.cpp
   ${GROUND_DIR}/gs/player/src/gs_compact.cpp
   ${GROUND_DIR}/gs/player/src/colortrans.cpp
-  ${MABUR_DIR}/common/src/crc16.cpp
-  ${MABUR_DIR}/common/src/gf256.cpp
-  ${MABUR_DIR}/common/src/sbi.cpp
-  ${MABUR_DIR}/common/src/frag.cpp
-  ${MABUR_DIR}/common/src/nal.cpp
-  ${MABUR_DIR}/common/src/uep_decoder.cpp
-  ${MABUR_DIR}/common/src/sw_wire.cpp
-  ${MABUR_DIR}/common/src/sw_decoder.cpp
-  ${MABUR_DIR}/common/src/frame_wire.cpp
-  ${MABUR_DIR}/common/src/rc_proto.cpp
-  ${MABUR_DIR}/common/src/profile.cpp
-  ${MABUR_DIR}/common/src/node.cpp
-  ${MABUR_DIR}/common/src/hevc_params.cpp
-  ${MABUR_DIR}/common/src/hevc_bits.cpp
-  ${MABUR_DIR}/common/src/hevc_ps.cpp
-  ${MABUR_DIR}/common/src/hevc_slice.cpp
-  ${MABUR_DIR}/common/src/hevc_cabac.cpp
-  ${MABUR_DIR}/common/src/hevc_skip_slice.cpp
-  ${MABUR_DIR}/common/src/toml.cpp
-  ${MABUR_DIR}/common/src/dvr_mux.cpp
-  ${MABUR_DIR}/common/src/raw_dvr.cpp
-  ${MABUR_DIR}/common/src/probe_wire.cpp
-  ${MABUR_DIR}/common/src/msp_dp.cpp
-  ${MABUR_DIR}/common/src/siphash.cpp
-  ${MABUR_DIR}/common/src/link_key.cpp
-  ${MABUR_DIR}/common/src/nack_tracker.cpp
-  ${MABUR_DIR}/common/src/ota_mav.cpp
-  ${MABUR_DIR}/common/src/sha256.cpp
-  ${MABUR_DIR}/common/src/cal_mav.cpp
-  ${MABUR_GS_CORE_SOURCES}
-  ${GROUND_DIR}/gs/src/dot11.cpp
-  ${GROUND_DIR}/gs/src/relay_wire.cpp
-  ${GROUND_DIR}/gs/src/relay_client.cpp
-  ${GROUND_DIR}/gs/src/relay_transport.cpp
-  ${GROUND_DIR}/gs/src/radio_frontend.cpp
-  ${GROUND_DIR}/gs/src/card_scan_usb.cpp
-  ${GROUND_DIR}/gs/src/remote_card.cpp
-  ${GROUND_DIR}/gs/src/update_client.cpp
 )
 target_include_directories(mabur_quest_core PUBLIC
-  ${GROUND_DIR}/web/src
   ${MABUR_DIR}/common/include
   ${GROUND_DIR}/gs/src
   ${GROUND_DIR}/gs/player/src

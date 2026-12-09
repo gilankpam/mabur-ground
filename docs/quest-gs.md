@@ -1,9 +1,9 @@
 # MaburXR — mabur ground station for Meta Quest 2 / 3 / 3S
 
 `quest/` builds a native Android + OpenXR APK (`com.mabur.quest`) that hosts
-`maburgs::GsCore` (`gs/src/gs_core.h`, `gs/core_sources.cmake`) in GS mode and
-`webgs::Spotter` (`web/src/spotter.h`) in Spotter mode (`common/src/`,
-`devourer`) inside Meta Horizon OS, pairing native async NDK `AMediaCodec`
+the shared in-process engine from `gs/src` (`gs/engine_sources.cmake`) —
+`maburgs::GsEngine` in GS mode, `maburgs::Spotter` in Spotter mode — inside
+Meta Horizon OS, pairing native async NDK `AMediaCodec`
 HEVC decoding with the `web/ui/` Svelte settings panel.
 
 ## Modes and interaction
@@ -45,8 +45,8 @@ Touch controllers**:
 - **In-DOM dropdowns**: `<select>` controls open as an in-panel touch sheet so
   selections work inside the spatial `VirtualDisplay` without OS dialogs.
 - **Auto-disable hands when armed**: Enabled by default in **Config → Quest
-  Spatial Display**. Reads explicit FC arm telemetry (`mabur::rc::kTelemArmKnown`
-  + `mabur::rc::kTelemArmed`, requiring `MSP_ENABLE = 1`) and pauses hand
+  Spatial Display**. Reads the FC arm state from the stats line's
+  `drone.armed` (requires `MSP_ENABLE = 1`) and pauses hand
   tracking automatically while armed (releasing any open pinch/poke) so holding
   a radio transmitter never triggers false pinches or pokes; hand tracking resumes
   on disarm or disconnect. A manual **Hand tracking** On/Off toggle is also
@@ -77,7 +77,9 @@ adapters alongside the CPE510 relay:
 - **USB-C Wi-Fi dongle**: Android `UsbManager` requests permission for
   supported Realtek/TP-Link cards (`0bda:a81a`, `0bda:881a`, `0bda:8812`,
   `0bda:c812`, `2357:011e`, `2357:0120`, `2357:0122`) and passes the
-  `UsbDeviceConnection` file descriptor to `RadioFrontend::Cfg::usb_fd`, which
+  `UsbDeviceConnection` file descriptor (one `RadioFrontend` per fd: GS mode
+  takes every fd plus the relay, the spotter the first fd or the relay) to
+  `RadioFrontend::Cfg::usb_fd`, which
   wraps it via `libusb_wrap_sys_device` with
   `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` (`gs/src/radio_frontend.cpp`). Use a
   powered USB-C OTG hub for high-draw adapters.
@@ -94,7 +96,8 @@ adapters alongside the CPE510 relay:
   clocks via `XR_EXT_performance_settings`, matches the display refresh rate via
   `XR_FB_display_refresh_rate` (preferring an integer multiple of the measured
   source FPS up to `120 Hz`), and uses `XR_KHR_convert_timespec_time` to feed
-  measured scanout margins into `WebPhase` (`gs/player/src/phase_lock.h`).
+  measured scanout margins into `maburplay::PhaseDriver`
+  (`gs/player/src/phase_driver.h`).
 - **Decoupled DVR**: `AsyncDvr` (`quest_gs_engine.cpp`) writes local `.mp4`
   recordings (`mabur::RawDvr`) on a dedicated background thread so disk I/O
   never stalls radio ingest or decoding.

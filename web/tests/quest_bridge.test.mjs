@@ -295,3 +295,26 @@ test('ota_view helpers compare versions, gate checks, and summarize progress', (
   assert.equal(runningOverStarting.active, true);
   assert.equal(runningOverStarting.phase, 'open');
 });
+
+test('a sideport line from the native engine reaches onStats in the shape the page flattens', async () => {
+  const { flatten } = await import('../ui/src/lib/view.js');
+  const line = {
+    t_ms: 1000, mode: 'gs',
+    link: { state: 'session', channel: 144, op: { mcs: 5, bw: 40 }, ctl: { rung: { idx: 4 } } },
+    drone: { state: 'linked', tlm_age_ms: 200, low_power: false, armed: true },
+    cards: [{ id: 0, frames: 10 }, { id: 1, frames: 5 }],
+    peer_acked: true, lrec_state: 0,
+    quest_video: { page: { fps: 60 } },
+  };
+  const got = [];
+  const ctl = createQuestController({}, { onStats: (raw, s) => got.push([raw, s]) });
+  ctl.handlers.onStats(JSON.stringify(line));
+  assert.equal(got.length, 1);
+  const f = flatten(got[0][1]);
+  assert.equal(f.mcs, line.link.op.mcs);
+  assert.equal(f.channel, 144);
+  assert.equal(f.session, true);
+  assert.equal(f.drone_armed, true);
+  assert.equal(f.bodies, 15);
+  assert.deepEqual(f, flatten(line));
+});
