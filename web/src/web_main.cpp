@@ -631,7 +631,12 @@ int live_loop(const LiveOpts& o, const maburgs::Config& cfg, uint8_t ch, int wid
   std::unique_ptr<maburgs::Engine> eng;
   maburgs::GsEngine* gs = nullptr;   // null for a spotter: every Gs-only call is behind it
   if (o.mode == maburgs::EngineMode::Gs) {
-    auto g = std::make_unique<maburgs::GsEngine>(cfg, ch, ptrs, n_usb, std::move(io));
+    // The page opens USB cards by ordinal, which names no device: reopening
+    // a dead one could claim a live sibling. Only the relay is reopened.
+    maburgs::GsEngine::Opts eo;
+    eo.reopen.assign(ptrs.size(), true);
+    for (int i = 0; i < n_usb; ++i) eo.reopen[static_cast<size_t>(i)] = false;
+    auto g = std::make_unique<maburgs::GsEngine>(cfg, ch, ptrs, n_usb, std::move(io), std::move(eo));
     gs = g.get();
     eng = std::move(g);
   } else {

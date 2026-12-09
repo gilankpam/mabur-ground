@@ -86,6 +86,8 @@ GsEngine::GsEngine(const maburgs::Config& cfg, uint8_t start_ch, std::vector<mab
       roster_(cards_, [&] {
         maburgs::CardRoster::Opts r;
         r.reopen_when_none_alive = opts_.reopen_when_none_alive;
+        r.reopen = opts_.reopen;
+        r.log = [this](const std::string& l) { if (io_.on_log) io_.on_log(l); };
         return r;
       }()),
       host_(make_host_()),

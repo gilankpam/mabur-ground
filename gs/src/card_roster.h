@@ -19,6 +19,10 @@ class CardRoster {
     // false: a roster with no card alive is left alone (the host ends its
     // session instead of blocking in a reopen).
     bool reopen_when_none_alive = true;
+    // Per roster card: false = a dead card is reported every pass but never
+    // reopened (a host that cannot reopen the same device). Empty = every
+    // card reopens.
+    std::vector<bool> reopen;
     std::function<void(const std::string&)> log;   // "card <i>: open failed, retrying"
   };
 
@@ -44,7 +48,8 @@ class CardRoster {
       // Not while the scout thread is still on the card (it parks first);
       // working(), not ownership: the very first open happens here too,
       // before the scout thread exists.
-      if (reopen && !fe.alive() && !(core.scout_working() && core.scout_owns_card(i)) &&
+      const bool may_reopen = opts_.reopen.empty() || opts_.reopen[static_cast<size_t>(i)];
+      if (reopen && may_reopen && !fe.alive() && !(core.scout_working() && core.scout_owns_card(i)) &&
           now_ms >= retry_at_[static_cast<size_t>(i)]) {
         bool opened = false;
         {

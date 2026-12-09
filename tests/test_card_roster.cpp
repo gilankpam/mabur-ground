@@ -85,6 +85,17 @@ TEST(the_last_card_is_left_alone_when_told) {
   CHECK(r.alive() == 2);
 }   // Revert: ignoring the option -> the first CHECK fires.
 
+TEST(a_card_opted_out_of_reopen_is_reported_and_never_opened) {
+  FakeCard a, b; a.is_alive = false; b.is_alive = false;
+  FakeCore core;
+  maburgs::CardRoster::Opts o; o.reopen = {false, true};
+  maburgs::CardRoster r({&a, &b}, o);
+  r.pass(core, 0); r.pass(core, 5000);
+  CHECK(count(a.calls, "open") == 0 && count(a.calls, "stop") == 0);
+  CHECK(count(core.log, "died 0") == 2);   // reported every pass
+  CHECK(count(b.calls, "open") == 1 && count(core.log, "reopened 1") == 1);
+}   // Revert: ignoring Opts::reopen -> a's open count reads 1, the first CHECK fires.
+
 TEST(every_card_is_ticked_each_pass) {
   FakeCard a, b; b.is_alive = false;
   FakeCore core;

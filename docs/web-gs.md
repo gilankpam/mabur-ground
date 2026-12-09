@@ -1490,12 +1490,14 @@ constants are pinned by `web/tests/colortrans.test.mjs` (see
 
 ## Known limits
 
-- **The last card is not reopened.** When a card of a multi-card roster
-  drops, the core keeps running on the others and the engine's `CardRoster`
-  reopens it (2 s backoff) while another card lives
-  (`webgs: card <i> lost (<message>)` on stderr, once per loss;
-  `webgs: card <i> back` once it is healthy again); the session ends when
-  every card is lost at the same time, and the last card is not reopened.
+- **A dropped USB card stays out until the next Connect.** When a card of a
+  multi-card roster drops, the core keeps running on the others
+  (`webgs: card <i> lost (<message>)` on stderr, once per loss). The page
+  opens USB cards by ordinal and has no stable card identity to reopen one
+  by, so a dead USB card is not reopened. A dropped relay rejoins while
+  another card lives: the engine's `CardRoster` reopens it (2 s backoff) and
+  `webgs: card <i> back` follows once it is owned again. The session ends
+  when every card is lost at the same time; the last card is not reopened.
   Two USB cards in Chrome are untested.
 - **CPE relay radio from https needs Chrome 142+, a private-IP relay
   address, and a one-time "local network access" Allow.** See "CPE relay
@@ -1601,7 +1603,8 @@ refresh, calibration session, MAVLink tunnel, parameter client and
 `docs/gs-core.md` is the host contract. The roster is the glue's
 (`run_live`, `web/src/web_main.cpp`): the USB cards in ordinal order, then
 the relay, each with `card_id` = its roster position; `GsEngine` takes the vector
-and the USB count, and `begin_pass` tells the core about each dead card. The
+and the USB count, and its roster pass reports each dead card to the core and
+reopens the relay (never a USB card; see Known limits). The
 stats line carries the first USB card's fields, the relay's, and `cards`, the
 sideport's per-card array. `gs/src/gs_engine.h`'s `GsEngine` (namespace `maburgs`, built into
 `mabur_gs_core`; only the glue's own code stays in `webgs`) is the

@@ -152,6 +152,9 @@ class GsEngine final : public Engine {
     // A roster with no card alive is reopened (maburgs). The page leaves it
     // false: its last card stays dropped and the session ends.
     bool reopen_when_none_alive = false;
+    // CardRoster::Opts::reopen: per roster card, false = never reopened
+    // (still reported dead). Empty = every card reopens.
+    std::vector<bool> reopen;
   };
 
   // cards: the roster, USB first (n_usb of them), at least one

@@ -263,7 +263,7 @@ struct GsRig {
 
 // Auto roster, two cards: card 1 is the boot scout's. Kill it while the scout
 // works (the setup of tests/test_channel_core.cpp's dead-scout-card tests).
-// Revert: drop the on_card_died loop in GsEngine::begin_pass -> no such log
+// Revert: drop the on_card_died call in CardRoster::pass -> no such log
 // line, the CHECK fires.
 TEST(a_dead_scout_card_is_reported_to_the_core) {
   GsRig r(40, /*pinned=*/false, /*two_cards=*/true);
@@ -299,7 +299,7 @@ TEST(a_one_card_engine_does_not_reopen_its_last_card) {
 
 // Pattern: tests/test_gs_core_e2e.cpp a_dead_card_moves_tx_to_the_other.
 // Pins the two-card roster (card 2's tick, TX failover, video from either
-// card), not the on_card_died loop: without the loop this test still passes
+// card), not the on_card_died call: without it this test still passes
 // (a_dead_scout_card_is_reported_to_the_core pins that). Revert: build
 // GsEngine with {&card} only and n_usb 1 -> both `r.aus.size() >= aus0 + 25`
 // and `other.sent.size() > sent0` fire.
