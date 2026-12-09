@@ -1194,9 +1194,9 @@ instant the decoder hands it back.
 `requestAnimationFrame` loop that fits a period + phase to the browser's own
 tick times (`VsyncGrid`), tracks the clean-link delivery floor and spread
 the same way `maburplay`'s `LatenessWindow` does, and drives the C++
-`PhaseLock`/`RateMatch` core (`gs/player/src/phase_driver.cpp`, built from the same
-sources as `gs/player/src/phase_lock.{h,cpp}` and `rate_match.h`) through
-WASM exports. The offset it computes reaches the drone in the RCF
+`PhaseLock`/`RateMatch` core through `PhaseDriver`
+(`gs/player/src/phase_driver.{h,cpp}`, beside `phase_lock.{h,cpp}` and
+`rate_match.h`, which `maburplay` runs) via WASM exports. The offset it computes reaches the drone in the RCF
 `snr_off` field ([`docs/phase-lock.md`](https://github.com/gilankpam/mabur/blob/master/docs/phase-lock.md) "Wire"), sent by the core the page
 hosts (`GsEngine::set_snr_off` into `GsCore::set_snr_off`) — no `maburgs`
 process is involved. The page hands the core a

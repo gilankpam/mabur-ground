@@ -12,7 +12,7 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
     : io_(std::move(io)),
       lha_(link_health_cfg(cfg)),
       rx_(cfg, 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
-          {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: no streamed decode in the browser*/) {
+          {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: the engine hands out whole AUs, no streamed decode*/) {
              cur_ = Au{};
              cur_.pts_us = h.pts_us;
              cur_.sid = sid;

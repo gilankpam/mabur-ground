@@ -9,7 +9,7 @@
 
 namespace maburgs {
 
-struct EngineStats;   // web_gs.h
+struct EngineStats;   // gs_engine.h
 
 struct Engine {
   virtual ~Engine() = default;

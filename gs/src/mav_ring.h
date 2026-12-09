@@ -5,7 +5,7 @@
 // call, same as GsEngine's own single-threaded API.
 //
 // Two owners:
-//  - GsEngine's inbound buffer (web_gs.h): drained every tick() in
+//  - GsEngine's inbound buffer (gs_engine.h): drained every tick() in
 //    production, so its cap is just a backstop.
 //  - web_main.cpp's page bridge: the page may never call webgs_mav_take
 //    (no UI consumes MAVLink yet), and the drone's once-a-second

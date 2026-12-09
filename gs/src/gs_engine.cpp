@@ -69,7 +69,7 @@ maburgs::LinkHealthCfg link_health_cfg(const maburgs::Config& cfg) {
 
 namespace {
 const std::vector<maburgs::LinkCard*>& need_a_card(const std::vector<maburgs::LinkCard*>& cards) {
-  if (cards.empty()) throw std::invalid_argument("webgs: Gs mode needs a card");
+  if (cards.empty()) throw std::invalid_argument("GsEngine: Gs mode needs a card");
   return cards;
 }
 }  // namespace
@@ -103,7 +103,7 @@ GsEngine::~GsEngine() {
 maburgs::GsHost GsEngine::make_host_() {
   maburgs::GsHost h;
   h.video.begin_frame = [this](const mabur::framewire::FrameHdr& hdr, uint8_t sid,
-                               uint8_t /*nslices: no streamed decode in the browser*/) {
+                               uint8_t /*nslices: the engine hands out whole AUs, no streamed decode*/) {
     cur_ = Au{};
     cur_.pts_us = hdr.pts_us;
     cur_.sid = sid;
@@ -137,7 +137,7 @@ maburgs::GsHost GsEngine::make_host_() {
   h.msp_out = [this](const uint8_t* p, size_t n) {
     if (io_.on_msp) io_.on_msp(p, n);
   };
-  // The page's requests reach the core through GsEngine's methods, between passes.
+  // The host's requests reach the core through GsEngine's methods, between passes.
   h.poll_cal = [] {};
   h.poll_mav = [] {};
   h.poll_ctl = [](uint64_t) {};

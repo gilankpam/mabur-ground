@@ -1,5 +1,5 @@
 #pragma once
-// Spotter: the browser GS's passive mode. It receives the link another GS
+// Spotter: the in-process receive-only engine. It receives the link another GS
 // flies and transmits nothing: there is no send path by construction (it
 // holds no GsCore and never calls a card's send_control) and no rendezvous,
 // ladder or slotter exists.

@@ -1,13 +1,13 @@
 #pragma once
-// GsEngine: the browser ground station in GS mode (the passive mode is Spotter,
-// spotter.h). It is a host of maburgs::GsCore (gs/src/gs_core.h,
+// GsEngine: an in-process ground station in GS mode, for a host that is not
+// maburgs (the web page is one; the passive mode is Spotter, spotter.h). It is a host of maburgs::GsCore (gs/src/gs_core.h,
 // docs/gs-core.md), the link logic maburgs flies: the receive path, the
 // rendezvous, ladder, channel and hop wiring, NACK, demand refresh, the
 // MAVLink tunnel and the drone parameter client all live in the core. GsEngine
-// fills GsHost for the page -- whole AUs to EngineIo::on_au, MSP to the OSD
-// screen, MAVLink packets to a ring the page drains, the core's lines to
-// EngineIo::on_log -- and turns the page's requests into core calls between
-// passes. It has no link code of its own.
+// fills GsHost for its host -- whole AUs to EngineIo::on_au, MSP DisplayPort
+// snapshots to EngineIo::on_msp, MAVLink packets to a ring the host drains,
+// the core's lines to EngineIo::on_log -- and turns the host's requests into
+// core calls between passes. It has no link code of its own.
 //
 // Single-threaded API: every call from one thread, the core thread, on one
 // clock (core mono us) for the RX stamps and the pass calls. With
@@ -109,8 +109,8 @@ maburgs::LinkHealthCfg link_health_cfg(const maburgs::Config& cfg);
 std::optional<std::string> channel_width_error(const maburgs::Config& cfg, EngineMode mode,
                                                int start_ch, int width);
 
-// The page's relay stats fields, appended to each STATS line (keys as the
-// web relay client emits them; web/ui/src/lib/view.js reads them).
+// A relay card's stats as JSON fields (",relay_state":...), for a host to
+// append to its stats line (the web page's view.js reads these keys).
 std::string relay_stats_fields(const maburgs::RelayStatsIn& r);
 
 // Capture -> AU complete, core clock, from the drone's u32 pts and the
@@ -120,8 +120,8 @@ int64_t cap_to_complete_us(uint32_t pts32, uint64_t t_complete_us, int64_t pts_o
 
 struct EngineIo {
   std::function<void(Au&&)> on_au;
-  // Optional, both modes: one MSP OSD screen,
-  // at most every 30 ms. rows x cols cells, row-major, char | page << 8.
+  // Optional, both modes: one whole MSP DisplayPort snapshot (the byte
+  // sequence MspSink recovers), as it arrives; the host renders it.
   std::function<void(const uint8_t* p, size_t n)> on_msp;
   // Gs: the core's lines ("maburgs channel: ...", "maburgs hop: ...",
   // "maburgs: ..."), exact text as maburgs prints them, minus its 1 Hz
