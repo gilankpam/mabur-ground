@@ -61,10 +61,20 @@ bool DebugSession::rotate() {
   const std::string keep_dir = dir_;
   const int keep_idx = index_;
   rejoined_ = false;
-  if (allocate_(root_, marker_)) return true;
+  if (allocate_(root_, marker_)) {
+    held_link_ = true;
+    return true;
+  }
   dir_ = keep_dir;
   index_ = keep_idx;
   return false;
+}
+
+bool DebugSession::claim_link() {
+  if (!ok_) return false;
+  const bool held = held_link_;
+  held_link_ = true;
+  return held;
 }
 
 bool DebugSession::enable() {
@@ -82,6 +92,7 @@ void DebugSession::disable() {
   index_ = 0;
   ok_ = false;
   rejoined_ = false;
+  held_link_ = false;
 }
 
 bool DebugSession::adopt_marker_(const char* marker_path) {
@@ -92,6 +103,7 @@ bool DebugSession::adopt_marker_(const char* marker_path) {
   dir_ = m;
   index_ = idx;
   rejoined_ = true;
+  held_link_ = true;
   ok_ = true;
   return true;
 }
@@ -152,6 +164,7 @@ bool DebugSession::allocate_(const std::string& root, const char* marker_path) {
   dir_ = dir;
   index_ = next_idx;
   ok_ = true;
+  held_link_ = false;
   return true;
 }
 

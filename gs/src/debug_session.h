@@ -35,11 +35,19 @@ class DebugSession {
   // inside one boot). Callers open their files in APPEND mode either way;
   // this is for the stderr line only.
   bool rejoined() const { return rejoined_; }
-  // Start a new session in place (drone restart = new flight): allocates
-  // the next NNNN under the same root and rewrites the marker, exactly as a
-  // fresh start does, without a process restart. On failure ok() reads
-  // false and dir() is unchanged; the caller keeps logging where it was.
+  // Start a new session in place (a new link session): allocates the next
+  // NNNN under the same root and rewrites the marker, exactly as a fresh
+  // start does, without a process restart. The new directory holds the link
+  // that caused the rotation. On failure ok() reads false and dir() is
+  // unchanged; the caller keeps logging where it was.
   bool rotate();
+  // Records that a link session started in the current directory. True
+  // when the directory already held one, and the caller then rotate()s;
+  // false for its first link, or when !ok(). A directory opened at startup
+  // or by enable() has held none, so the first link after boot shares it
+  // with the boot channel scan. A rejoined directory already held the
+  // previous process's link.
+  bool claim_link();
 
   // Opens a session in place when the caller was constructed with
   // enable=false (a live `debug_log.enable` flip). No-op returning true
@@ -60,6 +68,7 @@ class DebugSession {
   std::string root_;
   const char* marker_ = nullptr;
   bool rejoined_ = false;
+  bool held_link_ = false;
 };
 
 }  // namespace maburgs
