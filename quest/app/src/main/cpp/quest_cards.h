@@ -17,8 +17,8 @@ struct QuestCardPick {
 inline QuestCardPick pick_cards(maburgs::EngineMode mode, const std::vector<int>& fds,
                                 bool relay_configured) {
   if (mode == maburgs::EngineMode::Gs) return {fds, relay_configured};
-  if (!fds.empty()) return {{fds.front()}, false};
-  return {{}, relay_configured};
+  if (relay_configured || fds.empty()) return {{}, relay_configured};
+  return {{fds.front()}, false};
 }
 
 // A granted card that fails to open fails the session, naming the card
@@ -28,7 +28,7 @@ inline std::string card_open_failure(const std::vector<std::string>& open_errors
   for (size_t i = 0; i < open_errors.size(); ++i) {
     if (open_errors[i].empty()) continue;
     const std::string& e = open_errors[i];
-    return "USB card " + std::to_string(i + 1) + " failed to open: " + (e == "no device" ? "no RTL card" : e);
+    return "USB card " + std::to_string(i + 1) + " failed to open: " + e;
   }
   return "";
 }

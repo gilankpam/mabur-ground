@@ -512,9 +512,11 @@ one radio and the page blocks the pick with `radioBlocker`, `logic.mjs`).
 USB + relay asks for a card grant, probes the relay, then passes `--relay
 <addr> --usb` to the core (`Session.connect({relay, usb})`). The glue opens
 every granted card-vendor device, so a second card is added with the
-**Add USB card (N granted)** button, shown whenever the pick includes USB
-and one card is already granted; it reopens the WebUSB chooser (closing it
-without a pick is ignored) and recounts. The relay is a TP-Link CPE510
+**Add USB card (N granted)** button, shown in Ground station mode whenever
+the pick includes USB and one card is already granted; it reopens the
+WebUSB chooser (closing it without a pick is ignored) and recounts. The
+count also follows WebUSB `connect`/`disconnect` events, so a card granted
+on an earlier visit counts once it is plugged in. The relay is a TP-Link CPE510
 running `mabur-relay` protocol v4 (`docs/cpe510-relay.md`), reached over
 WebSocket instead of a locally plugged-in card: the **CPE relay** pick
 alone needs no card chooser and no WebUSB grant.

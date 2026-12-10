@@ -358,8 +358,12 @@
     document.addEventListener('visibilitychange', onVis);
     const onWinErr = (e) => { if (isWindowWorkerFailure(e)) session.fail(WORKER_FAILED); };
     window.addEventListener('error', onWinErr);
+    // A card granted on an earlier visit counts once it is plugged in.
+    navigator.usb?.addEventListener('connect', checkUsbGranted);
+    navigator.usb?.addEventListener('disconnect', checkUsbGranted);
     return () => { clearInterval(iv); ro.disconnect(); clearTimeout(copyTimer); document.removeEventListener('fullscreenchange', onFsChange);
-      document.removeEventListener('visibilitychange', onVis); window.removeEventListener('error', onWinErr); wake.set(false); };
+      document.removeEventListener('visibilitychange', onVis); window.removeEventListener('error', onWinErr); wake.set(false);
+      navigator.usb?.removeEventListener('connect', checkUsbGranted); navigator.usb?.removeEventListener('disconnect', checkUsbGranted); };
   });
 </script>
 

@@ -95,6 +95,22 @@ class UsbCardHelper(
                 UsbManager.ACTION_USB_DEVICE_ATTACHED,
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     Log.i(TAG, "USB broadcast ${intent.action}; ${describeAllAttached()}")
+                    // A card unplugged mid-prompt may never get its answer: count it as
+                    // denied, or every later Connect is refused as "already in progress".
+                    if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                        val dev = if (Build.VERSION.SDK_INT >= 33) {
+                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                        }
+                        if (resultBelongsTo(pendingName, dev?.deviceName)) {
+                            val cb = pendingPerm
+                            pendingPerm = null
+                            pendingName = null
+                            cb?.invoke(false)
+                        }
+                    }
                     notifyCurrent()
                 }
             }

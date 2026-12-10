@@ -12,7 +12,7 @@ mabur commit it pins at `third_party/mabur`. Flashing and upgrading a board:
 
 | | built on | lands in | who can download | kept |
 |---|---|---|---|---|
-| **Snapshot** | a push to master touching `gs/`, `firmware/`, the mabur pin, `tools/release.py`, `tools/maburtop.py` or the workflow | the `snapshot` pre-release, replaced each time | anyone | until the next build |
+| **Snapshot** | a push to master touching `gs/`, `firmware/`, the mabur pin, `tools/release.py`, `tools/maburtop.py`, `quest/`, `web/ui/` (both in the Quest APK) or the workflows | the `snapshot` pre-release, replaced each time | anyone | until the next build |
 | **Release** | a pushed `v*` tag | a permanent GitHub release, marked Latest | anyone | forever |
 | **Test build** | the `build-images` label put on a PR (or a manual run, `gh workflow run firmware.yml --ref <branch>`) | the run's artifacts, listed by one comment on the PR (edited per run) | anyone logged in to GitHub | 14 days |
 

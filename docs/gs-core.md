@@ -196,6 +196,17 @@ cards out, through `GsEngine::Opts::reopen`; the roster's log lines reach
 rows of the stats snapshot are copied by `card_rows.h`, shared by
 `fill_stats` and the spotter.
 
+A host whose session ends on card loss (the web glue, the Quest) runs
+`CardLoss` beside the roster (`gs/src/card_loss.h`). A USB card is lost
+while it is not alive; a relay only after it was once owned, and then only
+on `Lost`, `Taken` or `Refused` (a retune's not-tuned window is not a
+loss). It logs `card <i> lost (<why>)` once per loss while another card
+lives and `card <i> back` once the card is healthy again; when every card
+is lost at once the host ends the session with the last loss's message.
+`roster_stats_fields` in the same header writes the roster's part of the
+stats line (`radio`, each relay's fields, the first USB card's
+`usb_p99_us`/`usb_max_us`/`txfail`) for both hosts.
+
 With `opts.threaded` the core owns three threads, all created by
 `ChannelCore`: the scout thread (the boot scout), the in-flight thread (the
 in-flight hop's dwells), both of which retune cards and sleep through

@@ -32,7 +32,7 @@
     <input class="addr" type="text" value={relayAddr} disabled={busy} spellcheck="false" aria-label="CPE relay address"
       placeholder="10.83.11.1" oninput={(e) => onRelayAddr(e.currentTarget.value)} />
   {/if}
-  {#if radio !== 'relay' && usbCount >= 1}
+  {#if mode === 'gs' && radio !== 'relay' && usbCount >= 1}
     <button class="btn" type="button" onclick={onAddUsb} disabled={busy}>Add USB card ({usbCount} granted)</button>
   {/if}
   {#if blocker}<span class="msg warn">{blocker}</span>{/if}

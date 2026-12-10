@@ -23,7 +23,7 @@ export function flatten(s) {
     drone_rc_version: l?.drone_rc_version, key_fp: l?.key_fp, channel: l?.channel,
     mcs: l?.op?.mcs, bw: l?.op?.bw, rung: l?.ctl ? l.ctl.rung.idx : -1, probe: l?.probe?.state,
     pre_fec_loss: l?.pre_fec_loss, residual: l?.residual_loss,
-    rtt_ms: l?.rtt?.ms, rtt_min_ms: l?.rtt?.min_ms, pts_off_us: l?.rtt?.pts_off_us,
+    rtt_ms: l?.rtt?.ms, rtt_min_ms: l?.rtt?.min_ms,
     scan_state: spot ? null : s.scan?.state, scan_rounds: s.scan?.rounds, scan_pick: s.scan?.pick,
     hop: spot ? null : s.hop,
     uplink_pct: d?.rcf?.delivery_pct ?? null, uplink: d?.rcf?.uplink ?? 'none',

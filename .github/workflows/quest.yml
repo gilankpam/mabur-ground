@@ -91,7 +91,9 @@ jobs:
       - name: Build debug APK
         if: ${{ !inputs.signed }}
         working-directory: mabur-ground/quest
-        run: gradle assembleDebug -PskipUiBuild=true --no-daemon
+        run: |
+          gradle testDebugUnitTest -PskipUiBuild=true --no-daemon
+          gradle assembleDebug -PskipUiBuild=true --no-daemon
 
       - name: Build signed release APK
         if: ${{ inputs.signed }}

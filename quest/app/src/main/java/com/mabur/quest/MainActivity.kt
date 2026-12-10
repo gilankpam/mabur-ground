@@ -384,20 +384,6 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
         }
     }
 
-    private fun mapCoreError(reason: String): String = when {
-        reason.startsWith("USB card ") -> reason
-        reason.contains("no RTL card") -> "No RTL8812EU/8812AU/8812CU/8821AU card found — plug it in via USB-C and press Connect."
-        reason.contains("claim failed") -> "Card busy or permission denied. Replug the dongle and press Connect."
-        reason.contains("card lost") -> "Card lost (unplugged?). Press Connect to restart."
-        reason.contains("unsupported chip") -> "Unsupported card chip."
-        reason.contains("relay unreachable") -> "CPE relay not reachable — check Wi-Fi and the relay address, then press Connect."
-        reason.contains("relay owned") -> "CPE relay is owned by another client. Stop it, wait 2 s, then press Connect."
-        reason.contains("relay cannot tune") -> "CPE relay could not tune to this channel/width."
-        reason.contains("relay lost") -> "CPE relay connection lost. Press Connect to restart."
-        reason.contains("relay taken") -> "Another client took over the CPE relay."
-        else -> reason
-    }
-
     // ---- SettingsPanelView.HostActions ----
 
     override fun connect(mode: String, ch: Int, w: Int, overlayToml: String, relay: String) {
@@ -687,4 +673,27 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("mabur stats", text))
     }
+}
+
+// "USB card N failed to open: <why>" keeps its card name; <why> maps like any error.
+internal fun mapCoreError(reason: String): String {
+    val m = Regex("^(USB card \\d+) failed to open: (.*)$").find(reason)
+    if (m != null) {
+        val why = m.groupValues[2]
+        val hint = mapCoreReason(why)
+        return if (hint == why) reason else "${m.groupValues[1]}: $hint"
+    }
+    return mapCoreReason(reason)
+}
+
+private fun mapCoreReason(reason: String): String = when {
+    reason.contains("claim failed") -> "Card busy or permission denied. Replug the dongle and press Connect."
+    reason.contains("card lost") -> "Card lost (unplugged?). Press Connect to restart."
+    reason.contains("unsupported chip") -> "Unsupported card chip."
+    reason.contains("relay unreachable") -> "CPE relay not reachable — check Wi-Fi and the relay address, then press Connect."
+    reason.contains("relay owned") -> "CPE relay is owned by another client. Stop it, wait 2 s, then press Connect."
+    reason.contains("relay cannot tune") -> "CPE relay could not tune to this channel/width."
+    reason.contains("relay lost") -> "CPE relay connection lost. Press Connect to restart."
+    reason.contains("relay taken") -> "Another client took over the CPE relay."
+    else -> reason
 }

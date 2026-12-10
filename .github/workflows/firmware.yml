@@ -26,6 +26,10 @@ on:
       - 'tools/release.py'
       - 'tools/maburtop.py'
       - '.github/workflows/firmware.yml'
+      # The snapshot also ships the Quest APK.
+      - 'quest/**'
+      - 'web/ui/**'
+      - '.github/workflows/quest.yml'
   pull_request:
     types: [labeled]
   workflow_dispatch:

@@ -24,6 +24,7 @@
 #include "cal_plan.h"
 #include "cal_session.h"
 #include "cal_wiring.h"
+#include "card_loss.h"
 #include "config.h"
 #include "drone_ident.h"
 #include "json.hpp"
@@ -949,11 +950,7 @@ void QuestGsEngine::run(StartOpts opts) {
   uint32_t paramSeqSeen = gs ? gs->params()->seq() : 0;
   if (cb_.onParams) cb_.onParams(maburgs::params_json(gs ? gs->params() : nullptr, nowUs() / 1000));
 
-  // Per card: Health::Owned seen on a relay; this pass's lost message.
-  std::vector<char> owned(cards.size(), 0);
-  std::vector<const char*> lostMsg(cards.size(), nullptr);
-  std::vector<char> down(cards.size(), 0);
-  size_t lastDown = 0;
+  maburgs::CardLoss loss(cards.size());
   std::vector<mabur::node::RxBody> batch;
   uint64_t nextStatUs = nowUs() + 1'000'000;
   uint64_t nextHudUs = nowUs();
@@ -1360,43 +1357,10 @@ void QuestGsEngine::run(StartOpts opts) {
       nextHudUs = tNow;
     }
 
-    // A card is lost while its test says so, re-evaluated every pass; the
-    // session ends when every card is lost at once and the batch is empty.
-    size_t nLost = 0;
-    for (size_t i = 0; i < cards.size(); ++i) {
-      const char* lost = nullptr;
-      bool healthy = false;
-      if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(cards[i].get())) {
-        const auto h = rcard->health();
-        if (h == maburgs::RemoteCard::Health::Owned) owned[i] = 1;
-        healthy = h == maburgs::RemoteCard::Health::Owned;
-        // After ownership Lost is fatal, and Taken or Refused means another
-        // client holds the relay; TuneFailed reads true during a hop's retune.
-        if (owned[i]) {
-          switch (h) {
-            case maburgs::RemoteCard::Health::Lost: lost = "relay lost"; break;
-            case maburgs::RemoteCard::Health::Taken:
-            case maburgs::RemoteCard::Health::Refused: lost = "relay taken by another client"; break;
-            default: break;
-          }
-        }
-      } else {
-        healthy = cards[i]->alive();
-        if (!healthy) lost = "card lost";
-      }
-      lostMsg[i] = lost;
-      if (lost) ++nLost;
-      if (lost && !down[i]) {
-        down[i] = 1;
-        lastDown = i;
-        LOGE("card %zu lost (%s)", i, lost);
-      } else if (!lost && down[i] && healthy) {
-        down[i] = 0;
-        LOGI("card %zu back", i);
-      }
-    }
-    if (nLost == cards.size() && batch.empty()) {
-      if (cb_.onError) cb_.onError(lostMsg[lastDown]);
+    // The session ends when every card is lost at once and the batch is empty.
+    loss.pass(cards, [](const std::string& m) { LOGI("%s", m.c_str()); });
+    if (loss.all_lost() && batch.empty()) {
+      if (cb_.onError) cb_.onError(loss.reason());
       errorExit = true;
       break;
     }
@@ -1418,26 +1382,6 @@ void QuestGsEngine::run(StartOpts opts) {
                     "\"lrec_err\":%d,\"lrec_name\":\"%s\"",
                     static_cast<unsigned long long>(q.dropped()), lst,
                     static_cast<unsigned long long>(dvr.bytes()), lrecErr, curLrecName.c_str());
-      // "radio" once per line: a JSON object keeps only the last of a repeated key.
-      std::string relayFields;
-      for (auto& c : cards) {
-        if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(c.get())) {
-          if (const auto r = rcard->relay_stats()) relayFields += maburgs::relay_stats_fields(*r);
-        }
-      }
-      std::string extra2 = std::string(",\"radio\":\"") +
-                           (pick.relay ? (nUsb > 0 ? "usb+relay" : "relay") : "usb") + "\"" +
-                           relayFields;
-      if (nUsb > 0) {
-        auto* fe = static_cast<maburgs::RadioFrontend*>(cards[0].get());
-        int64_t p99 = 0, mx = 0;
-        fe->take_usb_late(p99, mx);
-        char b[160];
-        std::snprintf(b, sizeof b, ",\"usb_p99_us\":%lld,\"usb_max_us\":%lld,\"txfail\":%llu",
-                      static_cast<long long>(p99), static_cast<long long>(mx),
-                      static_cast<unsigned long long>(fe->tx_fail()));
-        extra2 += b;
-      }
       VideoMetricsSnapshot vm;
       {
         std::lock_guard<std::mutex> lk(metricsMu_);
@@ -1447,7 +1391,7 @@ void QuestGsEngine::run(StartOpts opts) {
           vm, colortrans_.load(std::memory_order_relaxed), phase,
           phaseLock_.load(std::memory_order_relaxed), isGs,
           displayHz_.load(std::memory_order_relaxed));
-      const std::string line = j + extra + extra2 + qv + "}";
+      const std::string line = j + extra + maburgs::roster_stats_fields(cards) + qv + "}";
 
       maburplay::GsSnapshot snap{};
       if (maburplay::parse_gs_snapshot(line.data(), line.size(), &snap)) lastSnap = std::move(snap);
