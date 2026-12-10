@@ -1193,6 +1193,10 @@ in whichever `dvr.mode` is configured:
   logs `maburplay: rec: ROLL (<path>)`. The web GS's local recording
   rolls the same way, naming the new file `<name>-rN.mp4` and resuming
   at the next sync point (`docs/web-gs.md`, "Local (`web`) target").
+  In `maburplay`, raw mode also writes companion `record-NNNN.osd`
+  (Walksnail/`msposd`-compatible FC DisplayPort grid) and `record-NNNN.srt`
+  (GS link/video telemetry) sidecar files alongside each MP4, rolling and
+  closing with it.
   Older raw files that open on a non-IRAP need repair — see
   [`docs/findings/2026-09-29-web-gs-raw-dvr-irap-sync.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-09-29-web-gs-raw-dvr-irap-sync.md).
 - **burned** re-encodes what the display scans out, with the OSD burnt

@@ -33,6 +33,7 @@
 #include "mabur/cal_park.h"
 #include "mabur/config_params.h"
 #include "mabur/param_value.h"
+#include "mabur/osd_rec.h"
 #include "mabur/raw_dvr.h"
 #include "mabur/sha256.h"
 #include "osd_source.h"
@@ -103,6 +104,9 @@ class AsyncDvr {
     }
 
     dvr_.set_next_sink([this](std::string* outPath) -> std::unique_ptr<mabur::DvrSink> {
+      const uint64_t nowMs = nowUs() / 1000;
+      sidecar_.close(nowMs, /*durable=*/true);
+      lastFrags_ = 0;
       const uint64_t sealedBytes = dvr_.last_sealed_bytes();
       std::string prevName;
       std::string nextName;
@@ -130,6 +134,8 @@ class AsyncDvr {
       std::lock_guard<std::mutex> lk(mu_);
       stopReq_ = false;
       queue_.clear();
+      osdQueue_.clear();
+      srtQueue_.clear();
       bytes_.store(0, std::memory_order_relaxed);
       err_.store(lrecErrCode(dvr_), std::memory_order_relaxed);
       state_.store(static_cast<int>(dvr_.state()), std::memory_order_relaxed);
@@ -150,6 +156,32 @@ class AsyncDvr {
     cv_.notify_one();
   }
 
+  void onOsd(int rows, int cols, const uint16_t* cells, uint64_t nowMs) {
+    if (rows <= 0 || cols <= 0 || !cells) return;
+    OsdItem item;
+    item.rows = rows;
+    item.cols = cols;
+    item.nowMs = nowMs;
+    item.cells.assign(cells, cells + static_cast<size_t>(rows) * static_cast<size_t>(cols));
+    std::lock_guard<std::mutex> lk(mu_);
+    latestOsd_ = item;
+    haveLatestOsd_ = true;
+    if (!active_.load(std::memory_order_acquire) || stopReq_) return;
+    if (osdQueue_.size() >= 128) osdQueue_.pop_front();
+    osdQueue_.push_back(std::move(item));
+    cv_.notify_one();
+  }
+
+  void onSrt(const std::string& line, uint64_t nowMs) {
+    if (line.empty()) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    latestSrt_ = line;
+    if (!active_.load(std::memory_order_acquire) || stopReq_) return;
+    if (srtQueue_.size() >= 64) srtQueue_.pop_front();
+    srtQueue_.push_back(SrtItem{nowMs, line});
+    cv_.notify_one();
+  }
+
   void stop(std::string& outName, uint64_t& outBytes, int& outErr) {
     if (!active_.exchange(false, std::memory_order_acq_rel) && !worker_.joinable()) {
       outName.clear();
@@ -163,6 +195,8 @@ class AsyncDvr {
       cv_.notify_all();
     }
     if (worker_.joinable()) worker_.join();
+    sidecar_.close(nowUs() / 1000, /*durable=*/true);
+    lastFrags_ = 0;
     outErr = lrecErrCode(dvr_);
     outBytes = dvr_.bytes();
     {
@@ -172,7 +206,11 @@ class AsyncDvr {
     }
     const std::string rawPath = dvr_.path();
     dvr_.stop();
-    if (outBytes == 0 && !rawPath.empty()) std::remove(rawPath.c_str());
+    if (outBytes == 0 && !rawPath.empty()) {
+      std::remove(rawPath.c_str());
+      std::remove(mabur::replace_file_ext(rawPath, ".osd").c_str());
+      std::remove(mabur::replace_file_ext(rawPath, ".srt").c_str());
+    }
     state_.store(static_cast<int>(mabur::RawDvr::State::Off), std::memory_order_relaxed);
   }
 
@@ -193,29 +231,92 @@ class AsyncDvr {
     uint64_t ptsUs = 0;
     bool complete = false;
   };
+  struct OsdItem {
+    uint64_t nowMs = 0;
+    int rows = 0;
+    int cols = 0;
+    std::vector<uint16_t> cells;
+  };
+  struct SrtItem {
+    uint64_t nowMs = 0;
+    std::string line;
+  };
 
   void loop() {
     while (true) {
-      Item item;
+      std::deque<Item> items;
+      std::deque<OsdItem> osds;
+      std::deque<SrtItem> srts;
+      OsdItem cachedOsd;
+      bool haveOsd = false;
+      std::string cachedSrt;
       {
         std::unique_lock<std::mutex> lk(mu_);
-        cv_.wait(lk, [&] { return stopReq_ || !queue_.empty(); });
-        if (queue_.empty() && stopReq_) break;
-        item = std::move(queue_.front());
-        queue_.pop_front();
+        cv_.wait(lk, [&] {
+          return stopReq_ || !queue_.empty() || !osdQueue_.empty() || !srtQueue_.empty();
+        });
+        if (queue_.empty() && osdQueue_.empty() && srtQueue_.empty() && stopReq_) break;
+        items.swap(queue_);
+        osds.swap(osdQueue_);
+        srts.swap(srtQueue_);
+        haveOsd = haveLatestOsd_;
+        if (haveOsd) cachedOsd = latestOsd_;
+        cachedSrt = latestSrt_;
       }
-      dvr_.feed(item.data.data(), item.data.size(), item.ptsUs, item.complete);
-      bytes_.store(dvr_.bytes(), std::memory_order_relaxed);
-      err_.store(lrecErrCode(dvr_), std::memory_order_relaxed);
-      state_.store(static_cast<int>(dvr_.state()), std::memory_order_relaxed);
+
+      if (!sidecar_.is_open()) {
+        if (haveOsd) sidecar_.on_osd(cachedOsd.rows, cachedOsd.cols, cachedOsd.cells.data(), cachedOsd.nowMs);
+        if (!cachedSrt.empty()) sidecar_.on_srt(cachedSrt, nowUs() / 1000);
+      }
+
+      for (const Item& item : items) {
+        dvr_.feed(item.data.data(), item.data.size(), item.ptsUs, item.complete);
+        bytes_.store(dvr_.bytes(), std::memory_order_relaxed);
+        err_.store(lrecErrCode(dvr_), std::memory_order_relaxed);
+        state_.store(static_cast<int>(dvr_.state()), std::memory_order_relaxed);
+
+        const uint64_t nowMs = nowUs() / 1000;
+        if (dvr_.state() == mabur::RawDvr::State::Recording) {
+          if (!sidecar_.is_open() || dvr_.path() != sidecar_.mp4_path()) {
+            if (sidecar_.is_open()) sidecar_.close(nowMs, /*durable=*/true);
+            if (haveOsd) {
+              sidecar_.on_osd(cachedOsd.rows, cachedOsd.cols, cachedOsd.cells.data(), cachedOsd.nowMs);
+            }
+            if (!cachedSrt.empty()) sidecar_.on_srt(cachedSrt, nowMs);
+            sidecar_.open(dvr_.path(), nowMs);
+            lastFrags_ = dvr_.fragments();
+          }
+          if (dvr_.fragments() != lastFrags_) {
+            lastFrags_ = dvr_.fragments();
+            sidecar_.sync();
+          }
+        } else if (dvr_.state() == mabur::RawDvr::State::Error && sidecar_.is_open()) {
+          sidecar_.close(nowMs, /*durable=*/false);
+          lastFrags_ = 0;
+        }
+      }
+
+      for (const OsdItem& o : osds) {
+        sidecar_.on_osd(o.rows, o.cols, o.cells.data(), o.nowMs);
+      }
+      for (const SrtItem& s : srts) {
+        sidecar_.on_srt(s.line, s.nowMs);
+      }
     }
   }
 
   mabur::RawDvr dvr_;
+  mabur::RawSidecar sidecar_;
+  uint64_t lastFrags_ = 0;
   std::thread worker_;
   mutable std::mutex mu_;
   std::condition_variable cv_;
   std::deque<Item> queue_;
+  std::deque<OsdItem> osdQueue_;
+  std::deque<SrtItem> srtQueue_;
+  OsdItem latestOsd_;
+  bool haveLatestOsd_ = false;
+  std::string latestSrt_;
   std::string dirPath_;
   std::string baseName_;
   std::string curName_;
@@ -883,14 +984,14 @@ void QuestGsEngine::run(StartOpts opts) {
   maburplay::OsdSource osd;
   osd.feed_open();
   const auto emitScreen = [&] {
-    if (!cb_.onOsd) return;
     const mabur::MspScreen& sc = osd.screen();
     std::vector<uint16_t> cells(static_cast<size_t>(sc.rows()) * static_cast<size_t>(sc.cols()));
     for (int r = 0; r < sc.rows(); ++r)
       for (int c = 0; c < sc.cols(); ++c)
         cells[static_cast<size_t>(r) * static_cast<size_t>(sc.cols()) + static_cast<size_t>(c)] =
             sc.cell(r, c);
-    cb_.onOsd(sc.rows(), sc.cols(), cells.data());
+    dvr.onOsd(sc.rows(), sc.cols(), cells.data(), nowUs() / 1000);
+    if (cb_.onOsd) cb_.onOsd(sc.rows(), sc.cols(), cells.data());
   };
 
   maburgs::EngineIo io;
@@ -1496,6 +1597,47 @@ void QuestGsEngine::run(StartOpts opts) {
       }
     } else {
       vtxRecStartUs = 0;
+    }
+
+    {
+      mabur::GsSrtFields srtFields;
+      srtFields.channel = hud.channel;
+      srtFields.scan_auto = hud.scan_auto;
+      srtFields.hopped = hud.hopped;
+      srtFields.key_mismatch = hud.key_mismatch;
+      srtFields.version_mismatch = hud.version_mismatch;
+      srtFields.mcs = hud.mcs;
+      srtFields.bw = hud.bw;
+      srtFields.air_pct = hud.air_pct;
+      for (size_t i = 0; i < hud.cards.size() && i < static_cast<size_t>(maburplay::kMaxCards);
+           ++i) {
+        const auto& c = hud.cards[i];
+        srtFields.rssi_dbm.push_back(c.heard ? c.rssi_dbm : std::nullopt);
+        srtFields.snr_db.push_back(c.heard ? c.snr_db : std::nullopt);
+      }
+      srtFields.soc_temp_c = hud.soc_temp_c;
+      if (hud.uplink == maburplay::GsUplink::kDead) {
+        srtFields.uplink_dead = true;
+      } else if (hud.uplink == maburplay::GsUplink::kOk ||
+                 hud.uplink == maburplay::GsUplink::kLow ||
+                 hud.uplink == maburplay::GsUplink::kStale) {
+        srtFields.uplink_pct = hud.uplink_pct;
+      }
+      if (ps.mbps > 0.0 || ps.vid_w > 0) srtFields.mbps = ps.mbps;
+      srtFields.vid_w = ps.vid_w;
+      srtFields.vid_h = ps.vid_h;
+      if (ps.fps > 0.0 || ps.vid_w > 0) srtFields.fps = ps.fps;
+      srtFields.rate_mismatch = ps.rate_mismatch;
+      srtFields.src_hz = ps.src_hz;
+      srtFields.panel_hz = ps.panel_hz;
+      if (ps.fps > 0.0 || ps.jitter_ms > 0.0) srtFields.jitter_ms = ps.jitter_ms;
+      if (ps.lat_valid) {
+        srtFields.lat_p50_ms = ps.lat_p50_e2e_ms;
+        srtFields.lat_p99_ms = ps.lat_e2e_ms;
+      }
+      srtFields.pre_loss_pct = hud.pre_loss_pct;
+      srtFields.post_loss_pct = hud.post_loss_pct;
+      dvr.onSrt(mabur::format_gs_srt_line(srtFields), tNow / 1000);
     }
 
     cb_.onLinkStats(hud, false, ps);
