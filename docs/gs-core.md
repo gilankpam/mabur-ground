@@ -95,7 +95,7 @@ The host may set or clear `ctl`, `probe`, `fec` and `scan` at any time on
 the core thread, including from inside a `GsHost` callback: `maburgs`
 opens and closes its debug-log session from `poll_ctl` (a live
 `debug_log.enable`), inside `tick`, and rotates the open logs' files from
-`drone_restarted`, inside `on_rx`. The core reads the pointer on every use and
+`link_session_started`, inside `on_rx`. The core reads the pointer on every use and
 holds none across a callback. The host must null a pointer before it frees
 that log, and must never touch `logs` from another thread. `cal` is read
 only at construction.
@@ -108,7 +108,7 @@ and `sleep_ms`, see Threads):
 | Field | What it is |
 |---|---|
 | `video` | `FrameStream::Callbacks`: begin_frame, frame_data, end_frame, frame_tail |
-| `drone_restarted(from_seq, to_seq)` | fires when the Telem sequence jumps back by more than the detector's tolerance; the host rotates its log session |
+| `link_session_started()` | fires once per newly adopted drone `vtx_nonce`, the first link included; the host decides whether to rotate its log session |
 | `log(line)` | one line, no trailing newline |
 | `mav_to_peer(p, n)` | a MAVLink packet for the ground app |
 | `msp_out(p, n)` | an MSP datagram for the OSD |
@@ -128,9 +128,8 @@ new nonce and the video tail stays on. A longer silence (a `maburd` process
 restart is one) drops the link to BEACONING first: the video tail goes off,
 then on again when the new session opens, and a frame half assembled when
 the drone went silent never leaves as complete. Either way
-`drone_restarted` fires once, when the new drone's Telem sequence steps
-back by more than the detector's tolerance (`gs/src/drone_restart.h`); it
-is only that signal, the link does not act on it.
+`link_session_started` fires once, when the GS adopts the new drone's
+`vtx_nonce`; it is only that signal, the link does not act on it.
 
 `GsLogs`: `ctl`, `probe`, `fec`, `scan`, `cal` pointers, as above.
 
@@ -266,7 +265,8 @@ list because the core calls them through `GsLogs`.
   calibration to done, version mismatch (the update lane, the channel search
   stopping on the found drone), a dead card, live sets, log swaps between
   ticks and from inside `poll_ctl`, a drone restart inside and past
-  `link_lost_ms`, the unlinked core, the probe expectation per AU, and the
+  `link_lost_ms`, a fade inside the drone's failsafe keeping the link
+  session, the unlinked core, the probe expectation per AU, and the
   NACK: tagged requests under unrepairable loss, the counter over a
   same-nonce re-link and a new nonce, none with the switch off; and, on a
   one-card auto roster, a frame the scout's send gate drops left uncounted

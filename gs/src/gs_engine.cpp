@@ -141,7 +141,7 @@ maburgs::GsHost GsEngine::make_host_() {
     if (io_.on_au) io_.on_au(std::move(cur_));
     cur_ = Au{};
   };
-  h.drone_restarted = [](uint16_t, uint16_t) {};
+  h.link_session_started = [] {};
   h.log = [this](const std::string& line) {
     if (io_.on_log && line.rfind("stats:", 0) != 0) io_.on_log(line);
   };

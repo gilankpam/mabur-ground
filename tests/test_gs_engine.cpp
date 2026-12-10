@@ -329,10 +329,9 @@ TEST(every_host_callback_is_set) {
   CHECK(r.g->stats().sends > 0);
 }
 
-// A drone restart (its Telem sequence steps back past the detector's
-// tolerance) reaches the host's drone_restarted inside on_rx: the page has
-// no log session to rotate, but the core must carry on over it.
-TEST(a_drone_restart_reaches_the_host_and_the_core_carries_on) {
+// A drone's Telem sequence stepping back (a new maburd counts from 0) is
+// taken as the latest Telem, and the core carries on over it.
+TEST(a_tlm_seq_rewind_is_taken_and_the_core_carries_on) {
   GsRig r(40, true);
   r.tlm_seq = 500;                            // a drone that has flown a while
   r.link_up();

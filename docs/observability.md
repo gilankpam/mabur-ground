@@ -529,16 +529,20 @@ holding `flight.jsonl`, `ctl.log`, `probe.log`, `au.log`, `fec.log` and
   so a reboot starts a new session while a 2 s wrapper respawn rejoins the
   current one and appends (which is why a format-marker line can appear more
   than once in a file).
-- **A drone restart is a new flight.** When T_TELEM's `tlm_seq` steps
-  backwards by more than 100 (maburd restarts it from 0; a fade or
-  re-rendezvous keeps it climbing; `gs/src/drone_restart.h`) maburgs rotates
-  in place — next NNNN, marker rewritten, all six files reopened under it
+- **A new link session is a new directory.** When the GS adopts a new
+  drone `vtx_nonce` — a maburd restart, a maburgs restart, or a re-link after
+  the GS was silent for the drone's `failsafe_ms` (3 s by default) — maburgs
+  rotates in place — next NNNN, marker rewritten, all six files reopened under it
   with their format marker at the top — with no process restart and no video
   blink; maburplay's `lat.log` and `frame.log` follow the marker within 5 s. Cumulative
   sideport counters do NOT reset at a rotation (same maburgs process), so the
   new `flight.jsonl` starts at nonzero values; `flightreport.py` differences
-  within the file. A maburd crash-restart mid-flight therefore splits that
-  flight in two, by design.
+  within the file. A fade shorter than the drone's failsafe keeps the
+  nonce and the directory. The first link after boot, or after a live
+  `debug_log.enable`, stays in the directory opened then, so the boot
+  channel scan shares it with the flight it picked the channel for; a
+  wrapper respawn's rejoined directory rotates on its first link. A link
+  loss of 3 s or more mid-flight therefore splits that flight, by design.
 - **One clock.** Every file stamps CLOCK_MONOTONIC, so any two rows join
   directly.
 - **One writer thread.** All six maburgs files go through one writer thread

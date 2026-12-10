@@ -288,7 +288,7 @@ struct Rig {
   std::vector<std::string> lines;
   Rec rec;
   std::vector<std::vector<uint8_t>> to_peer;
-  int msp_out = 0, drone_restarts = 0;
+  int msp_out = 0, link_sessions = 0;
   std::vector<uint8_t> stored_channels;
 
   maburgs::GsHost host = make_host();
@@ -351,7 +351,7 @@ struct Rig {
     };
     h.video.end_frame = [this](bool c, const maburgs::AuLatMeta&) { rec.complete.push_back(c); };
     h.video.frame_tail = [](const uint8_t*, size_t) {};
-    h.drone_restarted = [this](uint16_t, uint16_t) { ++drone_restarts; };
+    h.link_session_started = [this] { ++link_sessions; };
     h.mav_to_peer = [this](const uint8_t* b, size_t n) { to_peer.emplace_back(b, b + n); };
     h.msp_out = [this](const uint8_t*, size_t) { ++msp_out; };
     h.poll_cal = [] {};
@@ -821,7 +821,7 @@ TEST(drone_restart_drops_the_half_frame_and_relinks) {
   REQUIRE(r.stats().in_session);
   r.feed_video(10);
   CHECK(r.rec.n_complete() > complete);  // video flows under the new session
-  CHECK(r.drone_restarts == 1);
+  CHECK(r.link_sessions == 2);  // link_up and the new drone
 }
 
 // A drone silent for longer than link_lost_ms (a maburd restart): the link
@@ -851,7 +851,22 @@ TEST(a_silent_drone_restart_drops_the_session_and_relinks) {
   CHECK(!r.rec.complete.back());
   r.feed_video(10);
   CHECK(r.rec.n_complete() > complete);  // video flows under the new session
-  CHECK(r.drone_restarts == 1);
+  CHECK(r.link_sessions == 2);  // link_up and the new drone
+}
+
+// A fade shorter than the drone's failsafe: the GS falls to BEACONING after
+// link_lost_ms, the drone stays LINKED and answers with the same vtx_nonce.
+TEST(a_short_fade_keeps_the_link_session) {
+  Rig r;
+  r.link_up();
+  REQUIRE(r.link_sessions == 1);
+  r.no_drone = true;
+  r.run_ms(1500);  // past link_lost_ms, inside the drone's failsafe_ms (3 s)
+  CHECK(!r.stats().in_session);
+  r.no_drone = false;
+  r.run_until([&] { return r.stats().in_session; }, 10000);
+  REQUIRE(r.stats().in_session);
+  CHECK(r.link_sessions == 1);
 }
 
 TEST(unlinked_core_only_beacons) {

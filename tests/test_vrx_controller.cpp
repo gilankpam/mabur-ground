@@ -254,6 +254,20 @@ TEST(peer_caps_known_tracks_telem_since_adoption) {
   CHECK(vrx.peer_caps() == 0 && vrx.peer_width() == 0);
 }
 
+// The session edge marks each newly adopted vtx_nonce once: a keep-alive ack
+// under the held nonce is not a new session.
+TEST(session_edge_fires_once_per_new_vtx_nonce) {
+  auto vrx = make();
+  CHECK(!vrx.take_session_edge());
+  link(vrx, 100, 0xBEEF0001);
+  CHECK(vrx.take_session_edge());
+  CHECK(!vrx.take_session_edge());
+  link(vrx, 200, 0xBEEF0001);  // keep-alive: same nonce
+  CHECK(!vrx.take_session_edge());
+  link(vrx, 300, 0xBEEF0002);  // a new drone session
+  CHECK(vrx.take_session_edge());
+}
+
 // A verified ack from a drone at another RC_VERSION: DISCs only, version
 // reported, no RCF.
 TEST(other_version_verified_ack_no_rcf_version_reported) {

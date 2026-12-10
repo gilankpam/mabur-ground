@@ -162,6 +162,10 @@ class VrxController {
   // vtx_nonce adoption; true once per arming, cleared by read.
   static constexpr int kMoveAfterRcfs = 5;
   bool take_move_edge() { const bool e = move_edge_; move_edge_ = false; return e; }
+  // A new link session: true once per NEW vtx_nonce adoption (a drone or GS
+  // restart, or a re-link after the drone's failsafe), cleared by read. A
+  // keep-alive ack under the held nonce does not set it.
+  bool take_session_edge() { const bool e = session_edge_; session_edge_ = false; return e; }
   // Test seam: arm the move edge as a LINKED Telem under a fresh vtx_nonce would.
   void test_set_move_edge() { move_edge_ = true; }
   // A parsed Telem (our version: only those parse): records its caps and
@@ -206,6 +210,7 @@ class VrxController {
   uint8_t agreed_channel_ = 0;
   bool move_armed_ = false;
   bool move_edge_ = false;
+  bool session_edge_ = false;
   int rcfs_since_adopt_ = 0;
   uint8_t hop_ch_ = 0;
   uint8_t hop_epoch_ = 0;

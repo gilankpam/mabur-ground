@@ -24,7 +24,6 @@
 #include "channel_core.h"
 #include "config.h"
 #include "drone_ident.h"
-#include "drone_restart.h"
 #include "frame_stream.h"
 #include "gs_host.h"
 #include "lat_window.h"
@@ -308,10 +307,6 @@ class GsCore {
   double last_probe_t_ms = vrx.ctl().last_probe_edge().t_ms;
   double last_penalty_t_ms = vrx.ctl().last_penalty().t_ms;
   double last_rung_log_ms = 0;
-  // Drone restart = new flight: the host rotates its debug-log session in
-  // place (host.drone_restarted). Detected from tlm_seq restarting
-  // (drone_restart.h); nothing else here resets.
-  maburgs::DroneRestartDetector drone_restart;
   // MAVLink tunnel (mav_tunnel.h): always built, the rc sink feeds it the
   // drone's T_MAV_UP frames (and T_MAV heard back) whether or not the endpoint is open. Its live
   // frames leave like an RCF: offered to the slotter, never during a
