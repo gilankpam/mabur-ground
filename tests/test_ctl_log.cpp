@@ -138,7 +138,7 @@ TEST(ctl_log_second_header_is_a_header_line) {
 }
 
 TEST(ctl_log_rotate_restates_the_latest_header) {
-  // A drone restart after a ladder swap opens the next session's file on
+  // A new link session after a ladder swap opens the next session's file on
   // the ladder the link runs now, not the one it booted with.
   std::string dir = "build_ctl_log_test_rehdr_a";
   std::string dir2 = "build_ctl_log_test_rehdr_b";

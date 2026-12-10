@@ -152,7 +152,7 @@ TEST(debug_session_enable_fails_cleanly_on_unwritable_root) {
 }
 
 TEST(rotate_allocates_next_index_and_moves_marker) {
-  // A drone restart mid-run starts a new flight: rotate() behaves like a
+  // A new link session mid-run starts a new directory: rotate() behaves like a
   // fresh allocation (next NNNN, marker rewritten last) without a process
   // restart, so the video tail never blinks.
   const std::string root = make_root("rotate");
@@ -170,6 +170,65 @@ TEST(rotate_allocates_next_index_and_moves_marker) {
   CHECK(is_dir(dir0));  // the old flight's directory is left alone
   CHECK(slurp(mk) == s.dir());
   CHECK(!s.rejoined());
+}
+
+namespace {
+// A fresh session in its own root, marker removed first.
+struct Fresh {
+  std::string root, mk;
+  explicit Fresh(const char* tag) : root(make_root(tag)), mk(marker_for(tag)) {
+    std::remove(mk.c_str());
+  }
+};
+}  // namespace
+
+TEST(claim_link_on_a_fresh_session_keeps_the_first_link) {
+  Fresh f("claim-fresh");
+  maburgs::DebugSession s(f.root, true, f.mk.c_str());
+  REQUIRE(s.ok());
+  CHECK(!s.claim_link());  // the boot directory keeps the first link
+  CHECK(s.claim_link());   // a second link in it asks for a rotation
+}
+
+TEST(claim_link_on_a_rejoined_session_rotates_at_once) {
+  Fresh f("claim-rejoin");
+  maburgs::DebugSession a(f.root, true, f.mk.c_str());
+  REQUIRE(a.ok());
+  maburgs::DebugSession b(f.root, true, f.mk.c_str());
+  REQUIRE(b.rejoined());
+  CHECK(b.claim_link());
+}
+
+TEST(claim_link_after_rotate_counts_the_rotating_link) {
+  Fresh f("claim-rotate");
+  maburgs::DebugSession s(f.root, true, f.mk.c_str());
+  REQUIRE(s.ok());
+  CHECK(!s.claim_link());
+  REQUIRE(s.rotate());
+  CHECK(s.claim_link());
+}
+
+TEST(claim_link_after_enable_keeps_the_next_link) {
+  Fresh f("claim-enable");
+  maburgs::DebugSession s(f.root, false, f.mk.c_str());
+  REQUIRE(s.enable());
+  CHECK(!s.claim_link());
+}
+
+TEST(claim_link_after_enable_during_a_link_rotates_on_the_next) {
+  // Turned on mid-link: the new directory takes that link's tail, so the
+  // next link session gets its own.
+  Fresh f("claim-enable-linked");
+  maburgs::DebugSession s(f.root, false, f.mk.c_str());
+  REQUIRE(s.enable(/*link_up=*/true));
+  CHECK(s.claim_link());
+}
+
+TEST(claim_link_on_a_disabled_session_is_false) {
+  Fresh f("claim-off");
+  maburgs::DebugSession s(f.root, false, f.mk.c_str());
+  CHECK(!s.claim_link());
+  CHECK(!s.claim_link());
 }
 
 MTEST_MAIN

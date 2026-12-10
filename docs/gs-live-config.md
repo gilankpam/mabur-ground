@@ -347,7 +347,7 @@ line (from the new controller's rung 0 to the restored index), so hop
 analysis, which pairs `hop_restore` lines with hop orders, never takes a
 swap for a hop's restore. The swap also re-arms the probe/penalty
 change-detect from the new controller's zeroed counters, so it writes no
-phantom row. A log rotation (a drone restart mid-flight) after a swap
+phantom row. A log rotation (a new link session) after a swap
 restates the swapped ladder's header in the new session file, not the
 boot one.
 

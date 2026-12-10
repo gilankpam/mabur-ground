@@ -278,9 +278,6 @@ void GsCore::rc_sink(uint8_t, const std::vector<uint8_t>& f, uint64_t us) {
     // so a bad frame leaves the last good telemetry (and its rx_ms stamp)
     // untouched rather than clobbering it with nullopt.
     if (auto t = mabur::rc::parse_telem(f.data(), f.size())) {
-      const uint16_t prev_seq = latest_telem.t ? latest_telem.t->tlm_seq : 0;
-      if (drone_restart.on_telem(t->tlm_seq, static_cast<double>(us) / 1000.0))
-        host.drone_restarted(prev_seq, t->tlm_seq);
       latest_telem.t = t;
       latest_telem.rx_ms = us / 1000;
       // LINKED telem = our first RCF verified and the drone is moving:
@@ -301,6 +298,7 @@ void GsCore::rc_sink(uint8_t, const std::vector<uint8_t>& f, uint64_t us) {
   };
   const bool was_found = link_found();
   vrx.on_rc_frame(f.data(), f.size(), static_cast<double>(us) / 1000.0);
+  if (vrx.take_session_edge()) host.link_session_started();
   // The link forms where the drone is found: on the tick the verified ack
   // opens a session or reveals another RC version, at the channel the ack
   // named (VrxController::agreed_channel(): the drone's own word, so a

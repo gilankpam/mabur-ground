@@ -51,6 +51,7 @@ void VrxController::on_rc_frame(const uint8_t* buf, size_t len, double now_ms) {
     rcfs_since_adopt_ = 0;
     move_armed_ = true;
     move_edge_ = false;
+    session_edge_ = true;
   }
 }
 

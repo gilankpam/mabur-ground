@@ -54,7 +54,9 @@ struct HostCounters {
 // also call (so they must be thread-safe); msp_out is copied on every msp_start.
 struct GsHost {
   FrameStream::Callbacks video;
-  std::function<void(uint16_t from_seq, uint16_t to_seq)> drone_restarted;
+  // Once per newly adopted drone vtx_nonce, the first link included, inside
+  // on_rx. The host decides whether to rotate its log session.
+  std::function<void()> link_session_started;
   std::function<void(const std::string& line)> log;  // one line, no trailing newline
   std::function<void(const uint8_t*, size_t)> mav_to_peer;  // a MAVLink packet to the ground app
   std::function<void(const uint8_t*, size_t)> msp_out;      // an MSP datagram to the OSD

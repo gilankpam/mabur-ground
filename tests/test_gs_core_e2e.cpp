@@ -288,7 +288,7 @@ struct Rig {
   std::vector<std::string> lines;
   Rec rec;
   std::vector<std::vector<uint8_t>> to_peer;
-  int msp_out = 0, drone_restarts = 0;
+  int msp_out = 0, link_sessions = 0;
   std::vector<uint8_t> stored_channels;
 
   maburgs::GsHost host = make_host();
@@ -323,6 +323,9 @@ struct Rig {
   // Knobs.
   uint8_t version = rc::RC_VERSION;  // both directions rewritten to it when not ours
   bool no_drone = false;
+  // A fade: nothing crosses the air either way, but the drone keeps running
+  // (its failsafe timer included).
+  bool fade = false;
   int host_reports_dead = -1;  // step() reports this card dead before begin_pass
   int mute_card = -1;          // the air reaches the GS on the other card only
   bool gs_deaf = false;        // nothing reaches the GS; the drone still hears it
@@ -351,7 +354,7 @@ struct Rig {
     };
     h.video.end_frame = [this](bool c, const maburgs::AuLatMeta&) { rec.complete.push_back(c); };
     h.video.frame_tail = [](const uint8_t*, size_t) {};
-    h.drone_restarted = [this](uint16_t, uint16_t) { ++drone_restarts; };
+    h.link_session_started = [this] { ++link_sessions; };
     h.mav_to_peer = [this](const uint8_t* b, size_t n) { to_peer.emplace_back(b, b + n); };
     h.msp_out = [this](const uint8_t*, size_t) { ++msp_out; };
     h.poll_cal = [] {};
@@ -389,7 +392,7 @@ struct Rig {
   // Whatever the drone puts on the air; nothing airs while a wall
   // measurement holds the radio.
   void drone_air(const std::vector<uint8_t>& f) {
-    if (wall.quiet) return;
+    if (wall.quiet || fade) return;
     to_gs.push_back(f);
   }
   // Drone frames at the version knob, as an older drone sends them.
@@ -429,7 +432,7 @@ struct Rig {
   // --- GS -> drone: maburd's RX gate, then the agent or the MAV thread ---
 
   void to_drone(std::vector<uint8_t> b, uint64_t now) {
-    if (no_drone) return;
+    if (no_drone || fade) return;
     if (version != rc::RC_VERSION) {
       const int t = rc::frame_type(b.data(), b.size());
       if (t == rc::T_DISC) b = rc_test::disc_at_version(b, version, cfg.link.key);
@@ -821,7 +824,7 @@ TEST(drone_restart_drops_the_half_frame_and_relinks) {
   REQUIRE(r.stats().in_session);
   r.feed_video(10);
   CHECK(r.rec.n_complete() > complete);  // video flows under the new session
-  CHECK(r.drone_restarts == 1);
+  CHECK(r.link_sessions == 2);  // link_up and the new drone
 }
 
 // A drone silent for longer than link_lost_ms (a maburd restart): the link
@@ -851,7 +854,47 @@ TEST(a_silent_drone_restart_drops_the_session_and_relinks) {
   CHECK(!r.rec.complete.back());
   r.feed_video(10);
   CHECK(r.rec.n_complete() > complete);  // video flows under the new session
-  CHECK(r.drone_restarts == 1);
+  CHECK(r.link_sessions == 2);  // link_up and the new drone
+}
+
+// A fade shorter than the drone's failsafe: the GS falls to BEACONING after
+// link_lost_ms, the drone stays LINKED and answers with the same vtx_nonce.
+TEST(a_short_fade_keeps_the_link_session) {
+  Rig r;
+  r.dcfg.link.failsafe_ms = 3000;  // the shipped default
+  r.replace_drone();
+  r.link_up();
+  r.run_until([&] { return r.agent->state() == RcAgent::State::LINKED; }, 5000);
+  REQUIRE(r.agent->state() == RcAgent::State::LINKED);
+  REQUIRE(r.link_sessions == 1);
+  r.fade = true;
+  r.run_ms(1500);  // past link_lost_ms, inside the drone's failsafe_ms
+  CHECK(!r.stats().in_session);
+  CHECK(r.agent->state() == RcAgent::State::LINKED);
+  r.fade = false;
+  r.run_until([&] { return r.stats().in_session; }, 10000);
+  REQUIRE(r.stats().in_session);
+  CHECK(r.link_sessions == 1);
+}
+
+// A fade past the drone's failsafe_ms: the drone drops its session, so the
+// same GS re-links under a fresh vtx_nonce, a new link session.
+TEST(a_fade_past_the_drone_failsafe_starts_a_new_link_session) {
+  Rig r;
+  r.dcfg.link.failsafe_ms = 3000;
+  r.replace_drone();
+  r.link_up();
+  r.run_until([&] { return r.agent->state() == RcAgent::State::LINKED; }, 5000);
+  REQUIRE(r.agent->state() == RcAgent::State::LINKED);
+  REQUIRE(r.link_sessions == 1);
+  r.fade = true;
+  r.run_ms(4000);
+  CHECK(!r.stats().in_session);
+  CHECK(r.agent->state() == RcAgent::State::FAILSAFE);
+  r.fade = false;
+  r.run_until([&] { return r.stats().in_session; }, 10000);
+  REQUIRE(r.stats().in_session);
+  CHECK(r.link_sessions == 2);
 }
 
 TEST(unlinked_core_only_beacons) {

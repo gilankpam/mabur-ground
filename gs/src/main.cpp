@@ -663,12 +663,13 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   };
   if (debug.ok()) open_debug_logs();
 
-  // Drone restart = new flight: rotate the debug-log session in place so
-  // each maburd start gets its own NNNN directory (ctl/probe/au/flight, and
-  // maburplay's lat.log follows the marker within 5 s). Detected from
-  // tlm_seq restarting (drone_restart.h); nothing else here resets.
-  auto rotate_session = [&](uint16_t from_seq, uint16_t to_seq) {
-    if (!debug.ok()) return;
+  // A new link session (a new drone vtx_nonce: a drone or GS restart, or a
+  // re-link after the drone's failsafe) gets its own NNNN directory
+  // (ctl/probe/au/flight, and maburplay's lat.log follows the marker within
+  // 5 s). The first link after boot keeps the startup directory, where the
+  // boot channel scan already logged.
+  auto rotate_session = [&] {
+    if (!debug.ok() || !debug.claim_link()) return;
     const std::string old_dir = debug.dir();
     if (!debug.rotate()) {
       std::fprintf(stderr, "debug-log: rotate failed, staying in %s\n",
@@ -682,12 +683,10 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     if (fec_log) fec_log->rotate(debug.dir());
     if (au_log) au_log->rotate(debug.dir());
     if (scan_log) scan_log->rotate(debug.dir());
-    std::fprintf(stderr,
-                 "debug-log: drone restart (tlm_seq %u -> %u): session %s -> %s\n",
-                 static_cast<unsigned>(from_seq), static_cast<unsigned>(to_seq),
+    std::fprintf(stderr, "debug-log: new link session: session %s -> %s\n",
                  old_dir.c_str(), debug.dir().c_str());
   };
-  host.drone_restarted = rotate_session;
+  host.link_session_started = rotate_session;
 
   auto start_msp = [&](const maburgs::MspCfg& m) {
     const int bp = m.symbol_size + static_cast<int>(mabur::sw::kSwHeaderLen);
@@ -726,7 +725,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       return true;
     }
     if (debug.ok()) return true;
-    if (!debug.enable()) {
+    const bool link_up =
+        core.vrx_controller().link_state() == maburgs::VrxState::SESSION;
+    if (!debug.enable(link_up)) {
       *err = "debug_log.dir " + cfg.debug_log.dir + " unusable";
       return false;
     }
