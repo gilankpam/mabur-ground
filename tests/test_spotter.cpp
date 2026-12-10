@@ -1,4 +1,4 @@
-// Spotter (web/src/spotter.h): the browser GS's passive mode on RxPath. Pins
+// Spotter (gs/src/spotter.h): the browser GS's passive mode on RxPath. Pins
 // its silence, the receive path, the drone-restart reset, the MSP OSD and
 // the channel follower on its one card.
 #include <cstdio>
@@ -13,9 +13,10 @@
 #include "mabur/msp_source.h"
 #include "mabur/sbi.h"
 #include "mtest.h"
+#include "osd_source.h"
 #include "spotter.h"
-#include "web_gs.h"
-using namespace webgs;
+#include "gs_engine.h"
+using namespace maburgs;
 
 namespace {
 // One body as its own batch: the drain stamp is the body's own.
@@ -62,15 +63,6 @@ std::vector<uint8_t> osd_blob(const std::string& text) {
   mabur::msp_append_message(s, mabur::MSP_CMD_DISPLAYPORT, &scr, 1);
   return s;
 }
-struct Pub {
-  int rows = 0, cols = 0;
-  std::vector<uint16_t> cells;
-};
-OsdScreen::PublishFn collect(std::vector<Pub>& out) {
-  return [&out](int r, int c, const uint16_t* p) {
-    out.push_back({r, c, std::vector<uint16_t>(p, p + static_cast<size_t>(r) * c)});
-  };
-}
 // The drone's MSP path for one screen: MspSource (defaults 1312/16 == the
 // bundle's [msp]) -> SBI/FEC bodies stamped at mono_us.
 std::vector<mabur::node::RxBody> msp_bodies(const std::string& text, uint64_t mono_us) {
@@ -86,7 +78,7 @@ std::vector<mabur::node::RxBody> msp_bodies(const std::string& text, uint64_t mo
 
 TEST(spotter_never_sends_over_lossy_replay) {
   int aus = 0;
-  Io io;
+  EngineIo io;
   io.on_au = [&](Au&&) { ++aus; };
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 0;
@@ -107,7 +99,7 @@ TEST(spotter_never_sends_over_lossy_replay) {
 // rate (mcs 4) the fixed op never names.
 TEST(spotter_loss_row_reads_real_loss) {
   auto run = [](int drop_every) {
-    Io io;
+    EngineIo io;
     io.on_au = [](Au&&) {};
     Spotter g(cfg(), 136, 40, {}, io, {});
     uint64_t t = 0;
@@ -120,24 +112,24 @@ TEST(spotter_loss_row_reads_real_loss) {
     return g.stats();
   };
   const auto lossy = run(7);
-  REQUIRE(lossy.pre_fec_loss.has_value());
-  REQUIRE(lossy.residual.has_value());
-  CHECK(*lossy.pre_fec_loss > 0.05);                   // ~1 in 7 bodies gone
+  REQUIRE(lossy.in.pre_fec_loss.has_value());
+  REQUIRE(lossy.in.residual_loss.has_value());
+  CHECK(*lossy.in.pre_fec_loss > 0.05);                   // ~1 in 7 bodies gone
   const auto clean = run(0);
-  REQUIRE(clean.pre_fec_loss.has_value());
-  REQUIRE(clean.residual.has_value());
-  CHECK(*clean.pre_fec_loss < 0.001);
-  CHECK(*clean.residual < 0.001);
+  REQUIRE(clean.in.pre_fec_loss.has_value());
+  REQUIRE(clean.in.residual_loss.has_value());
+  CHECK(*clean.in.pre_fec_loss < 0.001);
+  CHECK(*clean.in.residual_loss < 0.001);
   const auto heavy = run(2);                           // half gone: past what FEC repairs
-  REQUIRE(heavy.residual.has_value());
-  CHECK(*heavy.residual > 0.0);
+  REQUIRE(heavy.in.residual_loss.has_value());
+  CHECK(*heavy.in.residual_loss > 0.0);
 }
 
 // trunc_base: the sid-0 share of the truncated AUs, the
 // layer the NACK protects. Counted from the same AU-end the page sees.
 TEST(trunc_base_counts_sid0_truncations) {
   uint64_t base_trunc = 0, enh_trunc = 0;
-  Io io;
+  EngineIo io;
   io.on_au = [&](Au&& au) {
     if (!au.complete) ++(au.sid == 0 ? base_trunc : enh_trunc);
   };
@@ -158,14 +150,12 @@ TEST(trunc_base_counts_sid0_truncations) {
   REQUIRE(base_trunc > 0);
   REQUIRE(enh_trunc > 0);
   CHECK(g.stats().aus_truncated_base == base_trunc);
-  CHECK(g.stats().aus_truncated == base_trunc + enh_trunc);
-  CHECK(stats_json(g.stats()).find("\"trunc_base\":" + std::to_string(base_trunc)) !=
-        std::string::npos);
+  CHECK(g.stats().in.frames_truncated == base_trunc + enh_trunc);
 }
 
 // A spotter sends nothing and is never fed: no claim, whatever it hears.
 TEST(spotter_uplink_stays_none) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 1'000'000;
@@ -177,23 +167,23 @@ TEST(spotter_uplink_stays_none) {
     rx(g, rc_body(mabur::rc::pack_telem(tm), t += 1'000'000));
     g.tick(t);
   }
-  CHECK(g.stats().uplink == "none");
-  CHECK(!g.stats().uplink_pct);
+  CHECK(g.stats().in.uplink.state == maburgs::UplinkState::kNone);
+  CHECK(!g.stats().in.uplink.pct);
 }
 
 // A spotter has no send path to carry a record wish or an IDR request: the
-// calls do not exist on it (web_main makes them on a WebGs only).
+// calls do not exist on it (web_main makes them on a GsEngine only).
 template <class T>
 constexpr bool takes_vtx_rec = requires(T& t) { t.set_vtx_rec(true); };
 template <class T>
 constexpr bool takes_idr_requests = requires(T& t) { t.set_idr_requests(4u); };
 
 TEST(spotter_has_no_vtx_rec_call) {
-  static_assert(takes_vtx_rec<WebGs> && !takes_vtx_rec<Spotter>);
+  static_assert(takes_vtx_rec<GsEngine> && !takes_vtx_rec<Spotter>);
 }
 
 TEST(spotter_has_no_idr_request_call) {
-  static_assert(takes_idr_requests<WebGs> && !takes_idr_requests<Spotter>);
+  static_assert(takes_idr_requests<GsEngine> && !takes_idr_requests<Spotter>);
 }
 
 // Spotter has no tunnel to list parameters over: it has no ParamClient and
@@ -218,21 +208,20 @@ TEST(spotter_has_no_param_client) {
 // applied-op echo is not in Telem). Its mcs readout comes off the air
 // (spotter_mcs_is_base_stream_rx_mcs), never from a Telem.
 TEST(spotter_op_is_configured_width_no_mcs) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   g.tick(1'000'000);
-  CHECK(g.stats().bw == 40);
-  CHECK(g.stats().mcs == -1);
+  CHECK(g.stats().in.op.bw == 40);
+  CHECK(g.stats().in.op.mcs == -1);
   mabur::rc::Telem t;
   t.tlm_seq = 1;
   rx(g, rc_body(mabur::rc::pack_telem(t), 1'000'000));
   g.tick(1'000'000);
-  CHECK(g.stats().bw == 40);
-  CHECK(g.stats().mcs == -1);
-  CHECK(stats_json(g.stats()).find("drone_idr_gs") == std::string::npos);
+  CHECK(g.stats().in.op.bw == 40);
+  CHECK(g.stats().in.op.mcs == -1);
   Spotter g20(cfg(), 136, 20, {}, io, {});
-  CHECK(g20.stats().bw == 20);
+  CHECK(g20.stats().in.op.bw == 20);
 }
 
 // The spotter's MCS readout is read off the air: the RX-descriptor MCS of
@@ -241,10 +230,10 @@ TEST(spotter_op_is_configured_width_no_mcs) {
 // (255: legacy/VHT, or a relay frame without one) keeps the last value.
 // Display only: the spotter's link-health op stays width-only.
 TEST(spotter_mcs_is_base_stream_rx_mcs) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
-  CHECK(g.stats().mcs == -1);                          // nothing heard yet
+  CHECK(g.stats().in.op.mcs == -1);                          // nothing heard yet
   uint64_t t = 1'000'000;
   for (auto b : gen_bodies(20, 16.0, 0)) {
     const int sid = mabur::sbi_peek_stream_id(b.body.data(), b.body.size());
@@ -252,59 +241,58 @@ TEST(spotter_mcs_is_base_stream_rx_mcs) {
     b.mono_us += t;
     rx(g, b);
   }
-  CHECK(g.stats().mcs == 4);
+  CHECK(g.stats().in.op.mcs == 4);
   auto bodies = gen_bodies(2, 16.0, 0);
   mabur::node::RxBody base;
   for (auto& b : bodies)
     if (mabur::sbi_peek_stream_id(b.body.data(), b.body.size()) == 0) base = b;
   base.mcs = 2; base.crc_ok = false;                   // corrupt: ignored
   rx(g, base);
-  CHECK(g.stats().mcs == 4);
+  CHECK(g.stats().in.op.mcs == 4);
   base.mcs = 255; base.crc_ok = true;                  // unknown rate: ignored
   rx(g, base);
-  CHECK(g.stats().mcs == 4);
+  CHECK(g.stats().in.op.mcs == 4);
   base.mcs = 3;                                        // a real change lands
   rx(g, base);
-  CHECK(g.stats().mcs == 3);
+  CHECK(g.stats().in.op.mcs == 3);
 }
 
-TEST(drone_temp_from_telem_in_stats_json) {
-  Io io;
+TEST(drone_temp_from_telem_in_stats) {
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
-  CHECK(stats_json(g.stats()).find("\"drone_temp_c\":null") != std::string::npos);
+  CHECK(!g.stats().in.telem.has_value());
   mabur::rc::Telem t;
   t.tlm_seq = 1;   // soc_temp_c defaults to -128 = unavailable
   rx(g, rc_body(mabur::rc::pack_telem(t), 1'000'000));
   g.tick(1'000'000);
-  CHECK(stats_json(g.stats()).find("\"drone_temp_c\":null") != std::string::npos);
+  REQUIRE(g.stats().in.telem.has_value());
+  CHECK(g.stats().in.telem->soc_temp_c == -128);     // unavailable
   t.tlm_seq = 2;
   t.soc_temp_c = 67;
   rx(g, rc_body(mabur::rc::pack_telem(t), 2'000'000));
   g.tick(2'000'000);
-  CHECK(stats_json(g.stats()).find("\"drone_temp_c\":67") != std::string::npos);
+  CHECK(g.stats().in.telem->soc_temp_c == 67);
+  CHECK(g.stats().in.telem_rx_ms == 2000);
 }
 
-TEST(rec_status_from_telem_in_stats_json) {
-  Io io;
+TEST(rec_status_from_telem_in_stats) {
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
-  CHECK(!g.stats().rec_status.has_value());
-  CHECK(stats_json(g.stats()).find("\"rec_state\":null") != std::string::npos);
+  CHECK(!g.stats().in.telem.has_value());
   mabur::rc::Telem t;
   t.tlm_seq = 1;
   t.rec_status = static_cast<uint8_t>(2 | (5 << 2));   // Error, LowSpace
   rx(g, rc_body(mabur::rc::pack_telem(t), 1'000'000));
   g.tick(1'000'000);
-  REQUIRE(g.stats().rec_status.has_value());
-  const std::string j = stats_json(g.stats());
-  CHECK(j.find("\"rec_state\":2") != std::string::npos);
-  CHECK(j.find("\"rec_err\":5") != std::string::npos);
+  REQUIRE(g.stats().in.telem.has_value());
+  CHECK(g.stats().in.telem->rec_status == (2 | (5 << 2)));
 }
 
 TEST(spotter_drone_restart_resets_and_flows) {
   int n = 0;
-  Io io;
+  EngineIo io;
   io.on_au = [&](Au&&) { ++n; };
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 1'000'000;
@@ -323,50 +311,49 @@ TEST(spotter_drone_restart_resets_and_flows) {
   CHECK(g.stats().sends == 0);
 }
 
-TEST(spotter_msp_bodies_reach_on_osd) {
-  std::vector<Pub> pubs;
-  Io io;
+TEST(spotter_msp_bodies_reach_on_msp) {
+  std::vector<std::vector<uint8_t>> msp;
+  EngineIo io;
   io.on_au = [](Au&&) {};
-  io.on_osd = collect(pubs);
+  io.on_msp = [&](const uint8_t* p, size_t n) { msp.emplace_back(p, p + n); };
   Spotter g(cfg(), 136, 40, {}, io, {});
   const uint64_t t = 1'000'000;
   const auto bodies = msp_bodies("HELLO", t);
   REQUIRE(!bodies.empty());
   for (const auto& b : bodies) { rx(g, b); g.tick(t); }
-  REQUIRE(pubs.size() == 1);
-  CHECK(pubs[0].rows == 18);
-  CHECK(pubs[0].cells[0] == 'H');
-  CHECK(g.stats().osd_snaps == 1);
-  CHECK(g.stats().osd_screens == 1);
+  REQUIRE(msp.size() == 1);
+  maburplay::OsdSource s;
+  s.feed_open();
+  CHECK(s.feed(msp[0].data(), msp[0].size(), 1));
+  CHECK(s.screen().rows() == 18);
+  CHECK((s.screen().cell(0, 0) & 0xFF) == 'H');
   CHECK(g.stats().sends == 0);   // OSD never opens a send path in Spotter
-  const auto j = stats_json(g.stats());
-  CHECK(j.find("\"osd_snaps\":1") != std::string::npos);
-  CHECK(j.find("\"osd_screens\":1") != std::string::npos);
 }
+// Revert: the spotter's MSP sink not calling io_.on_msp -> msp is empty,
+// REQUIRE(msp.size() == 1) fires.
 
-TEST(msp_disabled_publishes_nothing) {
-  std::vector<Pub> pubs;
-  Io io;
+TEST(msp_disabled_hands_out_nothing) {
+  int n = 0;
+  EngineIo io;
   io.on_au = [](Au&&) {};
-  io.on_osd = collect(pubs);
+  io.on_msp = [&](const uint8_t*, size_t) { ++n; };
   auto c = cfg();
   c.msp.enable = false;
   Spotter g(c, 136, 40, {}, io, {});
   const uint64_t t = 1'000'000;
   for (const auto& b : msp_bodies("OFF", t)) { rx(g, b); g.tick(t); }
-  CHECK(pubs.empty());
-  CHECK(g.stats().osd_snaps == 0);
-  CHECK(g.stats().osd_screens == 0);
+  CHECK(n == 0);
 }
+// Revert: building the MspSink despite cfg.msp.enable == false -> n == 1.
 
-TEST(osd_without_on_osd_is_counted_not_crashing) {
-  // Replay/Node builds leave Io::on_osd unset.
-  Io io;
+TEST(msp_without_on_msp_does_not_crash) {
+  // Replay/Node builds leave EngineIo::on_msp unset.
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter g(cfg(), 136, 40, {}, io, {});
   const uint64_t t = 1'000'000;
   for (const auto& b : msp_bodies("X", t)) { rx(g, b); g.tick(t); }
-  CHECK(g.stats().osd_screens == 1);
+  CHECK(g.stats().sends == 0);
 }
 
 namespace {
@@ -382,7 +369,7 @@ struct SpotRig {
   explicit SpotRig(uint8_t start = 40) {
     c.radio.channels = {40, 64, 112, 144};
     card.ch = start; card.width_mhz = 40;
-    Io io;
+    EngineIo io;
     io.on_au = [this](Au&&) { ++aus; };
     g = std::make_unique<Spotter>(c, start, 40, std::vector<maburgs::LinkCard*>{&card}, io, Spotter::Opts{});
   }
@@ -429,7 +416,7 @@ TEST(spotter_roster_sweeps_from_start_and_retunes_the_card) {
   CHECK(r.card.calls.back() == "retune 64");
   r.ticks(15);
   CHECK(r.card.ch == 112);
-  CHECK(r.g->stats().channel == 112);             // the card's live channel
+  CHECK(r.g->stats().in.channel == 112);             // the card's live channel
   CHECK(r.g->stats().follows == 0);
   CHECK(r.g->stats().sends == 0);
 }
@@ -447,7 +434,7 @@ TEST(spotter_locks_on_a_frame_follows_an_rcf_and_confirms) {
   CHECK(r.card.calls.back() == "retune 64");
   r.frame_on(64);
   CHECK(r.state() == "locked");
-  CHECK(r.g->stats().channel == 64);
+  CHECK(r.g->stats().in.channel == 64);
   CHECK(r.g->stats().follows == 1);
   // DISC (any GS frame) refreshes the lock, no transmit in response
   mabur::rc::Disc d;
@@ -509,68 +496,41 @@ TEST(spotter_relay_style_card_dwell_counts_from_ready) {
 }
 
 TEST(spotter_needs_no_send) {
-  Io io;
+  EngineIo io;
   Spotter s(cfg(), 136, 40, {}, io, {});   // there is no send path to supply
   CHECK(s.stats().sends == 0);
 }
 
-TEST(stats_json_carries_channel_fields_spotter) {
-  // spotter with a card: channel from the card, no core fields
-  FakeCard sc; sc.ch = 64; sc.width_mhz = 40;
-  Io io; io.on_au = [](Au&&) {};
-  Spotter s(cfg(), 64, 40, {&sc}, io, {});
-  const std::string sj = stats_json(s.stats());
-  CHECK(sj.find("\"channel\":64") != std::string::npos);
-  CHECK(sj.find("\"scan_state\":null") != std::string::npos);
-  CHECK(sj.find("\"hop\":null") != std::string::npos);
-}
-
-TEST(stats_json_carries_follow_fields_for_spotter_only) {
+TEST(a_spotter_fills_its_card_row_and_channel) {
   SpotRig r(40);
-  std::string js = stats_json(r.g->stats());
-  CHECK(js.find("\"follow_state\":\"sweeping\"") != std::string::npos);
-  CHECK(js.find("\"follows\":0") != std::string::npos);
-  CHECK(js.find("\"scan_state\":null") != std::string::npos);
-  // spotter without a roster (replay): no follower, null
-  Io io; io.on_au = [](Au&&) {};
-  Spotter s(cfg(), 136, 40, {}, io, {});
-  js = stats_json(s.stats());
-  CHECK(js.find("\"follow_state\":null") != std::string::npos);
-  CHECK(!s.stats().follow_state.has_value());
+  for (int i = 0; i < 20; ++i) { r.frame_on(40); r.ticks(1); }
+  const auto st = r.g->stats();
+  CHECK(st.in.cards.size() == 1 && st.in.cards[0].frames == 20 && st.in.cards[0].up);
+  CHECK(st.in.channel == r.card.channel());
+  CHECK(!st.in.ctl && !st.in.in_session);
+  CHECK(st.in.streams[0].bodies > 0);   // the aggregator's decoder saw the base stream
 }
+// Revert: leaving in.cards empty -> the size check fires; dropping the
+// streams loop -> the streams[0].bodies check fires.
+
+TEST(follow_fields_are_the_rosters_only) {
+  SpotRig r(40);
+  CHECK(r.g->stats().follow_state == "sweeping");
+  CHECK(r.g->stats().follows == 0);
+  // spotter without a roster (replay): no follower
+  EngineIo io; io.on_au = [](Au&&) {};
+  Spotter s(cfg(), 136, 40, {}, io, {});
+  CHECK(!s.stats().follow_state.has_value());
+  CHECK(!s.stats().follows.has_value());
+  CHECK(s.stats().in.cards.size() == 1);
+}
+// Revert: dropping the `if (follow_)` fill -> the first two checks fire.
 
 TEST(nack_stats_null_in_spotter) {
-  Io io;
+  EngineIo io;
   io.on_au = [](Au&&) {};
   Spotter s(cfg(), 136, 40, {}, io, {});
-  CHECK(!s.stats().nack.has_value());
-  CHECK(stats_json(s.stats()).find("\"nack\":null") != std::string::npos);
-}
-
-TEST(stats_report_drone_armed_spotter) {
-  Io io;
-  io.on_au = [](Au&&) {};
-  Spotter s(cfg(), 136, 40, {}, io, {});
-  mabur::rc::Telem t;
-  t.tlm_seq = 1;
-  t.flags = mabur::rc::kTelemArmKnown | mabur::rc::kTelemArmed;
-  uint64_t now = 1'000'000;
-  s.begin_pass(now);
-  rx(s, rc_body(mabur::rc::pack_telem(t), now));
-  s.tick(now);
-  const Stats st = s.stats();
-  REQUIRE(st.drone_armed.has_value());
-  CHECK(*st.drone_armed);
-  CHECK(!st.drone_lp.has_value());
-  const std::string sj = stats_json(st);
-  CHECK(sj.find("\"drone_armed\":true") != std::string::npos);
-  CHECK(sj.find("\"drone_lp\":null") != std::string::npos);
-
-  now += 3'500'000;
-  s.begin_pass(now);
-  s.tick(now);
-  CHECK(!s.stats().drone_armed.has_value());
-  CHECK(stats_json(s.stats()).find("\"drone_armed\":null") != std::string::npos);
+  CHECK(!s.stats().in.nack.enabled);
 }
 
 

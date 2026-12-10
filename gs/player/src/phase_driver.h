@@ -1,5 +1,6 @@
-#pragma once
-// WebPhase: wraps maburplay's PhaseLock + SourceRate + RateMatch for the
+#ifndef MABUR_PLAYER_PHASE_DRIVER_H_
+#define MABUR_PLAYER_PHASE_DRIVER_H_
+// PhaseDriver: wraps PhaseLock + SourceRate + RateMatch for the
 // web GS core. The page (not a release thread) owns the vblank grid and
 // calls on_frame() for every decoded frame and tick() at ~20 Hz; this
 // class does the same decisions gs/player's housekeeping loop does
@@ -10,13 +11,13 @@
 #include "phase_lock.h"
 #include "rate_match.h"
 
-namespace webgs {
+namespace maburplay {
 
-class WebPhase {
+class PhaseDriver {
  public:
   static constexpr double kTargetMs = 4.0;
 
-  WebPhase() : lock_(kTargetMs) {}
+  PhaseDriver() : lock_(kTargetMs) {}
 
   // Every decoded frame (not every displayed one -- a held frame's release
   // tick is a page-side wait, not a second call here). margin_us is NaN
@@ -61,4 +62,6 @@ class WebPhase {
 constexpr uint64_t kSnrOffStaleUs = 3'000'000;
 int16_t snr_off_to_send(int16_t last, uint64_t set_us, uint64_t now_us);
 
-}  // namespace webgs
+}  // namespace maburplay
+
+#endif  // MABUR_PLAYER_PHASE_DRIVER_H_

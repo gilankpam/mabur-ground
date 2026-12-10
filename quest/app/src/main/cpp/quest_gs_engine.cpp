@@ -19,26 +19,27 @@
 
 #include "body_queue.h"
 #include "cal_analysis.h"
+#include "cal_control.h"
 #include "cal_log.h"
 #include "cal_plan.h"
 #include "cal_session.h"
 #include "cal_wiring.h"
+#include "card_loss.h"
 #include "config.h"
 #include "drone_ident.h"
-#include "gs_core.h"
-#include "gs_host.h"
 #include "json.hpp"
 #include "link_card.h"
 #include "mabur/cal_mav.h"
 #include "mabur/cal_park.h"
 #include "mabur/config_params.h"
 #include "mabur/param_value.h"
-#include "mabur/link_key.h"
-#include "mabur/mav.h"
 #include "mabur/raw_dvr.h"
 #include "mabur/sha256.h"
-#include "osd_screen.h"
+#include "osd_source.h"
+#include "phase_driver.h"
+#include "quest_cards.h"
 #include "radio_frontend.h"
+#include "rate_match.h"
 #include "relay_transport.h"
 #include "remote_card.h"
 #include "spotter.h"
@@ -228,7 +229,7 @@ class AsyncDvr {
 };
 
 std::string buildQuestVideoJson(const VideoMetricsSnapshot& m, bool colortrans,
-                                const webgs::WebPhase& phase, bool phaseOn, bool isGs,
+                                const maburplay::PhaseDriver& phase, bool phaseOn, bool isGs,
                                 float panelHz) {
   char buf[768];
   const char* stName = "wait";
@@ -277,28 +278,6 @@ std::string buildQuestVideoJson(const VideoMetricsSnapshot& m, bool colortrans,
       m.bitrateMbps, m.fps, m.jitterMs, latField, vsize, colortrans ? "colortrans" : "flat",
       m.hitches60, m.hitchesTotal, decJson, presJson, capJson, phaseJson);
   return buf;
-}
-
-bool parseCalToken(const std::string& tok, mabur::cal::SweepSpec* spec) {
-  if (tok == "cap20") { *spec = {mabur::cal::Kind::Capacity, 20}; return true; }
-  if (tok == "cap40") { *spec = {mabur::cal::Kind::Capacity, 40}; return true; }
-  const size_t at = tok.find('@');
-  const std::string head = tok.substr(0, at);
-  if (head != "power20" && head != "power40") return false;
-  const uint8_t bw = head == "power20" ? 20 : 40;
-  if (at == std::string::npos) {
-    *spec = {mabur::cal::Kind::Wall, bw};
-    return true;
-  }
-  const std::string chStr = tok.substr(at + 1);
-  if (chStr.empty() || chStr.size() > 3 ||
-      !std::all_of(chStr.begin(), chStr.end(), [](unsigned char c) { return std::isdigit(c); })) {
-    return false;
-  }
-  const int ch = std::stoi(chStr);
-  if (ch < 1 || ch > 177) return false;
-  *spec = {mabur::cal::Kind::Wall, bw, static_cast<uint8_t>(ch)};
-  return true;
 }
 
 std::vector<std::string> calFlagsArray(uint32_t flags) {
@@ -670,10 +649,17 @@ void QuestGsEngine::onDecodedFrame(uint32_t ptsUs, double marginUs, double perio
   pendingPhase_.push_back({ptsUs, marginUs, periodUs, nowUs, discont});
 }
 
+
 void QuestGsEngine::run(StartOpts opts) {
   setpriority(PRIO_PROCESS, 0, -16);
-  const std::string modeStr = (opts.mode == webgs::Mode::Gs) ? "gs" : "spotter";
+  const bool isGs = opts.mode == maburgs::EngineMode::Gs;
+  const std::string modeStr = isGs ? "gs" : "spotter";
   if (cb_.onSessionState) cb_.onSessionState("connecting", modeStr, opts.ch, opts.width);
+  auto failStart = [&](const std::string& msg) {
+    LOGE("%s", msg.c_str());
+    if (cb_.onError) cb_.onError(msg);
+    if (cb_.onSessionState) cb_.onSessionState("error", modeStr, opts.ch, opts.width);
+  };
 
   maburgs::Config cfg;
   try {
@@ -695,61 +681,72 @@ void QuestGsEngine::run(StartOpts opts) {
     }
     cfg = maburgs::load_config(opts.defaultConfigPath, nullptr, overlayPath);
   } catch (const std::exception& e) {
-    LOGE("bad config: %s", e.what());
-    if (cb_.onError) cb_.onError(std::string("bad config: ") + e.what());
-    if (cb_.onSessionState) cb_.onSessionState("error", modeStr, opts.ch, opts.width);
+    failStart(std::string("bad config: ") + e.what());
     return;
   }
 
-  if (auto e = webgs::channel_width_error(cfg, opts.mode, opts.ch, opts.width)) {
-    LOGE("bad channel/width: %s", e->c_str());
-    if (cb_.onError) cb_.onError(std::string("bad channel/width: ") + *e);
-    if (cb_.onSessionState) cb_.onSessionState("error", modeStr, opts.ch, opts.width);
+  if (auto e = maburgs::channel_width_error(cfg, opts.mode, opts.ch, opts.width)) {
+    failStart("bad channel/width: " + *e);
     return;
   }
 
+  const QuestCardPick pick = pick_cards(opts.mode, opts.usbFds, !opts.relayAddr.empty());
+  if (pick.usb_fds.empty() && !pick.relay) {
+    failStart("no radio");
+    return;
+  }
+
+  // The roster: USB cards first, then the relay. A USB card that does not
+  // open fails the session.
   maburgs::BodyQueue q;
   std::vector<std::unique_ptr<maburgs::LinkCard>> cards;
-  int nUsb = 0;
-
-  if (opts.relayAddr.empty()) {
+  auto stopCards = [&] {
+    for (auto& c : cards) c->stop();
+  };
+  std::vector<std::string> openErrors;
+  for (const int fd : pick.usb_fds) {
     maburgs::RadioFrontend::Cfg fc;
     fc.ids = kCards;
-    fc.usb_fd = opts.usbFd;
+    fc.usb_fd = fd;
     fc.channel = static_cast<uint8_t>(opts.ch);
     fc.width_mhz = static_cast<uint8_t>(opts.width);
-    fc.card_id = 0;
-    fc.usb_late_gauge = true;
+    fc.card_id = static_cast<uint8_t>(cards.size());
+    fc.usb_late_gauge = cards.empty();  // only the first USB card's gauge is drained (stats line)
     auto fe = std::make_unique<maburgs::RadioFrontend>(fc, q);
     if (!fe->open_and_start()) {
-      const std::string& e = fe->open_error();
-      const std::string msg = (e == "no device") ? "no RTL card" : e;
-      LOGE("RadioFrontend failed: %s", msg.c_str());
-      if (cb_.onError) cb_.onError(msg);
-      if (cb_.onSessionState) cb_.onSessionState("error", modeStr, opts.ch, opts.width);
-      return;
+      LOGE("RadioFrontend fd %d failed: %s", fd, fe->open_error().c_str());
+      openErrors.push_back(fe->open_error().empty() ? "open failed" : fe->open_error());
+      break;
     }
+    openErrors.emplace_back();
     cards.push_back(std::move(fe));
-    nUsb = 1;
-  } else {
+  }
+  if (const std::string bad = card_open_failure(openErrors); !bad.empty()) {
+    stopCards();
+    failStart(bad);
+    return;
+  }
+  const int nUsb = static_cast<int>(cards.size());
+  if (pick.relay) {
     maburgs::RemoteCard::Cfg rcfg;
     rcfg.addr = opts.relayAddr;
     rcfg.channel = static_cast<uint8_t>(opts.ch);
     rcfg.width_mhz = static_cast<uint8_t>(opts.width);
-    rcfg.card_id = 0;
+    rcfg.card_id = static_cast<uint8_t>(nUsb);
     rcfg.restart_when_refused = false;
     auto open = [](const std::string& a, std::string& err) {
       return maburgs::open_udp_transport(a, err);
     };
     auto card = std::make_unique<maburgs::RemoteCard>(rcfg, q, open, [] { return nowUs() / 1000; });
     if (!card->open_and_start()) {
-      if (cb_.onError) cb_.onError("relay unreachable");
-      if (cb_.onSessionState) cb_.onSessionState("error", modeStr, opts.ch, opts.width);
+      stopCards();
+      failStart("relay unreachable");
       return;
     }
     for (;;) {
       if (stopRequested_.load(std::memory_order_acquire)) {
         card->stop();
+        stopCards();
         if (cb_.onSessionState) cb_.onSessionState("idle", modeStr, opts.ch, opts.width);
         return;
       }
@@ -766,13 +763,17 @@ void QuestGsEngine::run(StartOpts opts) {
       }
       if (err) {
         card->stop();
-        if (cb_.onError) cb_.onError(err);
-        if (cb_.onSessionState) cb_.onSessionState("error", modeStr, opts.ch, opts.width);
+        stopCards();
+        failStart(err);
         return;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     cards.push_back(std::move(card));
+  }
+  if (cards.empty()) {
+    failStart("no radio");
+    return;
   }
 
   AsyncDvr dvr;
@@ -796,17 +797,20 @@ void QuestGsEngine::run(StartOpts opts) {
     if (cb_.onRecClosed) cb_.onRecClosed(closedName, bytes, err);
   };
 
-  webgs::WebPhase phase;
+  // The phase lock runs here, on the engine thread: its offset is stamped on
+  // this clock and handed to the core every pass through snr_off_to_send.
+  maburplay::PhaseDriver phase;
   uint64_t nextPhaseTickUs = nowUs();
+  int16_t phaseVal = 0;
+  uint64_t phaseSetUs = 0;
   double lastReportedSrcHz = 0.0;
   const int vencModeIdx = mabur::cfgparam::find("VENC_MODE");
   int vencModeFps = 0;
   bool lastArmed = false;
-  bool seenArmKnown = false;
 
   std::optional<maburgs::CalLog> calLog;
   std::string calLogPath;
-  if (opts.mode == webgs::Mode::Gs && !opts.calLogDir.empty()) {
+  if (isGs && !opts.calLogDir.empty()) {
     ::mkdir(opts.calLogDir.c_str(), 0755);
     const bool calNewFile = maburgs::cal_log_prepare(opts.calLogDir);
     calLog.emplace(opts.calLogDir);
@@ -815,7 +819,7 @@ void QuestGsEngine::run(StartOpts opts) {
       calLogPath = opts.calLogDir + "/cal.log";
     }
   }
-  std::unique_ptr<maburgs::CalNarrator> calNarrator;
+  maburgs::CalNarrator calNarrator(calLogPath);
   std::vector<std::string> calLogs;
   std::string calLastError;
   bool calEmittedOnce = false;
@@ -829,13 +833,12 @@ void QuestGsEngine::run(StartOpts opts) {
   size_t calPrevLogCount = 0;
   std::string calPrevErr;
   uint64_t calLastEmitUs = 0;
-  std::vector<mabur::cal::SweepSpec> calDefaultsFallback =
+  const std::vector<mabur::cal::SweepSpec> calDefaultsFallback =
       maburgs::default_sweeps(static_cast<uint8_t>(opts.width), cfg.link.ladder_cfg);
 
   maburgs::DroneIdent droneIdent;
   bool identRetryActive = false;
   std::unique_ptr<maburgs::UpdateClient> updateClient;
-  maburgs::UpdateClient* updateClientPtr = nullptr;
   std::string otaState = "idle";
   std::string otaPhase = "idle";
   std::string otaTarget;
@@ -859,23 +862,44 @@ void QuestGsEngine::run(StartOpts opts) {
 
   int appliedRec = -1;
   uint32_t appliedIdr = 0;
-  uint64_t bodies = 0;
-  uint64_t ausComplete = 0;
-  uint64_t ausTruncated = 0;
-  uint64_t ausTruncatedBase = 0;
-  uint64_t ausSalvaged = 0;
-  uint64_t osdSnaps = 0;
-  std::optional<uint16_t> tlmSeen;
-  uint64_t droneNackRx = 0, droneRetxSyms = 0, droneRetxRefused = 0;
 
-  webgs::OsdScreen osd([&](int rows, int cols, const uint16_t* cells) {
-    if (cb_.onOsd) cb_.onOsd(rows, cols, cells);
+  // The sideport line, exactly as the page builds it: StatsExporter at the
+  // loop's 1 s cadence (interval 0: every poll emits), then the engine's
+  // extras and the Quest's own fields.
+  std::string statsLine;
+  maburgs::StatsExporter exporter(0, 0, [&statsLine](const std::string& l) {
+    statsLine = l;
+    return true;
   });
+  // The last line, parsed: the HUD's link half, the drone's low-power flag
+  // for the phase lock, and the arm state for the hand-tracking option.
+  maburplay::GsSnapshot lastSnap{};
+  // drone.tlm_age_ms within 3 s: older telemetry is not a reading (view.js
+  // flatten() applies the same rule).
+  auto telemFresh = [&lastSnap] {
+    return lastSnap.drone_tlm_age_ms && *lastSnap.drone_tlm_age_ms <= 3000;
+  };
 
-  auto handleAu = [&](webgs::Au&& a) {
+  maburplay::OsdSource osd;
+  osd.feed_open();
+  const auto emitScreen = [&] {
+    if (!cb_.onOsd) return;
+    const mabur::MspScreen& sc = osd.screen();
+    std::vector<uint16_t> cells(static_cast<size_t>(sc.rows()) * static_cast<size_t>(sc.cols()));
+    for (int r = 0; r < sc.rows(); ++r)
+      for (int c = 0; c < sc.cols(); ++c)
+        cells[static_cast<size_t>(r) * static_cast<size_t>(sc.cols()) + static_cast<size_t>(c)] =
+            sc.cell(r, c);
+    cb_.onOsd(sc.rows(), sc.cols(), cells.data());
+  };
+
+  maburgs::EngineIo io;
+  io.on_au = [&](maburgs::Au&& a) {
+    exporter.on_frame(nowUs() / 1000);
     dvr.feed(a.data.data(), a.data.size(), a.pts_us, a.complete);
-    if (opts.mode == webgs::Mode::Gs && a.complete && a.sid == 0 &&
-        !haveDecodedFrames_.load(std::memory_order_acquire)) {
+    // Until the decoder reports frames, the AU stream feeds the source-rate
+    // estimate (no margin yet).
+    if (isGs && a.complete && a.sid == 0 && !haveDecodedFrames_.load(std::memory_order_acquire)) {
       if ((a.flags & 0x02) != 0) phase.on_discontinuity(nowUs());
       const float hz = displayHz_.load(std::memory_order_relaxed);
       const double periodUs = 1'000'000.0 / (hz > 20.f ? hz : 90.f);
@@ -883,62 +907,110 @@ void QuestGsEngine::run(StartOpts opts) {
     }
     if (cb_.onAu) cb_.onAu(std::move(a));
   };
+  io.on_msp = [&](const uint8_t* p, size_t n) {
+    if (osd.feed(p, n, nowUs() / 1000)) emitScreen();
+  };
+  io.on_log = [](const std::string& l) { LOGI("%s", l.c_str()); };
+  io.on_channel_store = [&](uint8_t ch) {
+    if (cb_.onChannel) cb_.onChannel(static_cast<int>(ch));
+  };
 
-  std::unique_ptr<maburgs::GsCore> core;
-  maburgs::GsCore* corePtr = nullptr;
-  maburgs::GsHost gsHost;
-  maburgs::GsLogs gsLogs;
-  webgs::Au curAu;
-  std::random_device calRd;
+  std::unique_ptr<maburgs::Engine> eng;
+  maburgs::GsEngine* gs = nullptr;  // null for a spotter: every GS-only step is behind it
+  if (isGs) {
+    // A USB card is opened from an fd the app was granted: once it dies the
+    // fd is gone, so only the relay is reopened.
+    maburgs::GsEngine::Opts eo;
+    eo.reopen.assign(ptrs.size(), true);
+    for (int i = 0; i < nUsb; ++i) eo.reopen[static_cast<size_t>(i)] = false;
+    eo.reopen_when_none_alive = false;
+    eo.cal_log = (calLog && calLog->ok()) ? &*calLog : nullptr;
+    eo.cal_log_path = calLogPath.empty() ? "none" : calLogPath;
+    auto g = std::make_unique<maburgs::GsEngine>(cfg, static_cast<uint8_t>(opts.ch), ptrs, nUsb,
+                                                 std::move(io), std::move(eo));
+    gs = g.get();
+    eng = std::move(g);
+  } else {
+    eng = std::make_unique<maburgs::Spotter>(cfg, static_cast<uint8_t>(opts.ch), opts.width, ptrs,
+                                             std::move(io), maburgs::Spotter::Opts{});
+    if (cb_.onCalState) {
+      cb_.onCalState(buildCalStateJson(true, modeStr, false, std::nullopt,
+                                       static_cast<uint8_t>(opts.width), calDefaultsFallback,
+                                       nullptr, nowUs() / 1000, "", "", calLogs, 1.0));
+    }
+    if (cb_.onOtaState) {
+      cb_.onOtaState(buildOtaStateJson(true, modeStr, false, false, std::nullopt, std::nullopt,
+                                       false, "idle", "idle", 0, 0, 0, false, "", ""));
+    }
+  }
 
-  std::unique_ptr<webgs::Spotter> spotter;
+  running_.store(true, std::memory_order_release);
+  if (cb_.onSessionState) cb_.onSessionState("live", modeStr, opts.ch, opts.width);
 
-  if (opts.mode == webgs::Mode::Gs) {
-    calNarrator = std::make_unique<maburgs::CalNarrator>(calLogPath);
-    gsLogs.cal = (calLog && calLog->ok()) ? &*calLog : nullptr;
+  uint32_t paramSeqSeen = gs ? gs->params()->seq() : 0;
+  if (cb_.onParams) cb_.onParams(maburgs::params_json(gs ? gs->params() : nullptr, nowUs() / 1000));
 
-    gsHost.video.begin_frame = [&](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t) {
-      curAu = webgs::Au{};
-      curAu.pts_us = h.pts_us;
-      curAu.sid = sid;
-      curAu.flags = h.flags;
-    };
-    gsHost.video.frame_data = [&](const uint8_t* p, size_t n) {
-      curAu.data.insert(curAu.data.end(), p, p + n);
-    };
-    gsHost.video.frame_tail = [&](const uint8_t* p, size_t n) {
-      curAu.data.insert(curAu.data.end(), p, p + n);
-    };
-    gsHost.video.end_frame = [&](bool complete, const maburgs::AuLatMeta& lat) {
-      curAu.complete = complete;
-      curAu.salvaged = !complete && lat.slice.salvaged;
-      if (curAu.salvaged) ++ausSalvaged;
-      curAu.t_first_us = lat.t_first_us;
-      curAu.t_complete_us = nowUs();
-      if (corePtr && corePtr->rtt().has_offset()) {
-        curAu.cap_to_complete_us =
-            webgs::cap_to_complete_us(curAu.pts_us, curAu.t_complete_us,
-                                      corePtr->rtt().pts_off_us());
+  maburgs::CardLoss loss(cards.size());
+  std::vector<mabur::node::RxBody> batch;
+  uint64_t nextStatUs = nowUs() + 1'000'000;
+  uint64_t nextHudUs = nowUs();
+  auto lastDvrState = mabur::RawDvr::State::Off;
+  bool errorExit = false;
+
+  while (!stopRequested_.load(std::memory_order_acquire)) {
+    {
+      bool on = false, changed = false;
+      std::string path, name;
+      {
+        std::lock_guard<std::mutex> lk(lrecMu_);
+        if (lrecSeq_ != lrecSeqSeen) {
+          lrecSeqSeen = lrecSeq_;
+          on = lrecOn_;
+          path = lrecPath_;
+          name = lrecName_;
+          changed = true;
+        }
       }
-      ++(complete ? ausComplete : ausTruncated);
-      if (!complete && curAu.sid == 0) ++ausTruncatedBase;
-      handleAu(std::move(curAu));
-      curAu = webgs::Au{};
-    };
-    gsHost.drone_restarted = [](uint16_t, uint16_t) {};
-    gsHost.log = [](const std::string& l) {
-      if (l.rfind("stats:", 0) != 0) LOGI("%s", l.c_str());
-    };
-    gsHost.mav_to_peer = [&](const uint8_t* b, size_t n) {
-      droneIdent.on_packet(b, n);
-      if (updateClientPtr) updateClientPtr->on_packet(b, n, nowUs() / 1000);
-    };
-    gsHost.msp_out = [&](const uint8_t* b, size_t n) {
-      ++osdSnaps;
-      osd.feed(b, n, nowUs() / 1000);
-    };
-    gsHost.poll_cal = [&]() {
-      if (!corePtr) return;
+      if (changed) {
+        sealLocalRec();
+        if (on && !path.empty()) {
+          lrecName = name;
+          lrecErr = 0;
+          dvr.start(path, name, [&](const std::string& rolledName, uint64_t bytes) {
+            if (cb_.onRecClosed) cb_.onRecClosed(rolledName, bytes, 0);
+          });
+          // The file opens on an IRAP only: ask the drone for one now.
+          idrReq_.fetch_add(1, std::memory_order_acq_rel);
+          lrecArmed = true;
+        }
+        nextHudUs = nowUs();
+      }
+    }
+
+    if (gs) {
+      if (const int rw = recWish_.load(std::memory_order_acquire); rw != appliedRec && rw >= 0) {
+        gs->set_vtx_rec(rw == 1);
+        appliedRec = rw;
+      }
+      if (const uint32_t ir = idrReq_.load(std::memory_order_acquire); ir != appliedIdr) {
+        gs->set_idr_requests(ir);
+        appliedIdr = ir;
+      }
+      bool refresh = false;
+      std::vector<std::pair<std::string, std::string>> sets;
+      {
+        std::lock_guard<std::mutex> lk(paramMu_);
+        refresh = paramRefresh_;
+        paramRefresh_ = false;
+        sets.swap(paramSets_);
+      }
+      for (const auto& kv : sets) {
+        std::string why;
+        if (!gs->param_set(kv.first, kv.second, &why))
+          LOGE("param set %s refused: %s", kv.first.c_str(), why.c_str());
+      }
+      if (refresh) gs->param_refresh();
+
       bool doStart = false, doAbort = false;
       std::vector<std::string> startTokens;
       {
@@ -949,53 +1021,57 @@ void QuestGsEngine::run(StartOpts opts) {
         calStartPending_ = false;
         if (doStart) startTokens.swap(calStartTokens_);
       }
-      auto& cal = corePtr->calibration();
       if (doAbort) {
-        cal.abort("operator abort");
+        std::string reply;
+        maburgs::CalControl::apply("abort", gs->calibration(), &reply, gs->calibration_defaults(),
+                                   gs->calibration_width());
         calLastError.clear();
       }
       if (doStart) {
         calLastError.clear();
-        if (updateClient != nullptr) {
+        if (updateClient) {
           calLastError = "Cannot calibrate while drone update is running";
-        }
-        const uint8_t calWidth = corePtr->calibration_width();
-        std::vector<mabur::cal::SweepSpec> sweeps;
-        if (calLastError.empty()) {
-          if (startTokens.empty()) {
-            sweeps = corePtr->calibration_defaults();
-          } else {
-            for (const auto& tok : startTokens) {
-              mabur::cal::SweepSpec spec;
-              if (!parseCalToken(tok, &spec)) {
-                calLastError = "bad sweep token: " + tok;
-                break;
-              }
-              if (spec.bw == 40 && calWidth != 40) {
-                calLastError = "refused: effective width is " + std::to_string(calWidth) + " MHz";
-                break;
-              }
-              sweeps.push_back(spec);
-            }
-          }
-        }
-        if (calLastError.empty()) {
-          std::string err;
-          if (!cal.start(calRd(), std::move(sweeps), nowUs() / 1000, &err)) {
-            calLastError = err;
-          }
+        } else {
+          std::string cmd = "start";
+          for (const auto& t : startTokens) cmd += " " + t;
+          std::string reply;
+          maburgs::CalControl::apply(cmd, gs->calibration(), &reply, gs->calibration_defaults(),
+                                     gs->calibration_width());
+          if (reply.rfind("err ", 0) == 0) calLastError = reply.substr(4);
         }
       }
-    };
-    gsHost.poll_mav = [&]() {
-      if (!corePtr) return;
-      const uint64_t nowMs = nowUs() / 1000;
-      const auto& vrx = corePtr->vrx_controller();
+    } else {
+      // A spotter transmits nothing: its requests are dropped.
+      std::lock_guard<std::mutex> lk(paramMu_);
+      paramRefresh_ = false;
+      paramSets_.clear();
+    }
+
+    eng->begin_pass(nowUs());
+    batch.clear();
+    q.drain(batch, 5);
+    const uint64_t drainUs = nowUs();
+    for (const auto& m : batch) eng->on_rx(m, drainUs);
+    eng->tick(nowUs());
+    if (osd.poll(nowUs() / 1000)) emitScreen();  // releases a screen the gate held
+
+    const uint64_t tNow = nowUs();
+    const uint64_t nowMs = tNow / 1000;
+    if (gs) {
+      // Inbound MAVLink: the drone identity and the update client read it.
+      uint8_t mbuf[512];  // > MAVLINK_MAX_PACKET_LEN (~280 B)
+      for (size_t n; (n = gs->mav_take_inbound(mbuf, sizeof mbuf)) != 0;) {
+        droneIdent.on_packet(mbuf, n);
+        if (updateClient) updateClient->on_packet(mbuf, n, nowMs);
+      }
+
+      const auto& vrx = gs->core().vrx_controller();
       const bool mavLinked = vrx.link_state() == maburgs::VrxState::SESSION;
       const bool versionMismatch = vrx.version_mismatch();
+      // The update lane: in a version mismatch the drone still takes an
+      // update over the tunnel, tagged with the update context.
       const mabur::rc::TagCtx mavCtx =
-          mavLinked ? vrx.session_ctx()
-                    : versionMismatch ? vrx.update_ctx() : mabur::rc::TagCtx{};
+          mavLinked ? vrx.session_ctx() : versionMismatch ? vrx.update_ctx() : mabur::rc::TagCtx{};
 
       bool doRefreshIdent = false, doOtaCancel = false, doOtaStart = false;
       std::string startFilePath, startShaHex, startTargetVer;
@@ -1022,9 +1098,7 @@ void QuestGsEngine::run(StartOpts opts) {
         identRetryActive = true;
       }
       if (auto pkt = droneIdent.tick(mavCtx.vtx_nonce, nowMs)) {
-        if (identRetryActive) {
-          corePtr->mavlink_tunnel().push_outbound(pkt->data(), pkt->size());
-        }
+        if (identRetryActive) gs->mav_push_outbound(pkt->data(), pkt->size());
       }
       if (identRetryActive &&
           (droneIdent.ident().has_value() || droneIdent.gave_up() || mavCtx.vtx_nonce == 0)) {
@@ -1035,7 +1109,6 @@ void QuestGsEngine::run(StartOpts opts) {
         const auto p = updateClient->progress().phase;
         if (p == maburgs::UpdateProgress::Phase::kOpen ||
             p == maburgs::UpdateProgress::Phase::kSend) {
-          updateClientPtr = nullptr;
           updateClient.reset();
           otaState = "cancelled";
           otaPhase = "idle";
@@ -1044,7 +1117,7 @@ void QuestGsEngine::run(StartOpts opts) {
       }
 
       if (doOtaStart) {
-        const auto& cal = corePtr->calibration();
+        auto& cal = gs->calibration();
         if (updateClient != nullptr) {
           otaState = "error";
           otaPhase = "error";
@@ -1082,7 +1155,6 @@ void QuestGsEngine::run(StartOpts opts) {
               LOGE("ota: start rejected (%s)", otaMessage.c_str());
             } else {
               updateClient = std::make_unique<maburgs::UpdateClient>(std::move(img), haveSha);
-              updateClientPtr = updateClient.get();
               otaState = "running";
               otaPhase = "open";
               otaTarget = startTargetVer;
@@ -1096,9 +1168,7 @@ void QuestGsEngine::run(StartOpts opts) {
       }
 
       if (updateClient) {
-        for (const auto& p : updateClient->tick(nowMs)) {
-          corePtr->mavlink_tunnel().push_outbound(p.data(), p.size());
-        }
+        for (const auto& p : updateClient->tick(nowMs)) gs->mav_push_outbound(p.data(), p.size());
         const auto& pr = updateClient->progress();
         switch (pr.phase) {
           case maburgs::UpdateProgress::Phase::kOpen: otaPhase = "open"; break;
@@ -1122,178 +1192,21 @@ void QuestGsEngine::run(StartOpts opts) {
           otaPhase = ok ? "done" : "error";
           otaMessage = formatOtaResultMessage(pr.result, otaTarget);
           LOGI("ota: finished result=%s msg=%s", pr.result.c_str(), otaMessage.c_str());
-          updateClientPtr = nullptr;
           updateClient.reset();
           droneIdent = maburgs::DroneIdent{};
           identRetryActive = true;
         }
       }
-    };
-    gsHost.poll_ctl = [&](uint64_t nowMs) {
-      if (!corePtr) return;
-      if (const int rw = recWish_.load(std::memory_order_acquire); rw != appliedRec && rw >= 0) {
-        corePtr->set_rec_wish(
-            static_cast<uint8_t>(mabur::rc::kRecKnown | (rw == 1 ? mabur::rc::kRecOn : 0)));
-        appliedRec = rw;
-      }
-      if (const uint32_t ir = idrReq_.load(std::memory_order_acquire); ir != appliedIdr) {
-        appliedIdr = ir;
-        corePtr->player_refresh("decoder", nowMs);
-      }
-      bool refresh = false;
-      std::vector<std::pair<std::string, std::string>> sets;
-      {
-        std::lock_guard<std::mutex> lk(paramMu_);
-        refresh = paramRefresh_;
-        paramRefresh_ = false;
-        sets.swap(paramSets_);
-      }
-      for (const auto& kv : sets) {
-        (void)corePtr->extra_verb("vtx", "set " + kv.first + " " + kv.second);
-      }
-      if (refresh) corePtr->param_refresh(nowMs);
-    };
-    gsHost.counters = [&]() {
-      maburgs::HostCounters hc;
-      hc.q_drop = q.dropped();
-      return hc;
-    };
-    gsHost.now_us = []() { return nowUs(); };
-    gsHost.now_ms = []() { return nowUs() / 1000; };
-    gsHost.sleep_ms = [](int ms) {
-      if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-    };
-    gsHost.random_u32 = [&]() { return static_cast<uint32_t>(calRd()); };
-    gsHost.store_channel = [&](uint8_t ch) {
-      if (cb_.onChannel) cb_.onChannel(static_cast<int>(ch));
-      return true;
-    };
 
-    maburgs::GsOpts gsOpts;
-    gsOpts.threaded = true;
-    gsOpts.store_name = "Android store";
-    gsOpts.cal_log_path = calLogPath.empty() ? "none" : calLogPath;
-    core = std::make_unique<maburgs::GsCore>(cfg, static_cast<uint8_t>(opts.ch), nUsb, ptrs,
-                                             gsHost, gsLogs, gsOpts);
-    corePtr = core.get();
-    if (cfg.msp.enable) core->msp_start(cfg.msp);
-  } else {
-    webgs::Io spIo;
-    spIo.on_au = handleAu;
-    spIo.on_osd = [&](int rows, int cols, const uint16_t* cells) {
-      if (cb_.onOsd) cb_.onOsd(rows, cols, cells);
-    };
-    spIo.on_log = [](const std::string& l) { LOGI("%s", l.c_str()); };
-    spIo.on_channel_store = [&](uint8_t ch) {
-      if (cb_.onChannel) cb_.onChannel(static_cast<int>(ch));
-    };
-    spotter = std::make_unique<webgs::Spotter>(cfg, static_cast<uint8_t>(opts.ch), opts.width,
-                                               ptrs, std::move(spIo), webgs::Spotter::Opts{});
-    if (cb_.onCalState) {
-      cb_.onCalState(buildCalStateJson(true, modeStr, false, std::nullopt,
-                                       static_cast<uint8_t>(opts.width), calDefaultsFallback,
-                                       nullptr, nowUs() / 1000, "", "", calLogs, 1.0));
-    }
-    if (cb_.onOtaState) {
-      cb_.onOtaState(buildOtaStateJson(true, modeStr, false, false, std::nullopt, std::nullopt,
-                                       false, "idle", "idle", 0, 0, 0, false, "", ""));
-    }
-  }
-
-  running_.store(true, std::memory_order_release);
-  if (cb_.onSessionState) cb_.onSessionState("live", modeStr, opts.ch, opts.width);
-
-  uint32_t paramSeqSeen = core ? core->parameters().client().seq() : 0;
-  if (cb_.onParams) {
-    cb_.onParams(webgs::params_json(core ? &core->parameters().client() : nullptr, nowUs() / 1000));
-  }
-
-  webgs::Stats lastStats;
-  lastStats.mode = opts.mode;
-  lastStats.key_fp = mabur::key_fingerprint(cfg.link.key);
-  lastStats.channel = opts.ch;
-  lastStats.bw = opts.width;
-
-  bool relayOwned = false;
-  std::vector<mabur::node::RxBody> batch;
-  uint64_t nextStatUs = nowUs() + 1'000'000;
-  uint64_t nextHudUs = nowUs();
-  auto lastDvrState = mabur::RawDvr::State::Off;
-  bool errorExit = false;
-
-  while (!stopRequested_.load(std::memory_order_acquire)) {
-    {
-      bool on = false, changed = false;
-      std::string path, name;
-      {
-        std::lock_guard<std::mutex> lk(lrecMu_);
-        if (lrecSeq_ != lrecSeqSeen) {
-          lrecSeqSeen = lrecSeq_;
-          on = lrecOn_;
-          path = lrecPath_;
-          name = lrecName_;
-          changed = true;
-        }
-      }
-      if (changed) {
-        sealLocalRec();
-        if (on && !path.empty()) {
-          lrecName = name;
-          lrecErr = 0;
-          dvr.start(path, name, [&](const std::string& rolledName, uint64_t bytes) {
-            if (cb_.onRecClosed) cb_.onRecClosed(rolledName, bytes, 0);
-          });
-          idrReq_.fetch_add(1, std::memory_order_acq_rel);
-          lrecArmed = true;
-        }
-        nextStatUs = nowUs();
-        nextHudUs = nextStatUs;
-      }
-    }
-
-    const uint64_t passUs = nowUs();
-    if (core) {
-      for (auto* c : ptrs) c->tick(passUs / 1000);
-      core->begin_pass(passUs / 1000);
-    } else {
-      spotter->begin_pass(passUs);
-    }
-
-    batch.clear();
-    q.drain(batch, 5);
-    const uint64_t drainUs = nowUs();
-    if (core) {
-      for (const auto& m : batch) {
-        ++bodies;
-        core->on_rx(m, drainUs);
-      }
-    } else {
-      for (const auto& m : batch) spotter->on_rx(m, drainUs);
-    }
-
-    const uint64_t tNow = nowUs();
-    const uint64_t nowMs = tNow / 1000;
-    if (core) {
-      core->tick(nowMs, false);
-      osd.tick(nowMs);
-      if (const auto& t = core->telem(); t && (!tlmSeen || *tlmSeen != t->tlm_seq)) {
-        tlmSeen = t->tlm_seq;
-        droneNackRx += t->nack_rx;
-        droneRetxSyms += t->retx_syms;
-        droneRetxRefused += t->retx_refused;
-      }
-
-      // Calibration observer (GsCore owns CalSession + AutoWalls).
-      const auto& vrx = core->vrx_controller();
-      const auto& cal = core->calibration();
-      const bool mavLinked = vrx.link_state() == maburgs::VrxState::SESSION;
+      // Calibration observer (the core owns CalSession + AutoWalls).
+      auto& cal = gs->calibration();
       const std::optional<bool> calCapable =
           (mavLinked && !vrx.peer_caps_known())
               ? std::nullopt
               : std::optional<bool>(mavLinked &&
                                     (vrx.peer_caps() & mabur::rc::CAP_CALIBRATE) != 0);
       const maburgs::CalSnapshot calSnap = cal.snapshot();
-      for (const std::string& line : calNarrator->observe(calSnap, cal.sweeps())) {
+      for (const std::string& line : calNarrator.observe(calSnap, cal.sweeps())) {
         LOGI("cal: %s", line.c_str());
         calLogs.push_back(line);
         if (calLogs.size() > 30) calLogs.erase(calLogs.begin());
@@ -1303,7 +1216,7 @@ void QuestGsEngine::run(StartOpts opts) {
            calSnap.state == maburgs::CalSession::State::Failed)) {
         calLog->flush();
       }
-      const uint8_t calWidth = core->calibration_width();
+      const uint8_t calWidth = gs->calibration_width();
       const int capCode = !calCapable ? -1 : (*calCapable ? 1 : 0);
       const bool calActive = calSnap.state == maburgs::CalSession::State::Picking ||
                              maburgs::CalSession::is_running(calSnap.state);
@@ -1329,13 +1242,12 @@ void QuestGsEngine::run(StartOpts opts) {
         calLastEmitUs = tNow;
         if (cb_.onCalState) {
           cb_.onCalState(buildCalStateJson(true, modeStr, mavLinked, calCapable, calWidth,
-                                           core->calibration_defaults(), &cal, nowMs, calLastError,
+                                           gs->calibration_defaults(), &cal, nowMs, calLastError,
                                            calLogPath, calLogs, cal.margin_db()));
         }
       }
 
       // OTA state emitter.
-      const bool versionMismatch = vrx.version_mismatch();
       const auto droneRcVer = vrx.drone_rc_version();
       uint64_t otaSent = 0, otaTotal = 0;
       int otaTrialS = 0;
@@ -1387,11 +1299,10 @@ void QuestGsEngine::run(StartOpts opts) {
       }
 
       // Parameters observer.
-      const auto& pc = core->parameters().client();
-      const uint32_t sq = pc.seq();
-      if (sq != paramSeqSeen) {
+      const maburgs::ParamClient& pc = *gs->params();
+      if (const uint32_t sq = pc.seq(); sq != paramSeqSeen) {
         paramSeqSeen = sq;
-        if (cb_.onParams) cb_.onParams(webgs::params_json(&pc, nowMs));
+        if (cb_.onParams) cb_.onParams(maburgs::params_json(&pc, nowMs));
         const auto& pst = pc.state();
         if (!pst.linked) {
           vencModeFps = 0;
@@ -1412,11 +1323,7 @@ void QuestGsEngine::run(StartOpts opts) {
           }
         }
       }
-    } else {
-      spotter->tick(tNow);
-    }
 
-    if (opts.mode == webgs::Mode::Gs) {
       std::vector<PhaseSample> samples;
       {
         std::lock_guard<std::mutex> lk(phaseMu_);
@@ -1426,177 +1333,89 @@ void QuestGsEngine::run(StartOpts opts) {
         if (s.discont) phase.on_discontinuity(s.nowUs);
         phase.on_frame(s.ptsUs, s.marginUs, s.periodUs, s.nowUs);
       }
-    }
-
-    if (tNow >= nextPhaseTickUs) {
-      nextPhaseTickUs = tNow + 50'000;
-      std::optional<bool> droneLp;
-      std::optional<bool> droneArmed;
-      if (core) {
-        if (const auto& t = core->telem()) {
-          constexpr uint64_t kDroneTelemStaleMs = 3000;
-          if (nowMs >= core->telem_rx_ms() && nowMs - core->telem_rx_ms() <= kDroneTelemStaleMs) {
-            droneLp = (t->flags & 0x80) != 0;
-            if ((t->flags & mabur::rc::kTelemArmKnown) != 0)
-              droneArmed = (t->flags & mabur::rc::kTelemArmed) != 0;
-          }
-        }
-        const auto lp = !droneLp.has_value()
-                            ? maburplay::RateMatch::LowPower::kUnknown
-                            : (*droneLp ? maburplay::RateMatch::LowPower::kYes
-                                        : maburplay::RateMatch::LowPower::kNo);
-        const int16_t off = phase.tick(tNow, displayHz_.load(std::memory_order_relaxed), lp,
-                                       phaseLock_.load(std::memory_order_relaxed));
-        core->set_snr_off(off);
-        if (cb_.onSourceHz && vencModeFps == 0 && !droneLp.value_or(false) &&
+      if (tNow >= nextPhaseTickUs) {
+        nextPhaseTickUs = tNow + 50'000;
+        const auto lp = maburplay::low_power_report(true, telemFresh(), lastSnap.low_power);
+        phaseVal = phase.tick(tNow, displayHz_.load(std::memory_order_relaxed), lp,
+                              phaseLock_.load(std::memory_order_relaxed));
+        phaseSetUs = tNow;
+        if (cb_.onSourceHz && vencModeFps == 0 && lp != maburplay::RateMatch::LowPower::kYes &&
             phase.src_hz() > 20.0 && std::abs(phase.src_hz() - lastReportedSrcHz) > 1.0) {
           lastReportedSrcHz = phase.src_hz();
           cb_.onSourceHz(static_cast<float>(lastReportedSrcHz));
         }
-      } else {
-        const webgs::Stats spSt = spotter->stats();
-        droneArmed = spSt.drone_armed;
       }
-      if (droneArmed.has_value()) {
-        const bool armedNow = *droneArmed;
-        if (!seenArmKnown || armedNow != lastArmed) {
-          nextStatUs = tNow;
-          seenArmKnown = true;
-        }
-        if (armedNow != lastArmed) {
-          lastArmed = armedNow;
-          LOGI("arm: drone %s (telem)", lastArmed ? "ARMED" : "DISARMED");
-          if (cb_.onDroneArmed) cb_.onDroneArmed(lastArmed);
-        }
-      }
+      gs->set_snr_off(maburplay::snr_off_to_send(phaseVal, phaseSetUs, tNow));
     }
 
     if (lrecArmed && dvr.state() == mabur::RawDvr::State::Error) {
       sealLocalRec();
-      nextStatUs = tNow;
       nextHudUs = tNow;
     }
     if (dvr.state() != lastDvrState) {
       lastDvrState = dvr.state();
-      nextStatUs = tNow;
       nextHudUs = tNow;
     }
 
-    const char* lost = nullptr;
-    if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(cards[0].get())) {
-      const auto h = rcard->health();
-      if (h == maburgs::RemoteCard::Health::Owned) relayOwned = true;
-      if (relayOwned) {
-        switch (h) {
-          case maburgs::RemoteCard::Health::Lost: lost = "relay lost"; break;
-          case maburgs::RemoteCard::Health::Taken:
-          case maburgs::RemoteCard::Health::Refused: lost = "relay taken by another client"; break;
-          default: break;
-        }
-      }
-    } else if (!cards[0]->alive()) {
-      lost = "card lost";
-    }
-    if (lost && batch.empty()) {
-      if (cb_.onError) cb_.onError(lost);
+    // The session ends when every card is lost at once and the batch is empty.
+    loss.pass(cards, [](const std::string& m) { LOGI("%s", m.c_str()); });
+    if (loss.all_lost() && batch.empty()) {
+      if (cb_.onError) cb_.onError(loss.reason());
       errorExit = true;
       break;
     }
 
-    const bool dueHud = tNow >= nextHudUs;
-    const bool dueStat = tNow >= nextStatUs;
-    if (!dueHud && !dueStat) continue;
-
-    if (dueStat) {
-      nextStatUs = tNow + 1'000'000;
-      if (core) {
-        maburgs::StatsInput sin;
-        core->fill_stats(sin, nowMs);
-        lastStats = webgs::Stats{};
-        lastStats.mode = webgs::Mode::Gs;
-        lastStats.session = sin.in_session;
-        lastStats.key_mismatch = sin.key_mismatch;
-        lastStats.version_mismatch = sin.version_mismatch;
-        lastStats.drone_rc_version = sin.drone_rc_version;
-        lastStats.key_fp = sin.key_fp;
-        lastStats.channel = sin.channel;
-        lastStats.mcs = sin.op.mcs;
-        lastStats.bw = sin.op.bw;
-        lastStats.pre_fec_loss = sin.pre_fec_loss;
-        lastStats.residual = sin.residual_loss;
-        lastStats.uplink_pct = sin.uplink.pct;
-        lastStats.uplink = maburgs::to_string(sin.uplink.state);
-        lastStats.probe_state = sin.probe.state;
-        lastStats.chan = webgs::ChanStats{sin.scan_state, sin.scan_rounds, sin.scan_pick, sin.hop};
-        if (sin.nack.enabled) {
-          webgs::NackStatsOut n;
-          n.cum = sin.nack.cum;
-          n.settle_ms = sin.nack.settle_ms;
-          auto& w = sin.nack.win;
-          if (sin.nack.interval_s > 0) n.fill_pps = static_cast<double>(w.filled) / sin.nack.interval_s;
-          n.late_ms_max = w.late_ms_max;
-          std::sort(w.fill_ms.begin(), w.fill_ms.end());
-          auto pct = [&w](double p) -> std::optional<uint32_t> {
-            if (w.fill_ms.empty()) return std::nullopt;
-            const double rank = std::ceil(p * static_cast<double>(w.fill_ms.size()));
-            const size_t i = rank < 1.0 ? 0 : static_cast<size_t>(rank) - 1;
-            return w.fill_ms[std::min(w.fill_ms.size() - 1, i)];
-          };
-          n.fill_p50_ms = pct(0.5);
-          n.fill_p90_ms = pct(0.9);
-          if (!w.fill_ms.empty()) n.fill_max_ms = w.fill_ms.back();
-          n.sent = core->tx_counts().nack;
-          n.drone_rx = droneNackRx;
-          n.drone_retx_syms = droneRetxSyms;
-          n.drone_retx_refused = droneRetxRefused;
-          lastStats.nack = n;
-        }
-        lastStats.peer_acked = core->vrx_controller().peer_acked();
-        lastStats.rung = core->vrx_controller().ctl().rung();
-        lastStats.snr_db = core->link_health().rf_snr_db;
-        lastStats.rssi_dbm = core->link_health().rf_rssi_dbm;
-        const auto& rtt = core->rtt();
-        if (rtt.has_rtt()) {
-          lastStats.rtt_ms = rtt.rtt_ms();
-          lastStats.rtt_min_ms = rtt.rtt_min_ms();
-        }
-        if (rtt.has_offset()) lastStats.pts_off_us = rtt.pts_off_us();
-        const auto tx = core->tx_counts();
-        lastStats.sends = tx.sends;
-        lastStats.rcf_sent = tx.rcf;
-        if (const auto& t = core->telem()) {
-          lastStats.drone_rcf_rx = t->rcf_rx;
-          lastStats.drone_state = t->state;
-          lastStats.rec_status = t->rec_status;
-          if (t->soc_temp_c != -128) lastStats.drone_temp_c = t->soc_temp_c;
-          constexpr uint64_t kDroneTelemStaleMs = 3000;
-          if (nowMs >= core->telem_rx_ms() && nowMs - core->telem_rx_ms() <= kDroneTelemStaleMs) {
-            lastStats.drone_lp = (t->flags & 0x80) != 0;
-            if ((t->flags & mabur::rc::kTelemArmKnown) != 0)
-              lastStats.drone_armed = (t->flags & mabur::rc::kTelemArmed) != 0;
-          }
-        }
-        lastStats.bodies = bodies;
-        lastStats.aus_complete = ausComplete;
-        lastStats.aus_truncated = ausTruncated;
-        lastStats.aus_truncated_base = ausTruncatedBase;
-        lastStats.aus_salvaged = ausSalvaged;
-        lastStats.idr_req = appliedIdr;
-        lastStats.osd_snaps = osdSnaps;
-        lastStats.osd_screens = osd.screens();
-      } else {
-        lastStats = spotter->stats();
+    if (tNow >= nextStatUs) {
+      nextStatUs += 1'000'000;
+      // stats() takes the core's NACK and latency windows: once a second only.
+      const maburgs::EngineStats est = eng->stats();
+      exporter.poll(nowMs, est.in);
+      std::string j = statsLine;
+      j.pop_back();  // '}'
+      j += maburgs::engine_extras_json(est);
+      const int lst = lrecArmed ? (dvr.state() == mabur::RawDvr::State::Recording ? 2 : 1)
+                                : (lrecErr ? 3 : 0);
+      const std::string curLrecName = lrecArmed ? dvr.currentName() : lrecName;
+      char extra[384];
+      std::snprintf(extra, sizeof extra,
+                    ",\"qdrop\":%llu,\"lrec_avail\":1,\"lrec_state\":%d,\"lrec_bytes\":%llu,"
+                    "\"lrec_err\":%d,\"lrec_name\":\"%s\"",
+                    static_cast<unsigned long long>(q.dropped()), lst,
+                    static_cast<unsigned long long>(dvr.bytes()), lrecErr, curLrecName.c_str());
+      VideoMetricsSnapshot vm;
+      {
+        std::lock_guard<std::mutex> lk(metricsMu_);
+        vm = metrics_;
       }
+      const std::string qv = buildQuestVideoJson(
+          vm, colortrans_.load(std::memory_order_relaxed), phase,
+          phaseLock_.load(std::memory_order_relaxed), isGs,
+          displayHz_.load(std::memory_order_relaxed));
+      const std::string line = j + extra + maburgs::roster_stats_fields(cards) + qv + "}";
+
+      maburplay::GsSnapshot snap{};
+      if (maburplay::parse_gs_snapshot(line.data(), line.size(), &snap)) lastSnap = std::move(snap);
+      // Only a fresh, known arm state moves the flag: a telemetry dropout
+      // holds the last one (the session's end reports disarmed).
+      if (telemFresh() && lastSnap.armed && *lastSnap.armed != lastArmed) {
+        lastArmed = *lastSnap.armed;
+        LOGI("arm: drone %s", lastArmed ? "ARMED" : "DISARMED");
+        if (cb_.onDroneArmed) cb_.onDroneArmed(lastArmed);
+      }
+      if (cb_.onStats) cb_.onStats(line);
+      nextHudUs = tNow;
     }
 
-    const webgs::Stats& st = lastStats;
+    if (tNow < nextHudUs || !cb_.onLinkStats) continue;
+    nextHudUs = tNow + 200'000;
+
     VideoMetricsSnapshot vm;
     bool latValid = false;
     int latP50 = 0, latP99 = 0;
     {
       std::lock_guard<std::mutex> lk(metricsMu_);
       vm = metrics_;
-      if (opts.mode == webgs::Mode::Gs || vm.decodeMs >= 0.0) {
+      if (isGs || vm.decodeMs >= 0.0) {
         std::vector<double> lats;
         for (const auto& ls : latWindow_) {
           if (tNow - ls.tsUs <= 1'500'000ULL) lats.push_back(ls.ms);
@@ -1611,190 +1430,94 @@ void QuestGsEngine::run(StartOpts opts) {
         }
       }
     }
+    if (!isGs && cb_.onSourceHz && !(telemFresh() && lastSnap.low_power) && vm.fps > 20.0 &&
+        std::abs(vm.fps - lastReportedSrcHz) > 2.0) {
+      lastReportedSrcHz = vm.fps;
+      cb_.onSourceHz(static_cast<float>(vm.fps));
+    }
 
-    if (dueHud && cb_.onLinkStats) {
-      nextHudUs = tNow + 200'000;
-      webgs::Stats hudSt = core ? lastStats : spotter->stats();
-      if (core) {
-        const auto& vrx = core->vrx_controller();
-        hudSt.key_mismatch = vrx.key_mismatch();
-        hudSt.version_mismatch = vrx.version_mismatch();
-        hudSt.mcs = vrx.cur_op().mcs;
-        hudSt.bw = vrx.cur_op().bw;
-        hudSt.snr_db = core->link_health().rf_snr_db;
-        hudSt.rssi_dbm = core->link_health().rf_rssi_dbm;
-        if (core->rtt().has_offset()) hudSt.pts_off_us = core->rtt().pts_off_us();
-        if (const auto& t = core->telem()) {
-          hudSt.drone_state = t->state;
-          hudSt.rec_status = t->rec_status;
-          if (t->soc_temp_c != -128) hudSt.drone_temp_c = t->soc_temp_c;
-          constexpr uint64_t kDroneTelemStaleMs = 3000;
-          if (nowMs >= core->telem_rx_ms() && nowMs - core->telem_rx_ms() <= kDroneTelemStaleMs) {
-            hudSt.drone_lp = (t->flags & 0x80) != 0;
-            if ((t->flags & mabur::rc::kTelemArmKnown) != 0)
-              hudSt.drone_armed = (t->flags & mabur::rc::kTelemArmed) != 0;
-          } else {
-            hudSt.drone_lp.reset();
-            hudSt.drone_armed.reset();
-          }
-        }
-      } else if (cb_.onSourceHz && !hudSt.drone_lp.value_or(false) &&
-                 vm.fps > 20.0 && std::abs(vm.fps - lastReportedSrcHz) > 2.0) {
-        lastReportedSrcHz = vm.fps;
-        cb_.onSourceHz(static_cast<float>(vm.fps));
-      }
+    // The HUD: the link half is the last 1 s line; the player half is
+    // this pass's video metrics, phase and recording state.
+    maburplay::GsSnapshot hud = lastSnap;
+    if (!telemFresh()) {
+      hud.low_power = false;
+      hud.armed.reset();
+    }
+    maburplay::GsPlayerState ps{};
+    ps.mbps = vm.bitrateMbps;
+    ps.vid_w = vm.videoW;
+    ps.vid_h = vm.videoH;
+    ps.fps = vm.fps;
+    ps.jitter_ms = vm.jitterMs;
+    ps.panel_hz = displayHz_.load(std::memory_order_relaxed);
+    ps.src_hz = phase.src_hz();
+    ps.rate_mismatch = isGs && phase.mismatch();
+    ps.phase_oor = isGs && (phase.state() == maburplay::PhaseLock::State::OutOfRange);
+    ps.lat_valid = latValid;
+    ps.lat_abs = hud.pts_off_us.has_value();
+    ps.lat_p50_e2e_ms = latP50;
+    ps.lat_e2e_ms = latP99;
 
-      maburplay::GsSnapshot snap{};
-      snap.channel = hudSt.channel > 0 ? std::optional<int>(hudSt.channel) : std::nullopt;
-      snap.scan_auto = hudSt.chan && hudSt.chan->scan_state != "off";
-      snap.hopped = hudSt.chan && hudSt.chan->hop.target && hudSt.chan->scan_pick &&
-                    hudSt.channel == *hudSt.chan->hop.target &&
-                    *hudSt.chan->hop.target != *hudSt.chan->scan_pick;
-      snap.key_mismatch = hudSt.key_mismatch;
-      snap.version_mismatch = hudSt.version_mismatch;
-      snap.mcs = hudSt.mcs >= 0 ? std::optional<int>(hudSt.mcs) : std::nullopt;
-      snap.bw = hudSt.bw > 0 ? std::optional<int>(hudSt.bw) : std::nullopt;
+    const bool lrecRecording = lrecArmed && dvr.state() == mabur::RawDvr::State::Recording;
+    ps.rec.gs_target = true;
+    if (lrecRecording) {
+      if (lrecStartUs == 0) lrecStartUs = tNow;
+      ps.rec.kind = maburplay::RecState::Kind::kRecording;
+      ps.rec.elapsed_s = static_cast<int>((tNow - lrecStartUs) / 1'000'000ULL);
+    } else {
+      lrecStartUs = 0;
+      ps.rec.kind = lrecErr ? maburplay::RecState::Kind::kFault : maburplay::RecState::Kind::kArmed;
+    }
 
-      maburplay::GsCard card{};
-      card.id = 0;
-      card.relay = !opts.relayAddr.empty();
-      if (std::isfinite(hudSt.rssi_dbm)) card.rssi_dbm = hudSt.rssi_dbm;
-      if (std::isfinite(hudSt.snr_db)) card.snr_db = hudSt.snr_db;
-      card.heard = card.rssi_dbm.has_value() || card.snr_db.has_value();
-      snap.cards.push_back(card);
-
-      snap.soc_temp_c = hudSt.drone_temp_c;
-      snap.uplink_pct = hudSt.uplink_pct;
-      if (hudSt.uplink == "ok") snap.uplink = maburplay::GsUplink::kOk;
-      else if (hudSt.uplink == "low") snap.uplink = maburplay::GsUplink::kLow;
-      else if (hudSt.uplink == "dead") snap.uplink = maburplay::GsUplink::kDead;
-      else if (hudSt.uplink == "idle") snap.uplink = maburplay::GsUplink::kIdle;
-      else if (hudSt.uplink == "stale") snap.uplink = maburplay::GsUplink::kStale;
-      else if (hudSt.uplink == "wait") snap.uplink = maburplay::GsUplink::kWait;
-      else snap.uplink = maburplay::GsUplink::kNone;
-
-      snap.low_power = hudSt.drone_lp.value_or(false);
-      snap.armed = hudSt.drone_armed;
-      if (hudSt.pre_fec_loss) snap.pre_loss_pct = *hudSt.pre_fec_loss * 100.0;
-      if (hudSt.residual) snap.post_loss_pct = *hudSt.residual * 100.0;
-
-      maburplay::GsPlayerState ps{};
-      ps.mbps = vm.bitrateMbps;
-      ps.vid_w = vm.videoW;
-      ps.vid_h = vm.videoH;
-      ps.fps = vm.fps;
-      ps.jitter_ms = vm.jitterMs;
-      ps.panel_hz = displayHz_.load(std::memory_order_relaxed);
-      ps.src_hz = phase.src_hz();
-      ps.rate_mismatch = (opts.mode == webgs::Mode::Gs) && phase.mismatch();
-      ps.phase_oor = (opts.mode == webgs::Mode::Gs) &&
-                     (phase.state() == maburplay::PhaseLock::State::OutOfRange);
-      ps.lat_valid = latValid;
-      ps.lat_abs = hudSt.pts_off_us.has_value();
-      ps.lat_p50_e2e_ms = latP50;
-      ps.lat_e2e_ms = latP99;
-
-      const bool lrecRecording = lrecArmed && dvr.state() == mabur::RawDvr::State::Recording;
-      if (lrecRecording) {
-        if (lrecStartUs == 0) lrecStartUs = tNow;
-        ps.rec.gs_target = true;
-        ps.rec.kind = maburplay::RecState::Kind::kRecording;
-        ps.rec.elapsed_s = static_cast<int>((tNow - lrecStartUs) / 1'000'000ULL);
-      } else {
-        lrecStartUs = 0;
-        ps.rec.gs_target = true;
-        ps.rec.kind = lrecErr ? maburplay::RecState::Kind::kFault
-                              : maburplay::RecState::Kind::kArmed;
-      }
-
-      if (opts.mode == webgs::Mode::Gs && hudSt.rec_status) {
-        const int rs = *hudSt.rec_status & 0x03;
-        const int re = *hudSt.rec_status >> 2;
-        if (rs == 1) {
-          if (vtxRecStartUs == 0) vtxRecStartUs = tNow;
-          ps.rec.vtx = maburplay::RecState::Vtx::kRecording;
-          ps.rec.vtx_elapsed_s = static_cast<int>((tNow - vtxRecStartUs) / 1'000'000ULL);
-        } else {
-          vtxRecStartUs = 0;
-          if (rs == 2) {
-            switch (re) {
-              case 1: ps.rec.vtx = maburplay::RecState::Vtx::kOff; break;
-              case 2:
-              case 3:
-              case 4: ps.rec.vtx = maburplay::RecState::Vtx::kNoCard; break;
-              case 5: ps.rec.vtx = maburplay::RecState::Vtx::kFull; break;
-              default: ps.rec.vtx = maburplay::RecState::Vtx::kFault; break;
-            }
-          } else if (appliedRec == 1) {
-            ps.rec.vtx = maburplay::RecState::Vtx::kWait;
-          } else {
-            ps.rec.vtx = maburplay::RecState::Vtx::kNone;
-          }
-        }
+    // drone.rec: state 0 off, 1 recording, 2 error (err says which).
+    if (isGs && hud.rec_state) {
+      const int rs = *hud.rec_state;
+      const int re = hud.rec_err.value_or(0);
+      if (rs == 1) {
+        if (vtxRecStartUs == 0) vtxRecStartUs = tNow;
+        ps.rec.vtx = maburplay::RecState::Vtx::kRecording;
+        ps.rec.vtx_elapsed_s = static_cast<int>((tNow - vtxRecStartUs) / 1'000'000ULL);
       } else {
         vtxRecStartUs = 0;
+        if (rs == 2) {
+          switch (re) {
+            case 1: ps.rec.vtx = maburplay::RecState::Vtx::kOff; break;
+            case 2:
+            case 3:
+            case 4: ps.rec.vtx = maburplay::RecState::Vtx::kNoCard; break;
+            case 5: ps.rec.vtx = maburplay::RecState::Vtx::kFull; break;
+            default: ps.rec.vtx = maburplay::RecState::Vtx::kFault; break;
+          }
+        } else if (appliedRec == 1) {
+          ps.rec.vtx = maburplay::RecState::Vtx::kWait;
+        } else {
+          ps.rec.vtx = maburplay::RecState::Vtx::kNone;
+        }
       }
-
-      cb_.onLinkStats(snap, false, ps);
+    } else {
+      vtxRecStartUs = 0;
     }
 
-    if (!dueStat) continue;
-
-    std::string j = webgs::stats_json(st);
-    j.pop_back();  // '}'
-    const int lst = lrecArmed ? (dvr.state() == mabur::RawDvr::State::Recording ? 2 : 1)
-                              : (lrecErr ? 3 : 0);
-    const std::string curLrecName = lrecArmed ? dvr.currentName() : lrecName;
-    char extra[384];
-    std::snprintf(extra, sizeof extra,
-                  ",\"qdrop\":%llu,\"lrec_avail\":1,\"lrec_state\":%d,\"lrec_bytes\":%llu,"
-                  "\"lrec_err\":%d,\"lrec_name\":\"%s\"",
-                  static_cast<unsigned long long>(q.dropped()), lst,
-                  static_cast<unsigned long long>(dvr.bytes()), lrecErr, curLrecName.c_str());
-
-    std::string extra2;
-    if (auto* rcard = dynamic_cast<maburgs::RemoteCard*>(cards[0].get())) {
-      if (const auto r = rcard->relay_stats()) extra2 = webgs::relay_stats_fields(*r);
-    } else if (auto* fe = dynamic_cast<maburgs::RadioFrontend*>(cards[0].get())) {
-      int64_t p99 = 0, mx = 0;
-      fe->take_usb_late(p99, mx);
-      char b[160];
-      std::snprintf(b, sizeof b,
-                    ",\"radio\":\"usb\",\"usb_p99_us\":%lld,\"usb_max_us\":%lld,\"txfail\":%llu",
-                    static_cast<long long>(p99), static_cast<long long>(mx),
-                    static_cast<unsigned long long>(fe->tx_fail()));
-      extra2 = b;
-    }
-
-    const std::string qv = buildQuestVideoJson(
-        vm, colortrans_.load(std::memory_order_relaxed), phase,
-        phaseLock_.load(std::memory_order_relaxed), opts.mode == webgs::Mode::Gs,
-        displayHz_.load(std::memory_order_relaxed));
-
-    if (cb_.onStats) cb_.onStats(j + extra + extra2 + qv + "}");
+    cb_.onLinkStats(hud, false, ps);
   }
 
-  if (core) {
-    auto& cal = core->calibration();
+  if (gs) {
+    auto& cal = gs->calibration();
     if (cal.running() || cal.state() == maburgs::CalSession::State::Picking) {
       cal.abort("disconnected");
     }
     if (calLog) calLog->flush();
     if (cb_.onCalState) {
       cb_.onCalState(buildCalStateJson(false, modeStr, false, std::nullopt,
-                                       core->calibration_width(), core->calibration_defaults(),
-                                       &cal, nowUs() / 1000, calLastError, calLogPath, calLogs,
+                                       gs->calibration_width(), gs->calibration_defaults(), &cal,
+                                       nowUs() / 1000, calLastError, calLogPath, calLogs,
                                        cal.margin_db()));
     }
-    core->shutdown();
-    corePtr = nullptr;
-    core.reset();
   } else if (cb_.onCalState) {
     cb_.onCalState(buildCalStateJson(false, modeStr, false, std::nullopt,
                                      static_cast<uint8_t>(opts.width), calDefaultsFallback, nullptr,
                                      nowUs() / 1000, "", "", calLogs, 1.0));
   }
-  updateClientPtr = nullptr;
   updateClient.reset();
   if (cb_.onOtaState) {
     cb_.onOtaState(buildOtaStateJson(false, modeStr, false, false, std::nullopt, std::nullopt,
@@ -1804,7 +1527,10 @@ void QuestGsEngine::run(StartOpts opts) {
   sealLocalRec();
   if (lastArmed && cb_.onDroneArmed) cb_.onDroneArmed(false);
   running_.store(false, std::memory_order_release);
-  for (auto& c : cards) c->stop();
+  // The engine (and its core threads) goes first: the cards outlive it.
+  gs = nullptr;
+  eng.reset();
+  stopCards();
   q.close();
 
   if (cb_.onSessionState) {

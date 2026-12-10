@@ -3,16 +3,17 @@
 #include <algorithm>
 #include <utility>
 
+#include "card_rows.h"
 #include "mabur/sbi.h"
 
-namespace webgs {
+namespace maburgs {
 
 Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
-                 std::vector<maburgs::LinkCard*> cards, Io io, Opts opts)
+                 std::vector<maburgs::LinkCard*> cards, EngineIo io, Opts opts)
     : io_(std::move(io)),
       lha_(link_health_cfg(cfg)),
       rx_(cfg, 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
-          {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: no streamed decode in the browser*/) {
+          {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: the engine hands out whole AUs, no streamed decode*/) {
              cur_ = Au{};
              cur_.pts_us = h.pts_us;
              cur_.sid = sid;
@@ -24,10 +25,8 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
            [this](bool complete, const maburgs::AuLatMeta& lat) {
              cur_.complete = complete;
              cur_.salvaged = !complete && lat.slice.salvaged;
-             if (cur_.salvaged) ++aus_salvaged_;
              cur_.t_first_us = lat.t_first_us;
              cur_.t_complete_us = now_us_;
-             ++(complete ? aus_complete_ : aus_truncated_);
              if (!complete && cur_.sid == 0) ++aus_truncated_base_;
              if (io_.on_au) io_.on_au(std::move(cur_));
              cur_ = Au{};
@@ -36,9 +35,6 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
            // frame_data, so the page's AU stays whole.
            nullptr},
           {[this] { return now_us_ / 1000; }, [this] { return now_us_; }}),
-      osd_([this](int rows, int cols, const uint16_t* cells) {
-        if (io_.on_osd) io_.on_osd(rows, cols, cells);
-      }),
       key_fp_(mabur::key_fingerprint(cfg.link.key)),
       cards_(std::move(cards)),
       start_ch_(start_ch) {
@@ -57,7 +53,7 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
     if (type == mabur::rc::T_TELEM) {
       if (auto t = mabur::rc::parse_telem(f.data(), f.size())) {
         telem_ = t;
-        telem_rx_us_ = us;
+        telem_rx_ms_ = us / 1000;
         // No session edge here: a maburd restart (new seqs, frame_ids from
         // 0) is the one discontinuity a spotter can see. Safe mid-drain: an
         // RC body never reaches the decoder.
@@ -78,7 +74,9 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
   if (cfg.msp.enable) {
     msp_ = std::make_unique<maburgs::MspSink>(
         cfg.msp.symbol_size, cfg.msp.window,
-        [this](const uint8_t* d, size_t n) { osd_.feed(d, n, now_us_ / 1000); });
+        [this](const uint8_t* d, size_t n) {
+          if (io_.on_msp) io_.on_msp(d, n);
+        });
     rx_.agg().set_msp_sink([this](const uint8_t* b, size_t n, uint64_t us) {
       msp_->on_body(b, n, us / 1000);
     });
@@ -118,7 +116,6 @@ void Spotter::begin_pass(uint64_t now_us) {
 
 void Spotter::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   if (m.mono_us > now_us_) now_us_ = m.mono_us;
-  ++bodies_;
   rx_ch_cur_ = m.rx_channel;
   // Before the aggregator routes it (the rc sink runs inside on_rx_body):
   // a sweep hearing the GS on the member locks before the RCF is read.
@@ -143,7 +140,6 @@ void Spotter::tick(uint64_t now_us) {
     msp_tick_ms_ = now_ms_u;
     msp_->tick(now_ms_u);   // expire stale repair rows (~1 Hz, as maburgs)
   }
-  osd_.tick(now_ms_u);      // publishes a held screen once its 30 ms is up
   rx_.poll(now_ms_u);
   maburgs::LinkHealthInputs in;
   in.op = op_;
@@ -151,36 +147,43 @@ void Spotter::tick(uint64_t now_us) {
   last_health_ = lh.health;
 }
 
-Stats Spotter::stats() {
-  Stats s;
-  s.mode = Mode::Spotter;
-  s.bw = op_.bw;      // configured width
-  s.mcs = air_mcs_;   // base-stream RX MCS, -1 until one is heard
-  s.key_fp = key_fp_;
+EngineStats Spotter::stats() {
+  EngineStats s;
+  s.mode = EngineMode::Spotter;
+  auto& in = s.in;
+  in.channel = cards_.empty() ? start_ch_ : cards_[0]->channel();
+  in.width = op_.bw;      // configured width
+  in.op.bw = op_.bw;
+  in.op.mcs = air_mcs_;   // base-stream RX MCS, -1 until one is heard
+  in.key_fp = key_fp_;
   const auto pre = lha_.pre_all();
-  if (pre.valid) s.pre_fec_loss = pre.loss;
-  s.residual = lha_.residual();
+  if (pre.valid) in.pre_fec_loss = pre.loss;
+  in.residual_loss = lha_.residual();
   s.snr_db = last_health_.rf_snr_db;
   s.rssi_dbm = last_health_.rf_rssi_dbm;
-  s.bodies = bodies_;
-  s.aus_complete = aus_complete_;
-  s.aus_truncated = aus_truncated_;
+  auto& fs = rx_.frames();
+  in.frames_clean = fs.frames_clean();
+  in.frames_truncated = fs.frames_truncated();
+  in.frames_dropped = fs.frames_dropped();
+  in.stall_resets = fs.stall_resets();
+  in.slice_salvaged = fs.slice_salvaged();
   s.aus_truncated_base = aus_truncated_base_;
-  s.aus_salvaged = aus_salvaged_;
-  if (telem_) {
-    s.drone_rcf_rx = telem_->rcf_rx;
-    s.drone_state = telem_->state;
-    s.rec_status = telem_->rec_status;
-    if (telem_->soc_temp_c != -128) s.drone_temp_c = telem_->soc_temp_c;
-    constexpr uint64_t kDroneTelemStaleUs = 3'000'000;
-    if (now_us_ >= telem_rx_us_ && now_us_ - telem_rx_us_ <= kDroneTelemStaleUs &&
-        (telem_->flags & mabur::rc::kTelemArmKnown) != 0) {
-      s.drone_armed = (telem_->flags & mabur::rc::kTelemArmed) != 0;
-    }
+  // One row on the receive path's one card (a replay has no card: always up).
+  maburgs::StatsCardIn ci;
+  if (cards_.empty()) {
+    fill_card_track(ci, rx_.agg().card(0));
+    ci.up = true;
+  } else {
+    fill_card_row(ci, rx_.agg().card(0), *cards_[0]);
   }
-  s.osd_snaps = msp_ ? msp_->snapshots_out() : 0;
-  s.osd_screens = osd_.screens();
-  s.channel = cards_.empty() ? start_ch_ : cards_[0]->channel();
+  in.cards.push_back(ci);
+  for (int sid = 0; sid < 2; ++sid)
+    fill_stream_row(in.streams[static_cast<size_t>(sid)], rx_.agg().decoder().stats(sid));
+  if (telem_) {
+    in.telem = telem_;
+    in.telem_rx_ms = telem_rx_ms_;
+    s.drone_rcf_rx = telem_->rcf_rx;
+  }
   if (follow_) {
     s.follow_state = to_string(follow_->state());
     s.follows = follow_->follows();
@@ -188,4 +191,4 @@ Stats Spotter::stats() {
   return s;
 }
 
-}  // namespace webgs
+}  // namespace maburgs

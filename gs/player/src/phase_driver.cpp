@@ -1,18 +1,18 @@
-#include "web_phase.h"
+#include "phase_driver.h"
 
 #include <cmath>
 
-namespace webgs {
+namespace maburplay {
 
-void WebPhase::on_frame(uint32_t pts_us, double margin_us, double period_us, uint64_t now_us) {
+void PhaseDriver::on_frame(uint32_t pts_us, double margin_us, double period_us, uint64_t now_us) {
   src_.on_pts(pts_us, now_us);
   if (!steering_ || match_.mismatch() || std::isnan(margin_us)) return;
   lock_.on_margin(margin_us, period_us, now_us);
 }
 
-void WebPhase::on_discontinuity(uint64_t now_us) { lock_.on_discontinuity(now_us); }
+void PhaseDriver::on_discontinuity(uint64_t now_us) { lock_.on_discontinuity(now_us); }
 
-int16_t WebPhase::tick(uint64_t now_us, double panel_hz, maburplay::RateMatch::LowPower lp,
+int16_t PhaseDriver::tick(uint64_t now_us, double panel_hz, maburplay::RateMatch::LowPower lp,
                         bool visible) {
   if (visible && !steering_) lock_.on_discontinuity(now_us);
   steering_ = visible;
@@ -36,4 +36,4 @@ int16_t snr_off_to_send(int16_t last, uint64_t set_us, uint64_t now_us) {
   return now_us - set_us > kSnrOffStaleUs ? 0 : last;
 }
 
-}  // namespace webgs
+}  // namespace maburplay

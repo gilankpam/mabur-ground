@@ -12,7 +12,7 @@ mabur commit it pins at `third_party/mabur`. Flashing and upgrading a board:
 
 | | built on | lands in | who can download | kept |
 |---|---|---|---|---|
-| **Snapshot** | a push to master touching `gs/`, `firmware/`, the mabur pin, `tools/release.py`, `tools/maburtop.py` or the workflow | the `snapshot` pre-release, replaced each time | anyone | until the next build |
+| **Snapshot** | a push to master touching `gs/`, `firmware/`, the mabur pin, `tools/release.py`, `tools/maburtop.py`, `quest/`, `web/ui/` (both in the Quest APK) or the workflows | the `snapshot` pre-release, replaced each time | anyone | until the next build |
 | **Release** | a pushed `v*` tag | a permanent GitHub release, marked Latest | anyone | forever |
 | **Test build** | the `build-images` label put on a PR (or a manual run, `gh workflow run firmware.yml --ref <branch>`) | the run's artifacts, listed by one comment on the PR (edited per run) | anyone logged in to GitHub | 14 days |
 
@@ -46,6 +46,14 @@ image from before `gs-upgrade` upgrades by hand ([`gs-image.md`](gs-image.md)
 (`releases/latest`) only ever takes a release; its Snapshot channel reads the
 `snapshot` release by tag and takes the versioned package
 ([`gs-image.md`](gs-image.md)).
+
+## The Quest APK
+
+The `snapshot` pre-release also carries the signed Quest APK,
+`mabur-ground-quest-snapshot-<sha8>.apk`, built by `quest.yml` (called from
+`firmware.yml`; a failed APK build blocks the snapshot). A PR touching `quest/`,
+`gs/`, `web/ui/`, `tools/release.py` or `third_party/mabur` attaches a debug APK (`app-debug.apk`,
+debug-signed) to its `Quest APK` run as an artifact. Tags carry no APK.
 
 ## Version rule
 
@@ -85,6 +93,10 @@ needs both repos goes:
 A PR may pin a mabur branch commit. Master and `v*` tags may not:
 `tools/release.py pin-check` fails a master build whose pin is not on mabur
 master, and `check` fails such a tag.
+
+`tools/release.py drone-pair` prints the newest drone tag whose contract equals
+the pin's (empty when none). The Quest build stamps it as
+`BuildConfig.DRONE_PAIR`; its OTA stable channel offers that tag's minor.
 
 ## Cutting a release
 

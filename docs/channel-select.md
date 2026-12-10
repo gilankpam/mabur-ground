@@ -191,7 +191,7 @@ sideport). The decision units are
 `HopController` and `InflightScout`; a calibration run's pick reaches
 the core through `CalPicker` (`gs/src/cal_picker.h`, scored by
 `gs/src/cal_round_pick.h`). The browser GS runs the same `ChannelCore`
-inside the `GsCore` it hosts (`web/src/web_gs.cpp`; `docs/web-gs.md`). Design:
+inside the `GsCore` it hosts (`gs/src/gs_engine.cpp`; `docs/web-gs.md`). Design:
 `docs/superpowers/specs/2026-10-04-web-gs-channel-core-design.md`
 (gitignored, local only; this page and `docs/inflight-channel-hop.md` are
 the durable record).

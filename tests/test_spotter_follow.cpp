@@ -1,9 +1,9 @@
-// SpotterFollow (web/src/spotter_follow.h): the spotter's channel follower.
+// SpotterFollow (gs/src/spotter_follow.h): the spotter's channel follower.
 // Pure: every test drives the clock.
 #include <string>
 #include "mtest.h"
 #include "spotter_follow.h"
-using namespace webgs;
+using namespace maburgs;
 
 namespace {
 SpotterFollowCfg cfg(uint8_t start = 40) {

@@ -6,7 +6,7 @@
 // the ladder flies as listed) and the software NACK switch ([link.nack]
 // enable, fec-nack). The core merges the overlay into its embedded
 // maburgs.default.toml, then validates with maburgs's own loader.
-import { ht40Offset, DEFAULT_KEY_HEX } from './logic.mjs';
+import { ht40Offset, DEFAULT_KEY_HEX, radioBlocker, relayBlocker } from './logic.mjs';
 
 export { DEFAULT_KEY_HEX };
 
@@ -200,6 +200,13 @@ export function connectBlocker(cfg, mode, _radio = 'usb') {
   return null;
 }
 
+// Everything that keeps Connect disabled, first reason wins: the config,
+// the mode/radio pair, then the typed relay address (relay radios only).
+export function sessionBlocker(cfg, mode, radio, protocol, typedRelay) {
+  return connectBlocker(cfg, mode, radio) ?? radioBlocker(mode, radio)
+    ?? (radio !== 'usb' ? relayBlocker(protocol, typedRelay) : null);
+}
+
 const num = (v) => String(Number(v));
 
 // [radio] in both modes (the core validates --ch against this set, and the
@@ -270,6 +277,13 @@ export function startChannel(cfg, remembered) {
   if (cfg.link !== 'auto') return cfg.link;
   if (remembered !== null && remembered !== undefined && cfg.channels.includes(remembered)) return remembered;
   return cfg.channels[0];
+}
+
+// A Connect's session arguments from the config it starts with; the
+// caller adds its radio fields (relay, usb).
+export function sessionArgs(cfg, mode, keyHex, storage) {
+  return { mode, ch: startChannel(cfg, loadRememberedChannel(storage)), w: pageWidth(cfg, mode),
+    overlayToml: toOverlayToml(cfg, keyHex, mode) };
 }
 
 const EDIT_LABEL = { channels: 'Channels', link: 'Link channel', width: 'Channel width', staticMcs: 'Fixed MCS' };

@@ -5,7 +5,7 @@ import {
   connectBlocker, toOverlayToml, chipChannels, applyEdit, applyRungEdit, describeEdit,
   describeRungEdit, parseKeyText, loadKey, saveKey, KEY_STORE, DEFAULT_KEY_HEX,
   toggleChannel, checkChannelSet, CHANNEL_STORE, loadRememberedChannel, saveRememberedChannel,
-  startChannel, pageWidth,
+  startChannel, pageWidth, sessionBlocker, sessionArgs,
 } from '../ui/src/lib/config.js';
 
 const mem = (init = {}) => {
@@ -327,4 +327,24 @@ test('phaseLock: default on, normalized, described, never in the overlay', () =>
   assert.ok(!/phase/.test(toOverlayToml(applyEdit(defaultConfig(), 'phaseLock', false))));
   assert.ok(!/phase/.test(toOverlayToml(applyEdit(defaultConfig(), 'staticMcs', 2))));
   assert.ok(!/phase/.test(toOverlayToml(defaultConfig(), null, 'spotter')));
+});
+
+test('sessionBlocker: config first, then mode/radio, relay address only off USB', () => {
+  const cfg = defaultConfig();
+  assert.equal(sessionBlocker(cfg, 'gs', 'usb', 'https:', 'not an address'), null);
+  assert.equal(sessionBlocker({ ...cfg, channels: [] }, 'gs', 'usb', 'http:', ''),
+    connectBlocker({ ...cfg, channels: [] }, 'gs'));
+  assert.ok(sessionBlocker(cfg, 'gs', 'relay', 'http:', 'not an address'));
+  assert.equal(sessionBlocker(cfg, 'gs', 'relay', 'http:', ''), null);
+});
+
+test('sessionArgs: remembered start channel, page width, overlay with the key', () => {
+  const cfg = defaultConfig();
+  const store = { getItem: (k) => (k === CHANNEL_STORE ? String(cfg.channels[1]) : null) };
+  const a = sessionArgs({ ...cfg, link: 'auto' }, 'gs', DEFAULT_KEY_HEX, store);
+  assert.equal(a.mode, 'gs');
+  assert.equal(a.ch, cfg.channels[1]);
+  assert.equal(a.w, pageWidth(cfg, 'gs'));
+  assert.equal(a.overlayToml, toOverlayToml({ ...cfg, link: 'auto' }, DEFAULT_KEY_HEX, 'gs'));
+  assert.equal(sessionArgs({ ...cfg, link: 'auto' }, 'spotter', null, null).ch, cfg.channels[0]);
 });

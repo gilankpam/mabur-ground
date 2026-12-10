@@ -1,15 +1,15 @@
 #pragma once
 // Engine: what web_main.cpp's replay and live loops call on either core --
-// WebGs (the GS) or Spotter (the passive listener). One pass of the loop:
+// GsEngine (the GS) or Spotter (the passive listener). One pass of the loop:
 // begin_pass, on_rx for every body of the drained batch, tick. All calls
 // from one thread, on one clock (core mono us).
 #include <cstdint>
 
 #include "mabur/node.h"
 
-namespace webgs {
+namespace maburgs {
 
-struct Stats;   // web_gs.h
+struct EngineStats;   // gs_engine.h
 
 struct Engine {
   virtual ~Engine() = default;
@@ -20,7 +20,7 @@ struct Engine {
   virtual void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) = 0;
   // After the drain: control step, timeouts, follower.
   virtual void tick(uint64_t now_us) = 0;
-  virtual Stats stats() = 0;
+  virtual EngineStats stats() = 0;
 };
 
-}  // namespace webgs
+}  // namespace maburgs

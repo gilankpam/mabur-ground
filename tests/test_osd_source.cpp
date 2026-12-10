@@ -134,4 +134,17 @@ TEST(partial_snapshot_does_not_render_until_draw_screen) {
   CHECK(src.feed(scr.data(), scr.size(), 1100));
 }
 
+TEST(a_held_screen_is_released_by_poll_without_new_input) {
+  OsdSource s;
+  REQUIRE(s.feed_open());
+  const auto a = snapshot(0, 0, "A"), b = snapshot(0, 0, "B");
+  CHECK(s.feed(a.data(), a.size(), 1000));
+  CHECK(!s.feed(b.data(), b.size(), 1010));   // inside the 30 ms window: held
+  CHECK(!s.poll(1020));
+  CHECK(s.poll(1030));
+  CHECK((s.screen().cell(0, 0) & 0xFF) == 'B');
+}
+// Revert: gate_ clearing complete_ when it refuses -> poll(1030) is false,
+// the CHECK(s.poll(1030)) line fires.
+
 MTEST_MAIN

@@ -26,6 +26,10 @@ on:
       - 'tools/release.py'
       - 'tools/maburtop.py'
       - '.github/workflows/firmware.yml'
+      # The snapshot also ships the Quest APK.
+      - 'quest/**'
+      - 'web/ui/**'
+      - '.github/workflows/quest.yml'
   pull_request:
     types: [labeled]
   workflow_dispatch:
@@ -168,8 +172,21 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # Snapshot only: the signed Quest APK ships in the snapshot release.
+  quest-apk:
+    needs: version
+    if: needs.version.outputs.kind == 'snapshot'
+    uses: ./.github/workflows/quest.yml
+    with:
+      signed: true
+      ref: ${{ needs.version.outputs.sha }}
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
   publish:
-    needs: [version, build]
+    needs: [version, build, quest-apk]
+    # quest-apk is skipped off master; when it runs and fails, nothing publishes.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.quest-apk.result == 'success' || needs.quest-apk.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -195,6 +212,11 @@ jobs:
           pattern: fw-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v5
+        if: needs.version.outputs.kind == 'snapshot'
+        with:
+          name: mabur-quest-apk
+          path: dist
       - name: Stamp packages
         if: needs.version.outputs.kind != 'pr'
         run: |

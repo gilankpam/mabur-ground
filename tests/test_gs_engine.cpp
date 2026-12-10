@@ -1,5 +1,5 @@
-// WebGs (web/src/web_gs.h): the browser GS's host of GsCore. Pins what the
-// page sees -- Stats and stats_json, params_json, AUs, the OSD, the
+// GsEngine (gs/src/gs_engine.h): the browser GS's host of GsCore. Pins what the
+// page sees -- EngineStats, params_json, AUs, the OSD, the
 // MAVLink ring, the CHANNEL store -- and that every page request reaches
 // the core. The link rules themselves are the core's (test_gs_core_e2e.cpp,
 // test_channel_core.cpp, test_param_host.cpp); the spotter's tests are in
@@ -12,19 +12,21 @@
 #include <stdexcept>
 
 #include "body_gen.h"
+#include "cal_control.h"
 #include "fake_link_card.h"
+#include "json.hpp"
 #include "mav_ring.h"
 #include "mtest.h"
 #include "param_client.h"
-#include "web_gs.h"
+#include "gs_engine.h"
 #include "mabur/config_params.h"
 #include "mabur/mav.h"
 #include "mabur/msp_dp.h"
 #include "mabur/msp_source.h"
 #include "mabur/param_value.h"
-#include "osd_screen.h"
+#include "osd_source.h"
 #include "rc_at_version.h"
-using namespace webgs;
+using namespace maburgs;
 
 namespace {
 // One body as its own batch: the drain stamp is the body's own.
@@ -90,15 +92,6 @@ std::vector<uint8_t> osd_blob(const std::string& text, int hd_option = -1, bool 
   }
   return s;
 }
-struct Pub {
-  int rows = 0, cols = 0;
-  std::vector<uint16_t> cells;
-};
-OsdScreen::PublishFn collect(std::vector<Pub>& out) {
-  return [&out](int r, int c, const uint16_t* p) {
-    out.push_back({r, c, std::vector<uint16_t>(p, p + static_cast<size_t>(r) * c)});
-  };
-}
 // The drone's MSP path for one screen: MspSource (defaults 1312/16 == the
 // bundle's [msp]) -> SBI/FEC bodies stamped at mono_us.
 std::vector<mabur::node::RxBody> msp_bodies(const std::string& text, uint64_t mono_us) {
@@ -123,7 +116,7 @@ std::vector<uint8_t> last_of_type(const std::vector<std::vector<uint8_t>>& sent,
 
 // GS mode on one fake USB card, the bundle config with a channel set, the
 // core unthreaded: its channel steps run inside tick() and their sleeps
-// advance WebGs's clock (and, through Opts::sleep_hook, the rig's clock and
+// advance GsEngine's clock (and, through Opts::sleep_hook, the rig's clock and
 // the card's energy clock with it). A pass is begin_pass, the bodies, tick,
 // on the rig's clock t. Pinned, the card cannot scout, so no search ever
 // owns it and every frame the core sends reaches it; auto, the card is the
@@ -132,46 +125,54 @@ std::vector<uint8_t> last_of_type(const std::vector<std::vector<uint8_t>>& sent,
 struct GsRig {
   maburgs::Config c = cfg();
   FakeClock clk;
-  FakeCard card;
+  FakeCard card, card2;   // card2 is on the roster only when two_cards
   std::vector<std::string> logs;
   std::vector<uint8_t> stored;
   std::vector<Au> aus;
-  std::vector<Pub> osd;
-  std::unique_ptr<WebGs> g;
+  std::vector<std::vector<uint8_t>> msp;   // one entry per snapshot EngineIo::on_msp handed out
+  std::unique_ptr<GsEngine> g;
   uint64_t t = 1'000'000;
   const uint8_t start;
+  const bool two_;
   // link_up() turns it on: a Telem every telem_us, every RCF sent so far heard.
   bool telem = false;
   uint64_t telem_us = 100'000;
   uint64_t next_telem = 0;
   uint16_t tlm_seq = 0;
-  explicit GsRig(uint8_t start_ch = 40, bool pinned = false) : start(start_ch) {
+  explicit GsRig(uint8_t start_ch = 40, bool pinned = false, bool two_cards = false)
+      : start(start_ch), two_(two_cards) {
     c.radio.channels = {40, 64, 112, 144};
     if (pinned) c.radio.pin = start;
     card.scout_ok = !pinned;
     card.ch = start;
     card.width_mhz = 20;
     card.clk = &clk;
+    card2.scout_ok = !pinned;
+    card2.ch = start;
+    card2.width_mhz = 20;
+    card2.clk = &clk;
     clk.ms = t / 1000;
     rebuild();
   }
   GsRig(const GsRig&) = delete;
   GsRig& operator=(const GsRig&) = delete;
-  // A fresh WebGs on `c` (after a test changed it).
+  // A fresh GsEngine on `c` (after a test changed it).
   void rebuild() {
     g.reset();
-    Io io;
+    EngineIo io;
     io.on_au = [this](Au&& a) { aus.push_back(std::move(a)); };
-    io.on_osd = collect(osd);
+    io.on_msp = [this](const uint8_t* p, size_t n) { msp.emplace_back(p, p + n); };
     io.on_log = [this](const std::string& l) { logs.push_back(l); };
     io.on_channel_store = [this](uint8_t ch) { stored.push_back(ch); };
-    Opts o;
+    GsEngine::Opts o;
     o.core_threads = false;
     o.sleep_hook = [this](int ms) {
       clk.ms += static_cast<uint64_t>(ms);
       t += static_cast<uint64_t>(ms) * 1000;
     };
-    g = std::make_unique<WebGs>(c, start, std::vector<maburgs::LinkCard*>{&card}, 1, io, o);
+    g = std::make_unique<GsEngine>(c, start, two_ ? std::vector<maburgs::LinkCard*>{&card, &card2}
+                                 : std::vector<maburgs::LinkCard*>{&card},
+                                two_ ? 2 : 1, io, o);
   }
   bool has_log(const std::string& needle) const {
     for (auto& l : logs) if (l.find(needle) != std::string::npos) return true;
@@ -238,8 +239,8 @@ struct GsRig {
     const auto ack = ack_for_last_disc(vtx_nonce);
     REQUIRE(ack.has_value());
     pass(rc_body(mabur::rc::pack_disc_ack(*ack, c.link.key), t, card.ch));
-    for (int i = 0; i < 100 && !g->stats().session; ++i) ticks(1);
-    REQUIRE(g->stats().session);
+    for (int i = 0; i < 100 && !g->stats().in.in_session; ++i) ticks(1);
+    REQUIRE(g->stats().in.in_session);
     telem = true;
     next_telem = t;
   }
@@ -260,6 +261,63 @@ struct GsRig {
 }  // namespace
 
 // ---- the host contract ----
+
+// Auto roster, two cards: card 1 is the boot scout's. Kill it while the scout
+// works (the setup of tests/test_channel_core.cpp's dead-scout-card tests).
+// Revert: drop the on_card_died call in CardRoster::pass -> no such log
+// line, the CHECK fires.
+TEST(a_dead_scout_card_is_reported_to_the_core) {
+  GsRig r(40, /*pinned=*/false, /*two_cards=*/true);
+  r.pass();                       // the scout is working on card2
+  r.card2.is_alive = false;
+  r.pass();
+  CHECK(r.has_log("scout card 1 died"));
+}
+
+int count(const std::vector<std::string>& v, const std::string& s) {
+  return static_cast<int>(std::count(v.begin(), v.end(), s));
+}
+
+// Revert: keep the report-only loop in GsEngine::begin_pass (no roster pass)
+// -> card2 is never reopened, `count(...) == 1` fires.
+TEST(a_dropped_card_comes_back_while_the_other_lives) {
+  GsRig r(40, /*pinned=*/true, /*two_cards=*/true);
+  r.link_up();
+  r.card2.is_alive = false;
+  r.pass();
+  CHECK(count(r.card2.calls, "open") == 1 && r.card2.is_alive);
+  CHECK(r.g->cards_alive() == 2);
+}
+
+// Revert: GsEngine builds its roster with reopen_when_none_alive = true ->
+// the last card is reopened, `count(...) == 0` fires.
+TEST(a_one_card_engine_does_not_reopen_its_last_card) {
+  GsRig r(40, true);
+  r.card.is_alive = false;
+  r.pass();
+  CHECK(count(r.card.calls, "open") == 0 && r.g->cards_alive() == 0);
+}
+
+// Pattern: tests/test_gs_core_e2e.cpp a_dead_card_moves_tx_to_the_other.
+// Pins the two-card roster (card 2's tick, TX failover, video from either
+// card), not the on_card_died call: without it this test still passes
+// (a_dead_scout_card_is_reported_to_the_core pins that). Revert: build
+// GsEngine with {&card} only and n_usb 1 -> both `r.aus.size() >= aus0 + 25`
+// and `other.sent.size() > sent0` fire.
+TEST(two_cards_one_dies_video_and_control_carry_on) {
+  GsRig r(40, /*pinned=*/true, /*two_cards=*/true);
+  r.link_up();
+  const bool first = r.card.sent.size() >= r.card2.sent.size();
+  FakeCard& tx = first ? r.card : r.card2;
+  FakeCard& other = first ? r.card2 : r.card;
+  tx.is_alive = false; tx.is_ready = false; tx.open_ok = false;   // the roster reopens a dropped card; this one stays gone
+  const size_t aus0 = r.aus.size(), sent0 = other.sent.size();
+  auto bodies = gen_bodies(30, 16.0, 0);
+  for (auto& b : bodies) b.card_id = first ? 1 : 0;   // heard by the live card
+  r.feed(std::move(bodies));
+  CHECK(r.aus.size() >= aus0 + 25);
+  CHECK(other.sent.size() > sent0);         // RCFs now leave on the other card
+}
 
 // GsCore calls every GsHost callback without a null check: an unlinked
 // core (beacons, polls) and video before a session must find each one set.
@@ -284,7 +342,7 @@ TEST(a_drone_restart_reaches_the_host_and_the_core_carries_on) {
   REQUIRE(r.g->core().telem().has_value());
   CHECK(r.g->core().telem()->tlm_seq < 10);   // the new drone's Telem was taken
   r.feed(gen_bodies(30, 16.0, 0));
-  CHECK(r.g->stats().session);
+  CHECK(r.g->stats().in.in_session);
   CHECK(!r.aus.empty());
 }
 
@@ -318,17 +376,17 @@ TEST(stats_twice_reports_the_nack_window_once) {
   r.ticks(120);
   const auto a = r.g->stats();
   const auto b = r.g->stats();
-  REQUIRE(a.nack.has_value());
-  REQUIRE(b.nack.has_value());
-  CHECK(b.nack->cum.requests == a.nack->cum.requests);   // cumulative, not windowed
-  REQUIRE(a.nack->fill_pps.has_value());
-  CHECK(!b.nack->fill_pps.has_value());
+  REQUIRE(a.in.nack.enabled);
+  REQUIRE(b.in.nack.enabled);
+  CHECK(b.in.nack.cum.requests == a.in.nack.cum.requests);   // cumulative, not windowed
+  CHECK(a.in.nack.interval_s > 0);                           // a fill rate
+  CHECK(b.in.nack.interval_s == 0);                          // the second window spans nothing
 }
 
 TEST(gs_needs_a_card) {
   maburgs::Config c = cfg();
   bool threw = false;
-  try { WebGs g(c, 40, {}, 0, Io{}); } catch (const std::invalid_argument&) { threw = true; }
+  try { GsEngine g(c, 40, {}, 0, EngineIo{}); } catch (const std::invalid_argument&) { threw = true; }
   CHECK(threw);
 }
 
@@ -358,12 +416,12 @@ TEST(replay_ack_links_under_a_non_default_key) {
   r.c.link.key[0] ^= 0x5a;
   r.rebuild();
   r.link_up();
-  CHECK(r.g->stats().session);
+  CHECK(r.g->stats().in.in_session);
 }
 
 TEST(web_state_reports_version_mismatch) {
   GsRig r(40, true);
-  CHECK(stats_json(r.g->stats()).find("\"version_mismatch\":false") != std::string::npos);
+  CHECK(!r.g->stats().in.version_mismatch);
   r.ticks(30);
   // A genuine ack from a drone at another RC version, tagged under our key,
   // through the page's receive path (aggregator -> rc sink).
@@ -373,11 +431,10 @@ TEST(web_state_reports_version_mismatch) {
                                          r.c.link.key),
                  r.t, 40));
   r.ticks(1);
-  const std::string j = stats_json(r.g->stats());
-  CHECK(j.find("\"version_mismatch\":true") != std::string::npos);
-  CHECK(j.find("\"drone_rc_version\":18") != std::string::npos);
-  CHECK(j.find("\"rc_version\":" + std::to_string(mabur::rc::RC_VERSION)) != std::string::npos);
-  CHECK(j.find("\"key_mismatch\":false") != std::string::npos);
+  const auto st = r.g->stats();
+  CHECK(st.in.version_mismatch);
+  CHECK(st.in.drone_rc_version == 18);
+  CHECK(!st.in.key_mismatch);
 }
 
 // Another version's Telem is not video: it must not hold or reopen a
@@ -388,14 +445,14 @@ TEST(other_version_telem_never_reopens_a_session) {
   r.link_up();
   r.telem = false;
   r.ticks(150);                               // 1.5 s of silence
-  REQUIRE(!r.g->stats().session);
+  REQUIRE(!r.g->stats().in.in_session);
   mabur::rc::Telem tl;
   for (int i = 0; i < 20; ++i) {
     tl.tlm_seq = static_cast<uint16_t>(i);
     r.t += 10'000;
     r.pass(rc_body(rc_test::untagged_at_version(mabur::rc::pack_telem(tl), 18), r.t));
   }
-  CHECK(!r.g->stats().session);
+  CHECK(!r.g->stats().in.in_session);
 }
 
 TEST(gs_beacons_then_rcf_after_ack) {
@@ -415,12 +472,11 @@ TEST(gs_beacons_then_rcf_after_ack) {
   // ~1.9 s at link.feedback_ms: at least half the nominal count gets out
   const int nominal = static_cast<int>(1900 / r.c.link.feedback_ms);
   CHECK(rcf >= nominal / 2);
-  const Stats st = r.g->stats();
-  CHECK(st.session);
+  const auto st = r.g->stats();
+  CHECK(st.in.in_session);
   CHECK(st.rcf_sent == static_cast<uint64_t>(count_type(r.card.sent, mabur::rc::T_RCF)));
   CHECK(st.sends == r.card.sent.size());
   CHECK(st.rcf_sent < st.sends);
-  CHECK(stats_json(st).find("\"rcf_sent\":" + std::to_string(st.rcf_sent)) != std::string::npos);
 }
 
 TEST(no_cap_without_offset) {
@@ -437,19 +493,16 @@ TEST(no_cap_without_offset) {
 TEST(gs_uplink_counts_only_rcfs) {
   GsRig r(40, true);
   r.ticks(50);                                // beacons only
-  CHECK(r.g->stats().uplink == "none");
-  CHECK(!r.g->stats().uplink_pct);
+  CHECK(r.g->stats().in.uplink.state == maburgs::UplinkState::kNone);
+  CHECK(!r.g->stats().in.uplink.pct);
   r.telem_us = 1'000'000;                     // the drone's 1 Hz Telem: the window holds 16
   r.link_up();                                // its Telem hears every RCF sent
   r.feed(gen_bodies(760, 16.0, 0));           // ~12 s of video
-  const Stats st = r.g->stats();
+  const auto st = r.g->stats();
   CHECK(st.sends > st.rcf_sent);
-  REQUIRE(st.uplink_pct);
-  CHECK(*st.uplink_pct == 100);
-  CHECK(st.uplink == "ok");
-  const std::string j = stats_json(st);
-  CHECK(j.find("\"uplink_pct\":100") != std::string::npos);
-  CHECK(j.find("\"uplink\":\"ok\"") != std::string::npos);
+  REQUIRE(st.in.uplink.pct);
+  CHECK(*st.in.uplink.pct == 100);
+  CHECK(maburgs::to_string(st.in.uplink.state) == std::string("ok"));
 }
 
 TEST(cap_to_complete_from_telem_offset) {
@@ -491,8 +544,8 @@ TEST(cap_to_complete_from_telem_offset) {
   tm.rcf_age_ms = 0;
   tm.pts_at_build = static_cast<uint64_t>(static_cast<int64_t>(rx_us) + off - rtt_us / 2);
   r.pass(rc_body(mabur::rc::pack_telem(tm), rx_us));
-  REQUIRE(r.g->stats().pts_off_us.has_value());
-  CHECK(r.g->stats().rtt_ms.has_value());
+  REQUIRE(r.g->stats().in.rtt.has_value());
+  CHECK(r.g->stats().in.rtt->pts_off_us.has_value());
   r.aus.clear();
   for (; i < bodies.size(); ++i) {
     bodies[i].mono_us += t0;
@@ -548,7 +601,6 @@ TEST(idr_requests_reach_rcf_epoch_byte) {
 
   r.g->set_idr_requests(256 + 5);
   CHECK(r.g->stats().idr_req == 261u);
-  CHECK(stats_json(r.g->stats()).find("\"idr_req\":261") != std::string::npos);
 }
 
 // The T_MAV_UP rc-sink branch (mav_tunnel.h, drone -> GS, tagged under the
@@ -586,7 +638,7 @@ TEST(mav_inbound_frame_delivers_whole_packet_to_take) {
 // "no T_MAV frame", not "nothing sent".
 TEST(mav_outbound_drops_while_unlinked) {
   GsRig r(40, true);
-  CHECK(!r.g->stats().session);
+  CHECK(!r.g->stats().in.in_session);
   const auto hb = mav_heartbeat_bytes(255, 190);
   r.g->mav_push_outbound(hb.data(), hb.size());
   r.ticks(10);
@@ -664,78 +716,48 @@ TEST(param_set_reaches_the_client) {
   CHECK(r.has_log("maburgs: vtx set VENC_MODE 90@1920x1080/binned"));
 }
 
-// drone_lp (Telem flags bit7, low_power): true/false while the Telem that
-// set it is <= 3 s old on the pass clock, else null -- never left pointing
-// at a drone that went quiet.
-TEST(stats_report_drone_low_power) {
+// The snapshot hands out the drone's Telem and its GS arrival stamp (the
+// reader decides low power and staleness from them).
+TEST(stats_carry_telem_flags_and_rx_stamp) {
   GsRig r(40, true);
   mabur::rc::Telem t;
   t.tlm_seq = 1;
   t.flags = 0x80;
   r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  CHECK(stats_json(r.g->stats()).find("\"drone_lp\":true") != std::string::npos);
+  uint64_t first_rx_ms = 0;
+  {
+    const auto st = r.g->stats();
+    REQUIRE(st.in.telem.has_value());
+    CHECK((st.in.telem->flags & 0x80) != 0);
+    first_rx_ms = st.in.telem_rx_ms;
+  }
   r.ticks(100);
   t.tlm_seq = 2;
   t.flags = 0;
   r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  CHECK(stats_json(r.g->stats()).find("\"drone_lp\":false") != std::string::npos);
-  r.ticks(350);                               // 3.5 s past the last Telem: stale
-  CHECK(stats_json(r.g->stats()).find("\"drone_lp\":null") != std::string::npos);
-}
-
-// drone_armed (mabur::rc::kTelemArmKnown + mabur::rc::kTelemArmed): true/false
-// while kTelemArmKnown is set and Telem is <= 3 s old on the pass clock, else
-// null.
-TEST(stats_report_drone_armed) {
-  GsRig r(40, true);
-  mabur::rc::Telem t;
-  t.tlm_seq = 1;
-  t.flags = 0x00;
-  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  CHECK(!r.g->stats().drone_armed.has_value());
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":null") != std::string::npos);
-
-  r.ticks(50);
-  t.tlm_seq = 2;
-  t.flags = mabur::rc::kTelemArmed;  // armed bit without known bit -> unknown
-  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  CHECK(!r.g->stats().drone_armed.has_value());
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":null") != std::string::npos);
-
-  r.ticks(50);
-  t.tlm_seq = 3;
-  t.flags = mabur::rc::kTelemArmKnown;  // arm_known, disarmed
-  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  REQUIRE(r.g->stats().drone_armed.has_value());
-  CHECK(!*r.g->stats().drone_armed);
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":false") != std::string::npos);
-
-  r.ticks(50);
-  t.tlm_seq = 4;
-  t.flags = mabur::rc::kTelemArmKnown | mabur::rc::kTelemArmed;  // arm_known + armed
-  r.pass(rc_body(mabur::rc::pack_telem(t), r.t));
-  REQUIRE(r.g->stats().drone_armed.has_value());
-  CHECK(*r.g->stats().drone_armed);
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":true") != std::string::npos);
-
-  r.ticks(350);  // 3.5 s past the last Telem: stale
-  CHECK(!r.g->stats().drone_armed.has_value());
-  CHECK(stats_json(r.g->stats()).find("\"drone_armed\":null") != std::string::npos);
+  const auto fresh = r.g->stats();
+  REQUIRE(fresh.in.telem.has_value());
+  CHECK((fresh.in.telem->flags & 0x80) == 0);
+  CHECK(fresh.in.telem->tlm_seq == 2);
+  CHECK(fresh.in.telem_rx_ms > first_rx_ms);  // the stamp follows the newer Telem
 }
 
 // ---- the OSD ----
 
-TEST(gs_mode_shows_osd_before_session) {
-  // MSP is independent of the video gate: the OSD shows while rendezvous
-  // is still beaconing.
+TEST(gs_mode_hands_out_msp_before_session) {
+  // MSP is independent of the video gate: it flows while rendezvous is
+  // still beaconing.
   GsRig r(40, true);
   for (const auto& b : msp_bodies("GS", r.t)) r.pass(b);
   CHECK(!r.g->stats().peer_acked);
-  REQUIRE(r.osd.size() == 1);
-  CHECK(r.osd[0].cells[1] == 'S');
-  CHECK(r.g->stats().osd_snaps == 1);
-  CHECK(r.g->stats().osd_screens == 1);
+  REQUIRE(r.msp.size() == 1);
+  maburplay::OsdSource s;
+  s.feed_open();
+  CHECK(s.feed(r.msp[0].data(), r.msp[0].size(), 1));
+  CHECK((s.screen().cell(0, 1) & 0xFF) == 'S');
 }
+// Revert: the engine not forwarding msp_out (web_gs.cpp) -> r.msp is empty,
+// REQUIRE(r.msp.size() == 1) fires.
 
 // ---- the channel on the page ----
 
@@ -744,8 +766,7 @@ TEST(gs_mode_shows_osd_before_session) {
 TEST(gs_roster_builds_core_and_one_card_prelude_commits_and_stores) {
   GsRig r;
   r.card.nhm_busy_pct_on[40] = 100;           // the start pair is blocked
-  CHECK(r.g->stats().chan.has_value());
-  CHECK(r.g->stats().chan->scan_state == "scouting");
+  CHECK(r.g->stats().in.scan_state == "scouting");
   for (int i = 0; i < 800 && !r.has_log("one-card prelude ranking picks"); ++i) r.ticks(1);
   REQUIRE(r.has_log("one-card prelude ranking picks"));
   // the prelude committed away from 40: the card was retuned and CHANNEL fired
@@ -756,28 +777,7 @@ TEST(gs_roster_builds_core_and_one_card_prelude_commits_and_stores) {
   CHECK(r.stored.back() != 40);
   // "channel" is the card's LIVE channel: with one card that can be a scout
   // dwell channel rather than op -- intended, and what the page shows.
-  CHECK(r.g->stats().channel == r.card.ch);
-  CHECK(stats_json(r.g->stats()).find("\"channel\":" + std::to_string(r.card.ch)) != std::string::npos);
-}
-
-TEST(stats_json_carries_channel_fields_gs) {
-  GsRig r(40, true);                          // pinned: the card stays on 40
-  r.ticks(2);
-  const std::string js = stats_json(r.g->stats());
-  CHECK(js.find("\"channel\":40") != std::string::npos);
-  CHECK(js.find("\"scan_state\":\"off\"") != std::string::npos);     // pinned
-  CHECK(js.find("\"scan_pick\":40") != std::string::npos);
-  CHECK(js.find("\"hop\":{") != std::string::npos);
-  CHECK(js.find("\"state\":\"idle\"") != std::string::npos);
-  CHECK(js.find("\"target\":null") != std::string::npos);
-}
-
-TEST(stats_json_follow_fields_null_in_gs) {
-  GsRig g(40, true);
-  g.ticks(1);
-  const std::string js = stats_json(g.g->stats());
-  CHECK(js.find("\"follow_state\":null") != std::string::npos);
-  CHECK(js.find("\"follows\":null") != std::string::npos);
+  CHECK(r.g->stats().in.channel == r.card.ch);
 }
 
 // ---- the software NACK on the page ----
@@ -802,12 +802,12 @@ TEST(gs_nack_stats_block_tracker_counters_and_drone_telem_once_per_tlm_seq) {
   r.telem = false;
   r.feed(gen_bodies(120, 16.0, 2));
   const auto st = r.g->stats();
-  REQUIRE(st.nack.has_value());
-  CHECK(st.nack->cum.requests >= 1);
-  CHECK(st.nack->cum.syms_requested >= st.nack->cum.requests);
-  CHECK(st.nack->sent == static_cast<uint64_t>(count_type(r.card.sent, mabur::rc::T_NACK)));
-  CHECK(st.nack->settle_ms >= r.c.link.nack.settle_min_ms);
-  CHECK(st.nack->settle_ms <= r.c.link.nack.settle_max_ms);
+  REQUIRE(st.in.nack.enabled);
+  CHECK(st.in.nack.cum.requests >= 1);
+  CHECK(st.in.nack.cum.syms_requested >= st.in.nack.cum.requests);
+  CHECK(st.nack_sent == static_cast<uint64_t>(count_type(r.card.sent, mabur::rc::T_NACK)));
+  CHECK(st.in.nack.settle_ms >= r.c.link.nack.settle_min_ms);
+  CHECK(st.in.nack.settle_ms <= r.c.link.nack.settle_max_ms);
   // Telem is repeated per record on the sideport; here the drone's per-period
   // counters are summed once per tlm_seq (as flightreport.py does).
   r.t += 1000;
@@ -817,23 +817,16 @@ TEST(gs_nack_stats_block_tracker_counters_and_drone_telem_once_per_tlm_seq) {
   r.t += 1000;
   r.pass(telem_nack_body(8, 1, 2, 0, r.t));
   const auto s2 = r.g->stats();
-  REQUIRE(s2.nack.has_value());
-  CHECK(s2.nack->drone_rx == 4);
-  CHECK(s2.nack->drone_retx_syms == 7);
-  CHECK(s2.nack->drone_retx_refused == 1);
-  const std::string js = stats_json(s2);
-  CHECK(js.find("\"nack\":{") != std::string::npos);
-  CHECK(js.find("\"drone_rx\":4") != std::string::npos);
-  CHECK(js.find("\"req\":" + std::to_string(s2.nack->cum.requests)) != std::string::npos);
-  CHECK(js.find("\"settle_ms\":") != std::string::npos);
+  CHECK(s2.drone_nack_rx == 4);
+  CHECK(s2.drone_retx_syms == 7);
+  CHECK(s2.drone_retx_refused == 1);
 }
 
 TEST(nack_stats_null_with_nack_off) {
   GsRig r(40, true);
   r.c.link.nack.enable = false;
   r.rebuild();
-  CHECK(!r.g->stats().nack.has_value());
-  CHECK(stats_json(r.g->stats()).find("\"nack\":null") != std::string::npos);
+  CHECK(!r.g->stats().in.nack.enabled);
 }
 
 // ---- pure page helpers ----
@@ -849,65 +842,64 @@ TEST(cap_to_complete_basic_and_wrap) {
   CHECK(cap_to_complete_us(pts, cap_mono + 35'000, off2) == 35'000);
 }
 
-TEST(stats_json_has_mode_and_nulls) {
-  Stats s;
-  s.mode = Mode::Spotter;
-  const std::string j = stats_json(s);
-  CHECK(j.find("\"mode\":\"spotter\"") != std::string::npos);
-  CHECK(j.find("\"rtt_ms\":null") != std::string::npos);
-  CHECK(j.find("\"uplink_pct\":null") != std::string::npos);
-  CHECK(j.find("\"uplink\":\"none\"") != std::string::npos);
-  CHECK(j.find("\"drone_lp\":null") != std::string::npos);
-  CHECK(j.find('\n') == std::string::npos);
-}
-
 TEST(channel_width_override_validation) {
   auto c = cfg();
   c.link.ladder_cfg.ladder = {{0, 0.5, 0.25, 20}, {3, 0.5, 0.25, 40}};   // one 40 MHz rung
   c.radio.channels = {136};   // the start channel must be a member (set checks: the test below)
-  CHECK(!channel_width_error(c, Mode::Gs, 136, 40));
-  CHECK(!channel_width_error(c, Mode::Spotter, 136, 40));
-  CHECK(channel_width_error(c, Mode::Gs, 0, 20).has_value());
-  CHECK(channel_width_error(c, Mode::Gs, 201, 20).has_value());
-  CHECK(channel_width_error(c, Mode::Spotter, 136, 80).has_value());
+  CHECK(!channel_width_error(c, EngineMode::Gs, 136, 40));
+  CHECK(!channel_width_error(c, EngineMode::Spotter, 136, 40));
+  CHECK(channel_width_error(c, EngineMode::Gs, 0, 20).has_value());
+  CHECK(channel_width_error(c, EngineMode::Gs, 201, 20).has_value());
+  CHECK(channel_width_error(c, EngineMode::Spotter, 136, 80).has_value());
   // Gs mode's width isn't an independent pick: c's ladder has a 40 MHz
   // rung, so the link settings derive 40, and a page width of 20 is
   // refused as disagreeing with it.
-  auto g = channel_width_error(c, Mode::Gs, 136, 20);      // c has a 40 rung → derives 40
+  auto g = channel_width_error(c, EngineMode::Gs, 136, 20);      // c has a 40 rung → derives 40
   REQUIRE(g.has_value());
   CHECK(*g == "page width 20 but the link settings derive 40");
 
   c.radio.channels = {165};
-  auto e = channel_width_error(c, Mode::Spotter, 165, 40);   // no HT40 pair: the set check says so
+  auto e = channel_width_error(c, EngineMode::Spotter, 165, 40);   // no HT40 pair: the set check says so
   REQUIRE(e.has_value());
   CHECK(e->find("radio.channels") != std::string::npos && e->find("165") != std::string::npos);
-  CHECK(!channel_width_error(c, Mode::Spotter, 165, 20));  // spotter: the pick stands
+  CHECK(!channel_width_error(c, EngineMode::Spotter, 165, 20));  // spotter: the pick stands
 }
 
 TEST(channel_width_error_checks_the_set_membership_and_pin) {
   auto c = cfg();
   c.link.ladder_cfg.ladder = {{0, 0.5, 0.25, 20}, {3, 0.5, 0.25, 40}};   // derives 40: the Gs checks below use width 40
   c.radio.channels = {40, 64, 112, 144};
-  CHECK(!channel_width_error(c, Mode::Gs, 40, 40).has_value());
-  CHECK(!channel_width_error(c, Mode::Spotter, 144, 20).has_value());
+  CHECK(!channel_width_error(c, EngineMode::Gs, 40, 40).has_value());
+  CHECK(!channel_width_error(c, EngineMode::Spotter, 144, 20).has_value());
   // Review Focus 2: a non-member start
-  auto e = channel_width_error(c, Mode::Gs, 136, 40);
+  auto e = channel_width_error(c, EngineMode::Gs, 136, 40);
   REQUIRE(e.has_value());
   CHECK(e->find("136") != std::string::npos && e->find("member") != std::string::npos);
   // Review Focus 1: pinned, --ch is a stale remembered member
   c.radio.pin = 40;
-  e = channel_width_error(c, Mode::Gs, 64, 40);
+  e = channel_width_error(c, EngineMode::Gs, 64, 40);
   REQUIRE(e.has_value());
   CHECK(e->find("pinned to 40") != std::string::npos);
-  CHECK(!channel_width_error(c, Mode::Gs, 40, 40).has_value());
+  CHECK(!channel_width_error(c, EngineMode::Gs, 40, 40).has_value());
   // the set itself vs the PAGE width: 40 needs pairs on one offset
   c.radio.pin.reset();
   c.radio.channels = {40, 44};                // 44 is HT40-, 40 is HT40+
-  e = channel_width_error(c, Mode::Gs, 40, 40);
+  e = channel_width_error(c, EngineMode::Gs, 40, 40);
   REQUIRE(e.has_value());
   CHECK(e->find("radio.channels") != std::string::npos);
-  CHECK(!channel_width_error(c, Mode::Spotter, 40, 20).has_value());   // fine at 20 (Spotter: the ladder's 40 MHz rung refuses a 20 MHz GS)
+  CHECK(!channel_width_error(c, EngineMode::Spotter, 40, 20).has_value());   // fine at 20 (Spotter: the ladder's 40 MHz rung refuses a 20 MHz GS)
 }
+
+TEST(engine_extras_are_a_fragment_the_line_can_take) {
+  EngineStats s; s.peer_acked = true; s.follow_state = "locked"; s.follows = 3;
+  const auto j = nlohmann::json::parse("{\"v\":1" + engine_extras_json(s) + "}");
+  CHECK(j["peer_acked"] == true);
+  CHECK(j.contains("snr_db") && j["snr_db"].is_null());   // NaN dumps as null
+  CHECK(j["follow_state"] == "locked" && j["follows"] == 3);
+  CHECK(j["rc_version"] == mabur::rc::RC_VERSION);
+  CHECK(j["mode"] == "gs");
+}
+// Revert: dropping snr_db from engine_extras_json -> contains() fails (a missing key would also read null through operator[]).
 
 TEST(relay_stats_fields_keeps_the_page_keys) {
   maburgs::RelayStatsIn r;
@@ -916,19 +908,19 @@ TEST(relay_stats_fields_keeps_the_page_keys) {
   r.you_own = true; r.rx_drops = 5; r.tx_drops = 6;
   r.tx_scan_drop = 7; r.sweeps = 8;
   const std::string s = relay_stats_fields(r);
-  CHECK(s == ",\"radio\":\"relay\",\"relay_state\":0,\"relay_ch\":136,\"relay_sec\":2,"
+  CHECK(s == ",\"relay_state\":0,\"relay_ch\":136,\"relay_sec\":2,"
              "\"relay_owned\":1,\"relay_you_own\":1,\"relay_frames\":1000,\"relay_gaps\":3,"
              "\"relay_rx_drops\":5,\"relay_tx_ring_drops\":6,\"relay_tx\":20,\"relay_tx_fail\":1,"
              "\"relay_tx_refused\":2,\"relay_your_drops\":4,\"relay_tx_scan_drop\":7,\"relay_sweeps\":8");
 }
 
-// MavRing (web_main.cpp's page bridge, and WebGs's own inbound buffer):
+// MavRing (web_main.cpp's page bridge, and GsEngine's own inbound buffer):
 // bounded by total bytes, drops the OLDEST queued packets to make room for
 // a new one, and counts every drop -- this is what keeps the bridge's
 // inbound buffer from growing forever when nothing ever calls
 // webgs_mav_take (no page MAVLink UI yet).
 TEST(mav_ring_drops_oldest_when_full) {
-  webgs::MavRing r(10);   // 10 bytes total
+  MavRing r(10);   // 10 bytes total
   const std::vector<uint8_t> a(4, 'a'), b(4, 'b'), c(4, 'c');
   r.push(a.data(), a.size());
   r.push(b.data(), b.size());
@@ -962,81 +954,6 @@ TEST(mav_ring_drops_oldest_when_full) {
   CHECK(r.take(buf, sizeof buf) == a.size());
 }
 
-TEST(osd_screen_publishes_one_snapshot) {
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const auto b = osd_blob("HELLO");
-  o.feed(b.data(), b.size(), 1000);
-  REQUIRE(pubs.size() == 1);
-  CHECK(pubs[0].rows == 18);
-  CHECK(pubs[0].cols == 50);
-  CHECK(pubs[0].cells[0] == 'H');
-  CHECK(pubs[0].cells[4] == 'O');
-  CHECK(pubs[0].cells[5] == 0);
-  CHECK(o.screens() == 1);
-}
-
-TEST(osd_screen_holds_inside_interval_latest_wins) {
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const auto a = osd_blob("AAA"), b = osd_blob("BBB"), c = osd_blob("CCC");
-  o.feed(a.data(), a.size(), 1000);
-  o.feed(b.data(), b.size(), 1010);
-  o.feed(c.data(), c.size(), 1020);
-  CHECK(pubs.size() == 1);
-  o.tick(1029);
-  CHECK(pubs.size() == 1);
-  o.tick(1030);
-  REQUIRE(pubs.size() == 2);
-  CHECK(pubs[1].cells[0] == 'C');   // latest wins, B never shown
-  o.tick(2000);
-  CHECK(pubs.size() == 2);          // nothing pending: no re-publish
-  CHECK(o.screens() == 2);
-}
-
-TEST(osd_screen_ignores_garbage_and_unfinished) {
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const std::string junk = "not msp at all $M< garbage";
-  o.feed(reinterpret_cast<const uint8_t*>(junk.data()), junk.size(), 1000);
-  const auto part = osd_blob("XYZ", -1, /*finish=*/false);
-  o.feed(part.data(), part.size(), 1100);
-  o.tick(5000);
-  CHECK(pubs.empty());
-  CHECK(o.screens() == 0);
-}
-
-TEST(osd_screen_held_copy_survives_later_partial) {
-  // A held screen is the copy taken at its DRAW_SCREEN: a later unfinished
-  // snapshot (CLEAR + DRAW_STRING, no DRAW_SCREEN) must not leak into it.
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const auto a = osd_blob("AAA"), b = osd_blob("BBB"), z = osd_blob("ZZZ", -1, false);
-  o.feed(a.data(), a.size(), 1000);
-  o.feed(b.data(), b.size(), 1010);   // held
-  o.feed(z.data(), z.size(), 1015);   // unfinished
-  o.tick(1040);
-  REQUIRE(pubs.size() == 2);
-  CHECK(pubs[1].cells[0] == 'B');
-}
-
-TEST(osd_screen_sd_canvas_from_set_options) {
-  std::vector<Pub> pubs;
-  OsdScreen o(collect(pubs));
-  const auto sd = osd_blob("SD", /*hd_option=*/0);   // msp_hd_options_e 0 = SD 30x16
-  o.feed(sd.data(), sd.size(), 1000);
-  REQUIRE(pubs.size() == 1);
-  CHECK(pubs[0].rows == 16);
-  CHECK(pubs[0].cols == 30);
-  CHECK(pubs[0].cells.size() == 480);
-  CHECK(pubs[0].cells[1] == 'D');
-  const auto hd = osd_blob("HD", /*hd_option=*/1);   // back to HD 50x18
-  o.feed(hd.data(), hd.size(), 1100);
-  REQUIRE(pubs.size() == 2);
-  CHECK(pubs[1].rows == 18);
-  CHECK(pubs[1].cols == 50);
-}
-
 // The page's overlay (web/ui/src/lib/config.js toOverlayToml, GS mode) carries
 // [link.nack] between [link] and the ladder; the loader must take the switch
 // and leave the bundle's other NACK keys alone. The string matches the JS
@@ -1062,6 +979,27 @@ TEST(web_overlay_link_nack_switch_loads_over_the_bundle) {
   { FILE* f = std::fopen(path.c_str(), "w"); REQUIRE(f); std::fputs(off.c_str(), f); std::fclose(f); }
   CHECK(!maburgs::load_config(MABUR_SOURCE_DIR "/gs/bundle/maburgs.default.toml", nullptr, path).link.nack.enable);
   std::remove(path.c_str());
+}
+
+// A host that is not the page (the Quest app) starts and aborts the core's
+// calibration through the engine and may name a cal log at construction.
+TEST(the_host_reaches_the_cores_calibration) {
+  GsRig r(40, true, true);
+  GsEngine& e = *r.g;
+  CHECK(&e.calibration() == &const_cast<GsCore&>(e.core()).calibration());
+  CHECK(e.calibration().state() == CalSession::State::Idle);
+  CHECK(e.calibration_width() == e.core().calibration_width());
+  CHECK(e.calibration_defaults().size() == e.core().calibration_defaults().size());
+
+  GsEngine::Opts o;
+  o.core_threads = false;
+  o.cal_log_path = "/x/cal.log";
+  std::vector<maburgs::LinkCard*> cards{&r.card, &r.card2};
+  GsEngine e2(r.c, 40, cards, 2, EngineIo{}, o);
+  std::string reply;
+  CalControl::apply("start", e2.calibration(), &reply, e2.calibration_defaults(),
+                    e2.calibration_width());
+  CHECK(reply.rfind("ok started", 0) == 0 || reply.rfind("err ", 0) == 0);
 }
 
 MTEST_MAIN

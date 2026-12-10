@@ -20,7 +20,7 @@ mabur-ground is the ground station of mabur, an RTP-free FPV video link.
 channel, NACK, calibration) and publishes whole access units to a shm AU
 ring; `maburplay` (`gs/player/`) consumes the ring — MPP hardware decode
 straight to DRM/KMS, plus the fMP4 DVR on /media/dvr. `web/` is the same
-receive + control core in the browser (WebUSB + WASM): a single-card GS or
+receive + control core in the browser (WebUSB + WASM): a GS or
 a passive spotter.
 
 The drone (`maburd`), the shared wire formats and FEC (`common/`) live in
@@ -87,12 +87,12 @@ Doc rules:
 | colortrans (CRTC 3D LUT, OSD inverse, burned-DVR GPU stage), the Buildroot glibc build of maburplay | `docs/colortrans.md` |
 | auto channel selection over a shared channel set, remembered channel, boot hop, pinned mode, which knob drives which piece (search/measure/relocate/verdict/hop), scan.log | `docs/channel-select.md` |
 | in-flight channel hop, verdict, dwells, hop_restore | `docs/inflight-channel-hop.md` |
-| the GS link logic (`GsCore`), the host contract (`GsHost`/`GsLogs`/`GsOpts`, the loop order, the clocks, threads), writing a host | `docs/gs-core.md` |
-| the shared channel/hop wiring (`ChannelCore`), its seams into `GsCore` (its one driver; the web GS hosts `GsCore`), the test fakes | `gs/src/channel_core.h` (header comment) + `docs/channel-select.md` "Where the code lives" |
+| the GS link logic (`GsCore`), the host contract (`GsHost`/`GsLogs`/`GsOpts`, the loop order, the clocks, threads), writing a host, the in-process engines (`GsEngine`/`Spotter`) | `docs/gs-core.md` |
+| the shared channel/hop wiring (`ChannelCore`), its seams into `GsCore` (its one driver; `GsEngine` hosts `GsCore`), the test fakes | `gs/src/channel_core.h` (header comment) + `docs/channel-select.md` "Where the code lives" |
 | live GS settings (set/get on 8402/8403), writing the GS TOMLs from a running daemon, gsparam.py | `docs/gs-live-config.md` |
 | the goggles settings menu (buttons, rows, what each row sets, `[input.<button>]`, `[menu]`) | `docs/gs-menu.md` |
-| the browser GS / spotter (web/): `WebGs` as a host of `GsCore`, the replay and its control trace, WebUSB+WASM build, channel set form, CHANNEL line, spotter follower | `docs/web-gs.md` |
-| the Meta Quest 2/3/3S APK (`quest/`), MaburXR OpenXR passthrough + FPV Focus mode, hand poke/pinch, controller rays, Android `usb_fd`, `GsCore` hosting, SBC parity gaps | `docs/quest-gs.md`, `docs/maburxr-parity.md` |
+| the browser GS / spotter (web/): `GsEngine` (`gs/src`) as a host of `GsCore`, the replay and its control trace, WebUSB+WASM build, channel set form, CHANNEL line, spotter follower | `docs/web-gs.md` |
+| the Meta Quest 2/3/3S APK (`quest/`), MaburXR OpenXR passthrough + FPV Focus mode, hand poke/pinch, controller rays, Android `usb_fd`, `GsEngine`/`Spotter` hosting, what the Quest does not do | `docs/quest-gs.md` |
 | the Orange Pi Zero 2W GS (H618): the v4l2req decoder (V4l2ReqBackend, libav v4l2request → Cedrus), MABUR_PLAYER_DECODER, build stage 7, what the board cannot do | `docs/opi-zero2w.md` |
 | the CPE510 relay card (mabur-relay protocol v4, maburgs RemoteCard + radio.relays, web GS relay mode, relay TX, interference sweep/hop on a relay) | `docs/cpe510-relay.md` |
 | ladder rungs, promote/demote, s3 probes, fade, attribution, RCF drain, the drone's encoder verbs + IDR pacing, the disarmed low-power mode | `../mabur/docs/link-adaptation.md` |
@@ -129,7 +129,7 @@ the code), are in mabur's `CLAUDE.md`. The part that lands here: the
 sideport schema and the debug-log session layout are NOT additive-only,
 and their in-repo consumers — `tools/maburtop.py`, `tools/flightreport.py`
 (which reads both the sideport jsonl and the session directory's log
-files), `gs/player`'s OSD — are fixed **in the same commit** as the change.
+files), `gs/player`'s OSD, `web/ui` (the web GS page reads the line) — are fixed **in the same commit** as the change.
 
 **Release versions — a rule, not advice.** GS releases are
 `v0.MINOR.PATCH`, and MINOR is the drone release minor they pair with: GS

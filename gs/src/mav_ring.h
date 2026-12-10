@@ -2,10 +2,10 @@
 // MavRing: a FIFO of whole MAVLink packets bounded by total bytes. Not
 // thread-safe on its own -- callers that share one across threads (the
 // page/core bridge in web_main.cpp) hold their own mutex around every
-// call, same as WebGs's own single-threaded API.
+// call, same as GsEngine's own single-threaded API.
 //
 // Two owners:
-//  - WebGs's inbound buffer (web_gs.h): drained every tick() in
+//  - GsEngine's inbound buffer (gs_engine.h): drained every tick() in
 //    production, so its cap is just a backstop.
 //  - web_main.cpp's page bridge: the page may never call webgs_mav_take
 //    (no UI consumes MAVLink yet), and the drone's once-a-second
@@ -19,7 +19,7 @@
 #include <deque>
 #include <vector>
 
-namespace webgs {
+namespace maburgs {
 
 constexpr size_t kMavRingDefaultCap = 64 * 1024;
 
@@ -74,4 +74,4 @@ class MavRing {
   uint64_t dropped_ = 0;
 };
 
-}  // namespace webgs
+}  // namespace maburgs

@@ -203,7 +203,7 @@ void NativeHevcDecoder::setPreferDirect(bool direct) {
   cv_.notify_one();
 }
 
-void NativeHevcDecoder::reset(webgs::Mode mode) {
+void NativeHevcDecoder::reset(maburgs::EngineMode mode) {
   {
     std::lock_guard<std::mutex> lk(mu_);
     mode_ = mode;
@@ -254,7 +254,7 @@ void NativeHevcDecoder::reset(webgs::Mode mode) {
   lastPtsUs_ = -1;
 }
 
-void NativeHevcDecoder::enqueueAu(webgs::Au&& au) {
+void NativeHevcDecoder::enqueueAu(maburgs::Au&& au) {
   const int64_t nowMs = monoNowNs() / 1'000'000LL;
   {
     std::lock_guard<std::mutex> mlk(metricsMu_);
@@ -317,7 +317,7 @@ ANativeWindow* NativeHevcDecoder::selectTargetWindowLocked() const {
 }
 
 void NativeHevcDecoder::pollIdrLocked(int64_t nowMs) {
-  if (mode_ != webgs::Mode::Gs) return;
+  if (mode_ != maburgs::EngineMode::Gs) return;
   if (nowMs - lastIdrReqMs_ >= idrBackoffMs_) {
     lastIdrReqMs_ = nowMs;
     ++idrReqCount_;
@@ -852,7 +852,7 @@ void NativeHevcDecoder::handleOutputAvailable(AMediaCodec* codec, int32_t index,
   bool isGs = false;
   {
     std::lock_guard<std::mutex> lk(mu_);
-    isGs = (mode_ == webgs::Mode::Gs);
+    isGs = (mode_ == maburgs::EngineMode::Gs);
   }
 
   {

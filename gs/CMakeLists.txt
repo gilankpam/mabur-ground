@@ -20,7 +20,6 @@ add_library(mabur_gs_host STATIC
   src/card_scan.cpp
   src/frame_file_source.cpp
   src/update_client.cpp
-  src/stats_exporter.cpp
   src/stats_sink.cpp
 )
 target_link_libraries(mabur_gs_host PUBLIC mabur_gs_core)

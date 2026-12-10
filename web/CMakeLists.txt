@@ -35,33 +35,14 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_subdirectory(${DEVOURER_DIR} ${CMAKE_BINARY_DIR}/devourer EXCLUDE_FROM_ALL)
   # The page builds the portable GS core from its shared source list, plus
   # the receive + control subset of mabur common and the radio files the page
-  # drives. NEVER fec_worker / sw_encoder / uep_encoder
-  # (pthread_setaffinity_np). Undefined mabur symbol at link -> add the
-  # common/src file that defines it here.
-  include(${GROUND_DIR}/gs/core_sources.cmake)
+  # drives. Undefined mabur symbol at link -> add the common/src file that
+  # defines it to gs/engine_sources.cmake.
+  include(${GROUND_DIR}/gs/engine_sources.cmake)
   add_library(webgs_core STATIC
-    src/web_gs.cpp src/spotter.cpp src/osd_screen.cpp src/spotter_follow.cpp src/web_phase.cpp
-    ${GROUND_DIR}/gs/player/src/phase_lock.cpp
-    ${MABUR_DIR}/common/src/crc16.cpp ${MABUR_DIR}/common/src/gf256.cpp
-    ${MABUR_DIR}/common/src/sbi.cpp ${MABUR_DIR}/common/src/frag.cpp
-    ${MABUR_DIR}/common/src/nal.cpp ${MABUR_DIR}/common/src/uep_decoder.cpp
-    ${MABUR_DIR}/common/src/sw_wire.cpp ${MABUR_DIR}/common/src/sw_decoder.cpp
-    ${MABUR_DIR}/common/src/frame_wire.cpp ${MABUR_DIR}/common/src/rc_proto.cpp
-    ${MABUR_DIR}/common/src/profile.cpp ${MABUR_DIR}/common/src/node.cpp
-    ${MABUR_DIR}/common/src/hevc_params.cpp ${MABUR_DIR}/common/src/hevc_bits.cpp
-    ${MABUR_DIR}/common/src/hevc_ps.cpp ${MABUR_DIR}/common/src/hevc_slice.cpp
-    ${MABUR_DIR}/common/src/hevc_cabac.cpp ${MABUR_DIR}/common/src/hevc_skip_slice.cpp
-    ${MABUR_DIR}/common/src/toml.cpp
-    ${MABUR_DIR}/common/src/dvr_mux.cpp ${MABUR_DIR}/common/src/raw_dvr.cpp
-    ${MABUR_DIR}/common/src/probe_wire.cpp ${MABUR_DIR}/common/src/msp_dp.cpp
-    ${MABUR_DIR}/common/src/siphash.cpp ${MABUR_DIR}/common/src/link_key.cpp
-    ${MABUR_DIR}/common/src/nack_tracker.cpp ${MABUR_DIR}/common/src/ota_mav.cpp
-    ${MABUR_DIR}/common/src/cal_mav.cpp
-    ${MABUR_GS_CORE_SOURCES}
-    ${GROUND_DIR}/gs/src/dot11.cpp
-    ${GROUND_DIR}/gs/src/relay_wire.cpp ${GROUND_DIR}/gs/src/relay_client.cpp
-    ${GROUND_DIR}/gs/src/radio_frontend.cpp ${GROUND_DIR}/gs/src/card_scan_usb.cpp
-    ${GROUND_DIR}/gs/src/remote_card.cpp ${GROUND_DIR}/gs/src/frame_file_source.cpp)
+    ${GROUND_DIR}/gs/player/src/phase_driver.cpp
+    ${GROUND_DIR}/gs/player/src/phase_lock.cpp ${GROUND_DIR}/gs/player/src/osd_source.cpp
+    ${MABUR_GS_ENGINE_SOURCES}
+    ${GROUND_DIR}/gs/src/frame_file_source.cpp)
   target_include_directories(webgs_core PUBLIC src ${MABUR_DIR}/common/include
     ${GROUND_DIR}/gs/src ${GROUND_DIR}/gs/player/src ${GROUND_DIR}/third_party ${MABUR_DIR}/third_party ${DEVOURER_DIR}/src)
   target_compile_options(webgs_core PRIVATE -O3)
@@ -118,8 +99,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_custom_target(webgs_ui ALL DEPENDS ${WEB_DIST}/index.html)
 else()
   # Included from the root build: native core + tests.
-  add_library(mabur_web_core STATIC src/web_gs.cpp src/spotter.cpp src/osd_screen.cpp src/spotter_follow.cpp
-    src/web_phase.cpp ${PROJECT_SOURCE_DIR}/gs/player/src/phase_lock.cpp)
+  add_library(mabur_web_core STATIC
+    ${PROJECT_SOURCE_DIR}/gs/player/src/phase_driver.cpp ${PROJECT_SOURCE_DIR}/gs/player/src/phase_lock.cpp
+    ${PROJECT_SOURCE_DIR}/gs/player/src/osd_source.cpp)
   target_include_directories(mabur_web_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${PROJECT_SOURCE_DIR}/gs/player/src
     PRIVATE ${PROJECT_SOURCE_DIR}/third_party)

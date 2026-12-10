@@ -59,7 +59,10 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
     private var usbAttached = false
     private var usbName = ""
     private var lastCalJson: String? = null
-    private var lastOtaJson: String? = null
+    // Seeded so the Stable label is right before the first native OTA state.
+    private var lastOtaJson: String? = JSONObject()
+        .put("stableMinor", DroneOtaManager.minorOf(BuildConfig.DRONE_PAIR) ?: JSONObject.NULL)
+        .toString()
     private var lastOtaCheckJson: String? = null
     private var lastOtaDownloadJson: String? = null
     private var questRec = false
@@ -337,8 +340,10 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
     }
 
     override fun onOtaState(otaJson: String) {
-        lastOtaJson = otaJson
-        settingsPanel.evalHandler("onOtaState", JSONObject.quote(otaJson))
+        lastOtaJson = JSONObject(otaJson)
+            .put("stableMinor", DroneOtaManager.minorOf(BuildConfig.DRONE_PAIR) ?: JSONObject.NULL)
+            .toString()
+        settingsPanel.evalHandler("onOtaState", JSONObject.quote(lastOtaJson!!))
     }
 
     override fun onChannel(channel: Int) {
@@ -379,19 +384,6 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
         }
     }
 
-    private fun mapCoreError(reason: String): String = when {
-        reason.contains("no RTL card") -> "No RTL8812EU/8812AU/8812CU/8821AU card found — plug it in via USB-C and press Connect."
-        reason.contains("claim failed") -> "Card busy or permission denied. Replug the dongle and press Connect."
-        reason.contains("card lost") -> "Card lost (unplugged?). Press Connect to restart."
-        reason.contains("unsupported chip") -> "Unsupported card chip."
-        reason.contains("relay unreachable") -> "CPE relay not reachable — check Wi-Fi and the relay address, then press Connect."
-        reason.contains("relay owned") -> "CPE relay is owned by another client. Stop it, wait 2 s, then press Connect."
-        reason.contains("relay cannot tune") -> "CPE relay could not tune to this channel/width."
-        reason.contains("relay lost") -> "CPE relay connection lost. Press Connect to restart."
-        reason.contains("relay taken") -> "Another client took over the CPE relay."
-        else -> reason
-    }
-
     // ---- SettingsPanelView.HostActions ----
 
     override fun connect(mode: String, ch: Int, w: Int, overlayToml: String, relay: String) {
@@ -399,22 +391,24 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
         Log.i("mabur_usb", "connect requested mode=$mode ch=$ch w=$w relay='${relay}'")
         bridge.nativeResetVideo(nativeHandle)
 
-        if (relay.isBlank()) {
-            onSessionState("connecting", mode, ch, w)
-            try {
-                usbHelper.requestAndOpenFd { fd, err ->
-                    if (fd == null) {
-                        onError(err ?: "No RTL8812EU/8812AU/8812CU/8821AU card found or USB permission denied.")
-                        return@requestAndOpenFd
-                    }
-                    bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, "", fd)
+        val hasRelay = relay.isNotBlank()
+        val max = UsbCardHelper.usbMax(mode == "gs", hasRelay)
+        if (max == 0) {
+            bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, relay, intArrayOf())
+            return
+        }
+        onSessionState("connecting", mode, ch, w)
+        try {
+            usbHelper.requestAndOpenAll(max, hasRelay) { fds, err ->
+                if (err != null || !UsbCardHelper.hasRadio(fds.size, hasRelay)) {
+                    onError(err ?: "No RTL8812EU/8812AU/8812CU/8821AU card found or USB permission denied.")
+                    return@requestAndOpenAll
                 }
-            } catch (e: Exception) {
-                Log.e("mabur_usb", "connect USB exception", e)
-                onError("USB connect failed: ${e.message}")
+                bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, relay, fds)
             }
-        } else {
-            bridge.nativeConnect(nativeHandle, mode, ch, w, overlayToml, relay, -1)
+        } catch (e: Exception) {
+            Log.e("mabur_usb", "connect USB exception", e)
+            onError("USB connect failed: ${e.message}")
         }
     }
 
@@ -635,10 +629,10 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
 
     override fun requestUsbPermission() {
         try {
-            usbHelper.requestAndOpenFd { fd, err ->
+            usbHelper.requestAndOpenAll(Int.MAX_VALUE) { fds, err ->
                 usbHelper.close()
                 usbHelper.notifyCurrent()
-                if (fd == null && err != null) {
+                if (fds.isEmpty() && err != null) {
                     Log.w("mabur_usb", "requestUsbPermission: $err")
                 }
             }
@@ -679,4 +673,27 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("mabur stats", text))
     }
+}
+
+// "USB card N failed to open: <why>" keeps its card name; <why> maps like any error.
+internal fun mapCoreError(reason: String): String {
+    val m = Regex("^(USB card \\d+) failed to open: (.*)$").find(reason)
+    if (m != null) {
+        val why = m.groupValues[2]
+        val hint = mapCoreReason(why)
+        return if (hint == why) reason else "${m.groupValues[1]}: $hint"
+    }
+    return mapCoreReason(reason)
+}
+
+private fun mapCoreReason(reason: String): String = when {
+    reason.contains("claim failed") -> "Card busy or permission denied. Replug the dongle and press Connect."
+    reason.contains("card lost") -> "Card lost (unplugged?). Press Connect to restart."
+    reason.contains("unsupported chip") -> "Unsupported card chip."
+    reason.contains("relay unreachable") -> "CPE relay not reachable — check Wi-Fi and the relay address, then press Connect."
+    reason.contains("relay owned") -> "CPE relay is owned by another client. Stop it, wait 2 s, then press Connect."
+    reason.contains("relay cannot tune") -> "CPE relay could not tune to this channel/width."
+    reason.contains("relay lost") -> "CPE relay connection lost. Press Connect to restart."
+    reason.contains("relay taken") -> "Another client took over the CPE relay."
+    else -> reason
 }

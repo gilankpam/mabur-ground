@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "quest_gs_engine.h"
-#include "web_gs.h"
 
 struct AMediaCodec;
 struct AMediaCodecBufferInfo;
@@ -55,8 +54,8 @@ class NativeHevcDecoder {
   void setDirectWindow(ANativeWindow* win);
   void setPreferDirect(bool direct);
 
-  void reset(webgs::Mode mode);
-  void enqueueAu(webgs::Au&& au);
+  void reset(maburgs::EngineMode mode);
+  void enqueueAu(maburgs::Au&& au);
 
   bool hasPicture() const { return hasPicture_.load(std::memory_order_acquire); }
   bool usingDirectSurface() const { return usingDirectSurface_.load(std::memory_order_acquire); }
@@ -65,7 +64,7 @@ class NativeHevcDecoder {
 
  private:
   struct QueuedAu {
-    webgs::Au au;
+    maburgs::Au au;
     uint64_t capUs = 0;
   };
 
@@ -97,7 +96,7 @@ class NativeHevcDecoder {
   bool running_ = false;
   bool stopRequested_ = false;
 
-  webgs::Mode mode_ = webgs::Mode::Spotter;
+  maburgs::EngineMode mode_ = maburgs::EngineMode::Spotter;
   bool preferDirect_ = false;
   ANativeWindow* oesWindow_ = nullptr;
   ANativeWindow* directWindow_ = nullptr;

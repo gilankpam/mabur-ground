@@ -6,6 +6,10 @@ the cases listed under "Tools: which one when". The one hard exception:
 a change to maburgs itself is gated on `tools/bench/ausniff.py`, never on
 the sideport (the sideport is maburgs self-reporting).
 
+The web GS's page reads the same line: `StatsExporter`'s JSON, with the engine's
+extras and the page glue's fields appended (`docs/web-gs.md`, "Stats panel"), so a
+sideport key change lands in `web/ui/src/lib/view.js` in the same commit.
+
 Removed sideport keys, old log-format versions and every scale break a
 recording can carry are in [`docs/data-provenance.md`](https://github.com/gilankpam/mabur/blob/master/docs/data-provenance.md); this page describes
 only what the code emits now.
@@ -382,7 +386,7 @@ draws a `refresh:` line in the LADDER panel, right after `nack:`, folding
   `tx_scan_drop` owner `TX` frames dropped while a sweep had the relay off
   channel, `sweeps` the `SCAN`s this card has sent. `RelayStatsIn` also
   carries `you_own` and the transport's `rx_drops`/`tx_drops`, but maburgs
-  does not export them — only the web GS's stats JSON does. On a relay card
+  does not export them — only the web GS's line does (as `relay_*` extras after the sideport's keys). On a relay card
   the per-class `snr*`/`evm*` are always `null` (the relay's "SNR" is RSSI
   above a calibrated floor — `CardCaps::snr_ok = false`); RSSI is real;
   `energy.cca`/`fa` read 0 and `busy_pct` stays `null` (no NHM);

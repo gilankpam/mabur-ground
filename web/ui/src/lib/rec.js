@@ -1,4 +1,4 @@
-// VTX recorder state from the core's stats (Telem.rec_status).
+// VTX recorder state from the sideport line's drone.rec.
 // drone/src/vtx_recorder.h RecErr codes.
 export const REC_ERR_TEXT = {
   1: 'Recorder disabled on the VTX', 2: 'No SD slot', 3: 'No SD card',
@@ -6,10 +6,11 @@ export const REC_ERR_TEXT = {
 };
 
 export function recView(core) {
-  if (!core || core.rec_state == null) return { state: 'unknown', err: null };
-  if (core.rec_state === 1) return { state: 'recording', err: null };
-  if (core.rec_state === 2) {
-    return { state: 'error', err: REC_ERR_TEXT[core.rec_err] || `VTX recorder error ${core.rec_err}` };
+  const r = core?.drone?.rec;
+  if (!r) return { state: 'unknown', err: null };
+  if (r.state === 1) return { state: 'recording', err: null };
+  if (r.state === 2) {
+    return { state: 'error', err: REC_ERR_TEXT[r.err] || `VTX recorder error ${r.err}` };
   }
   return { state: 'off', err: null };
 }

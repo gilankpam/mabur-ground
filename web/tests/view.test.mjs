@@ -1,11 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statsView, debugGroups, latencyNow, statusText, linkTag } from '../ui/src/lib/view.js';
+import { statsView, debugGroups, latencyNow, statusText, linkTag, flatten, pageViews } from '../ui/src/lib/view.js';
 import { defaultConfig, applyEdit } from '../ui/src/lib/config.js';
+import { recView } from '../ui/src/lib/rec.js';
 
-const core = { mode: 'gs', session: true, peer_acked: true, rung: 3, mcs: 3, bw: 40, probe: 'armed',
-  pre_fec_loss: 0.032, residual: 0.0004, snr_db: 28.4, rssi_dbm: -58.2, rtt_ms: 8, rtt_min_ms: 4.2,
-  drone_state: 2, drone_rcf_rx: 1533, drone_temp_c: 67, rec_state: 0, rec_err: 0, usb_p99_us: 200, usb_max_us: 250 };
+// The page reads the sideport line (StatsExporter + the engine's extras).
+// merge: objects deep-merge, everything else (arrays, null) replaces.
+const merge = (a, b) => {
+  for (const [k, v] of Object.entries(b)) {
+    a[k] = v && typeof v === 'object' && !Array.isArray(v) && a[k] && typeof a[k] === 'object' && !Array.isArray(a[k])
+      ? merge(a[k], v) : v;
+  }
+  return a;
+};
+const card = (o = {}) => ({ id: 0, kind: 'usb', up: true, frames: 100, loss_pct: null,
+  classes: { s0: { rssi: -58.2, snr: 28.4 } }, ...o });
+// A minimal valid line: the first one a session sends, nothing heard yet.
+const line = (over = {}) => merge({
+  v: 1, session: 1, seq: 1, t_ms: 1000, cards: [card()],
+  link: { channel: 64, width: 40, drone_width: 40, state: 'beaconing', drone_rc_version: null, key_fp: 'a1b2',
+    op: { mcs: 0, bw: 20 }, residual_loss: null, pre_fec_loss: null, rtt: null, ctl: null,
+    video: { clean: 0, truncated: 0, slice_salvaged: 0 } },
+  scan: { state: 'frozen', rounds: 0, pick: null },
+  hop: { state: 'idle', verdict: 'healthy', target: null, epoch: 0, hops: 0, holds: 0 },
+  drone: null,
+  mode: 'gs', peer_acked: false, snr_db: null, rssi_dbm: null, sends: 0, rcf_sent: 0, idr_req: 0,
+  follow_state: null, follows: null, drone_rcf_rx: null, rc_version: 19 }, over);
+const core = line({
+  link: { state: 'session', channel: 136, tx_card: 0, op: { mcs: 3, bw: 40 }, ctl: { rung: { idx: 3 } }, probe: { state: 'armed' },
+    pre_fec_loss: 0.032, residual_loss: 0.0004, rtt: { ms: 8, min_ms: 4.2 } },
+  drone: { state: 'linked', tlm_age_ms: 100, low_power: false, rcf: { delivery_pct: null, uplink: 'none' },
+    rec: { state: 0, err: 0 }, sys: { soc_temp_c: 67 } },
+  peer_acked: true, snr_db: 28.4, rssi_dbm: -58.2, drone_rcf_rx: 1533, usb_p99_us: 200, usb_max_us: 250 });
+const at = (over) => merge(structuredClone(core), over);
+const rowOf = (g, k) => g.flatMap((x) => x.rows).find((r) => r.k === k);
+const dbg = (c, mode = 'gs') => debugGroups({ connected: true, mode, core: c, ausRate: 0, hitches60: 0,
+  hitchesTotal: 0, seg: { w1: {}, w60: {} } });
 const page = { bitrateMbps: 17.84, fps: 59.6, jitterMs: 1.94, latencyMs: 38.2 };
 const base = { connected: true, mode: 'gs', ch: 136, w: 40, core, page,
   sessionCfg: defaultConfig(), videoSize: { w: 1280, h: 720 } };
@@ -23,13 +53,13 @@ test('stats view, GS adaptive', () => {
   assert.equal(v.bitrate, '17.8'); assert.equal(v.fps, '60'); assert.equal(v.jitter, '1.9');
   assert.equal(v.latency, '38'); assert.equal(v.codecLine, 'H.265 · 1280×720');
   assert.equal(v.droneTemp, '67');
-  assert.equal(statsView({ ...base, core: { ...core, drone_temp_c: null } }).droneTemp, '–');
+  assert.equal(statsView({ ...base, core: at({ drone: { sys: { soc_temp_c: -128 } } }) }).droneTemp, '–');
 });
 
 // Uplink delivery comes computed from the core (uplink_pct + uplink);
 // the cell only maps state to text and tone.
 test('statsView uplink cell', () => {
-  const up = (uplink, uplink_pct, extra = {}) => statsView({ ...base, ...extra, core: { ...core, uplink, uplink_pct } });
+  const up = (uplink, delivery_pct, extra = {}) => statsView({ ...base, ...extra, core: at({ drone: { rcf: { uplink, delivery_pct } } }) });
   let v = up('ok', 95);      assert.equal(v.uplink, '95'); assert.equal(v.uplinkTone, '');
   v = up('low', 72);         assert.equal(v.uplink, '72'); assert.equal(v.uplinkTone, 'low');
   v = up('dead', 88);        assert.equal(v.uplink, '0');  assert.equal(v.uplinkTone, 'dead');
@@ -42,7 +72,7 @@ test('statsView uplink cell', () => {
   v = up('ok', 95, { mode: 'spotter' }); assert.equal(v.uplink, '–'); assert.equal(v.uplinkTone, '');
   v = statsView({ ...base, connected: false });
   assert.equal(v.uplink, '–'); assert.equal(v.uplinkTone, '');
-  const g = debugGroups({ connected: true, mode: 'gs', core: { ...core, uplink: 'ok', uplink_pct: 95 },
+  const g = debugGroups({ connected: true, mode: 'gs', core: at({ drone: { rcf: { uplink: 'ok', delivery_pct: 95 } } }),
     ausRate: 60, hitches60: 0, hitchesTotal: 0, seg: { w1: {}, w60: {} } });
   assert.equal(g[2].rows.find((r) => r.k === 'RCF heard %').v, '95');
 });
@@ -55,16 +85,16 @@ test('codec line names the colour path', () => {
 
 test('rung count is the whole ladder', () => {
   const cfg = { ...defaultConfig(), ladder: defaultConfig().ladder.slice(0, 3) };
-  const v = statsView({ ...base, sessionCfg: cfg, core: { ...core, rung: 1, mcs: 1 } });
+  const v = statsView({ ...base, sessionCfg: cfg, core: at({ link: { ctl: { rung: { idx: 1 } }, op: { mcs: 1 } } }) });
   assert.equal(v.rungCount, '3'); assert.equal(v.segs.length, 3);
 });
 
 test('pinned and spotter modes', () => {
   const p = statsView({ ...base, sessionCfg: applyEdit(defaultConfig(), 'staticMcs', 2),
-    core: { ...core, rung: -1, mcs: 2 } });
+    core: at({ link: { ctl: null, op: { mcs: 2 } } }) });
   assert.equal(p.rungMode, 'Pinned'); assert.equal(p.rungNum, '–');
   assert.ok(p.segs.every((s) => !s));
-  const s = statsView({ ...base, mode: 'spotter', core: { ...core, mode: 'spotter', rung: -1 } });
+  const s = statsView({ ...base, mode: 'spotter', core: at({ mode: 'spotter', link: { ctl: null } }) });
   // One unlit full-width line: a spotter drives no ladder, so no per-rung segments.
   assert.equal(s.rungMode, ''); assert.deepEqual(s.segs, [false]);
   assert.equal(s.cards[0].tx, false);
@@ -81,9 +111,19 @@ test('disconnected: every value is a dash, bars empty', () => {
 });
 
 test('rssi bar clamps to 5..100 %', () => {
-  assert.equal(statsView({ ...base, core: { ...core, rssi_dbm: -95 } }).cards[0].barPct, 5);
-  assert.equal(statsView({ ...base, core: { ...core, rssi_dbm: -20 } }).cards[0].barPct, 100);
+  const rssi = (r) => at({ cards: [card({ classes: { s0: { rssi: r, snr: 20 } } })] });
+  assert.equal(statsView({ ...base, core: rssi(-95) }).cards[0].barPct, 5);
+  assert.equal(statsView({ ...base, core: rssi(-20) }).cards[0].barPct, 100);
 });
+
+test('stats view lists every GS card with its own RSSI/SNR; TX follows link.tx_card', () => {
+  const v = statsView({ ...base, core: at({ link: { tx_card: 1 }, cards: [
+    card({ id: 0, up: false }),
+    card({ id: 1, classes: { s0: { rssi: -47.4, snr: 33.2 } } })] }) });
+  assert.equal(v.cards.length, 2);
+  assert.deepEqual({ ...v.cards[0] }, { idx: 0, tx: false, rssi: '–', snr: '–', barPct: 0 });
+  assert.deepEqual({ ...v.cards[1], barPct: undefined }, { idx: 1, tx: true, rssi: '-47', snr: '33', barPct: undefined });
+});   // Revert: the old single row from the session RSSI -> v.cards.length reads 1.
 
 test('latency pick: GS capture->glass, spotter rx->glass sum', () => {
   const seg = (p50, n = 5) => ({ p50, p99: p50, max: p50, n });
@@ -97,13 +137,13 @@ test('latency pick: GS capture->glass, spotter rx->glass sum', () => {
 test('debug groups carry the handoff keys verbatim + counters', () => {
   const g = debugGroups({ connected: true, mode: 'gs', core, ausRate: 60,
     hitches60: 0, hitchesTotal: 18, seg: { w1: {}, w60: {} } });
-  assert.deepEqual(g.map((x) => x.title), ['Link', 'Channel', 'Radio', 'Drone', 'Client',
+  assert.deepEqual(g.map((x) => x.title), ['Link', 'Channel', 'Radio', 'Cards', 'Drone', 'Client',
     'Latency (ms; 1 s | 60 s windows)', 'Counters', 'NACK', 'Phase lock']);
   assert.deepEqual(g[0].rows.map((r) => r.k),
     ['mode', 'session', 'peer_acked', 'rung', 'mcs', 'width', 'probe', 'key', 'key_mismatch', 'version_mismatch']);
   assert.deepEqual(g[2].rows.map((r) => r.k), ['pre-FEC loss', 'residual', 'SNR', 'RSSI', 'RTT', 'RCF heard %']);
-  assert.equal(g[4].rows[1].v, '0 last 60s (total 18)');
-  const sp = debugGroups({ connected: true, mode: 'spotter', core: { ...core, mode: 'spotter' }, 
+  assert.equal(g[5].rows[1].v, '0 last 60s (total 18)');
+  const sp = debugGroups({ connected: true, mode: 'spotter', core: at({ mode: 'spotter' }),
     ausRate: 60, hitches60: 0, hitchesTotal: 0, seg: { w1: {}, w60: {} } });
   assert.equal(sp[0].rows[2].v, 'n/a'); assert.equal(sp[2].rows[4].v, '–');
   const off = debugGroups({ connected: false, mode: 'gs', core: null, ausRate: 0,
@@ -140,7 +180,7 @@ test('status text before the first picture says what the page is waiting for', (
   assert.equal(at({ core: { peer_acked: false } }), 'Searching for drone on ch 136 / 40 MHz…');
   assert.equal(at({ core: null }), 'Searching for drone on ch 136 / 40 MHz…');
   // The core's live channel wins over the start channel once it reports one.
-  assert.equal(at({ core: { peer_acked: false, channel: 64 } }), 'Searching for drone on ch 64 / 40 MHz…');
+  assert.equal(at({ core: { peer_acked: false, link: { channel: 64 } } }), 'Searching for drone on ch 64 / 40 MHz…');
   // GS, drone answered, no frame drawn yet.
   assert.equal(at({ core: { peer_acked: true } }), 'Waiting for video…');
   // Spotter never has peer_acked: it only waits for video.
@@ -169,8 +209,8 @@ test('status text and link tag', () => {
   assert.equal(statusText({ state: 'idle' }), '');
   assert.deepEqual(linkTag({ state: 'idle', mode: 'gs', core: null }), { label: 'Disconnected', on: false });
   assert.deepEqual(linkTag({ state: 'connecting', mode: 'gs', core: null }), { label: 'Connecting…', on: false });
-  assert.deepEqual(linkTag({ state: 'live', mode: 'gs', core: { session: true, peer_acked: true } }), { label: 'Linked', on: true });
-  assert.deepEqual(linkTag({ state: 'live', mode: 'gs', core: { session: false } }), { label: 'Searching', on: true });
+  assert.deepEqual(linkTag({ state: 'live', mode: 'gs', core: { link: { state: 'session' }, peer_acked: true } }), { label: 'Linked', on: true });
+  assert.deepEqual(linkTag({ state: 'live', mode: 'gs', core: { link: { state: 'beaconing' } } }), { label: 'Searching', on: true });
   assert.deepEqual(linkTag({ state: 'live', mode: 'spotter', core: {} }), { label: 'Spotter', on: true });
 });
 
@@ -221,8 +261,8 @@ test('debugGroups: owner shows you_own, tuned shows relay_owned -- they can disa
 test('debugGroups shows the slice-salvage counter next to trunc', () => {
   const base = { connected: true, mode: 'gs', ausRate: 60, hitches60: 0, hitchesTotal: 0, seg: {}, lrec: null };
   const counters = (core) => debugGroups({ ...base, core }).find((g) => g.title === 'Counters').rows;
-  assert.equal(counters({ radio: 'usb', trunc: 9, salvaged: 7 }).find((r) => r.k === 'salvaged').v, '7');
-  assert.equal(counters({ radio: 'usb', trunc: 9 }).find((r) => r.k === 'salvaged').v,
+  assert.equal(counters({ radio: 'usb', link: { video: { truncated: 9, slice_salvaged: 7 } } }).find((r) => r.k === 'salvaged').v, '7');
+  assert.equal(counters({ radio: 'usb', link: { video: { truncated: 9 } } }).find((r) => r.k === 'salvaged').v,
                counters({ radio: 'usb' }).find((r) => r.k === 'trunc').v);  // absent -> the same dash
 });
 
@@ -234,7 +274,7 @@ test('debugGroups hides the USB-only rows (usb latency, txfail) over the relay r
   assert.ok(usbGroups.find((g) => g.title === 'Counters').rows.some((r) => r.k === 'txfail'));
   const relayCore = { radio: 'relay', relay_state: 0, relay_ch: 136, relay_sec: 2, relay_owned: 1, relay_you_own: 1,
     relay_frames: 0, relay_gaps: 0, relay_rx_drops: 0, relay_tx_ring_drops: 0, relay_tx: 0, relay_tx_fail: 0,
-    relay_tx_refused: 0, relay_your_drops: 0, txfail: 3, usb_p99_us: 200, usb_max_us: 250 };
+    relay_tx_refused: 0, relay_your_drops: 0 };
   const relayGroups = debugGroups({ ...base, core: relayCore });
   assert.ok(!relayGroups.find((g) => g.title.startsWith('Latency')).rows.some((r) => r.k === 'usb (core, 1 s)'));
   assert.ok(!relayGroups.find((g) => g.title === 'Counters').rows.some((r) => r.k === 'txfail'));
@@ -242,22 +282,38 @@ test('debugGroups hides the USB-only rows (usb latency, txfail) over the relay r
   assert.ok(relayGroups.find((g) => g.title === 'Counters').rows.some((r) => r.k === 'qdrop'));
 });
 
+// Revert note: key the groups on `radio` again (isRelay = core.radio ===
+// 'relay') and the Relay group assertion fires: the mixed line's radio is
+// "usb+relay". Drop the usb_p99_us check from usbRows and the usb row
+// assertion fires instead.
+test('debugGroups shows both the Relay group and the USB rows for a USB + relay line', () => {
+  const base = { connected: true, mode: 'gs', ausRate: 60, hitches60: 0, hitchesTotal: 0, seg: {}, lrec: null };
+  // The STATS line of a mixed roster, as JSON.parse leaves it.
+  const core = JSON.parse('{"radio":"usb+relay","relay_state":0,"relay_ch":136,"relay_sec":2,"relay_owned":1,'
+    + '"relay_you_own":1,"relay_frames":0,"relay_gaps":0,"relay_rx_drops":0,"relay_tx_ring_drops":0,"relay_tx":0,'
+    + '"relay_tx_fail":0,"relay_tx_refused":0,"relay_your_drops":0,"usb_p99_us":200,"usb_max_us":250,"txfail":3}');
+  const groups = debugGroups({ ...base, core });
+  assert.ok(groups.some((g) => g.title === 'Relay'));
+  assert.ok(groups.find((g) => g.title.startsWith('Latency')).rows.some((r) => r.k === 'usb (core, 1 s)'));
+  assert.equal(groups.find((g) => g.title === 'Counters').rows.find((r) => r.k === 'txfail').v, '3');
+});
+
 test('key and version mismatch: link tag and status text', () => {
-  assert.deepEqual(linkTag({ state: 'live', mode: 'gs', core: { session: false, key_mismatch: true } }), { label: 'Key mismatch', on: false });
+  assert.deepEqual(linkTag({ state: 'live', mode: 'gs', core: { link: { state: 'key_mismatch' } } }), { label: 'Key mismatch', on: false });
   const vm = (d) => ({ state: 'live', mode: 'gs', ch: 136, w: 40, sinceStartMs: 0, hasPicture: false,
-    core: { peer_acked: false, version_mismatch: true, drone_rc_version: d, rc_version: 19 } });
+    core: { peer_acked: false, link: { state: 'version_mismatch', drone_rc_version: d }, rc_version: 19 } });
   assert.match(statusText(vm(18)), /RC 18.*RC 19.*update the drone/);
   assert.match(statusText(vm(20)), /update the ground station/);
   assert.deepEqual(linkTag(vm(18)), { label: 'Update needed', on: false });
-  assert.match(statusText({ state: 'live', mode: 'gs', ch: 136, w: 40, core: { peer_acked: false, key_mismatch: true, key_fp: 'a1b2' }, sinceStartMs: 0, hasPicture: false }), /Drone rejects our link key \(a1b2\)/);
+  assert.match(statusText({ state: 'live', mode: 'gs', ch: 136, w: 40, core: { peer_acked: false, link: { state: 'key_mismatch', key_fp: 'a1b2' } }, sinceStartMs: 0, hasPicture: false }), /Drone rejects our link key \(a1b2\)/);
 });
 
 test('channel line shows the live channel and a state word while scanning/moving/hopping', () => {
   const base = { connected: true, mode: 'gs', ch: 40, w: 40, page: null, sessionCfg: defaultConfig(), cfg: defaultConfig(), videoSize: null, colour: null };
-  const core = (x) => ({ mcs: 4, bw: 40, rung: 2, rssi_dbm: -60, snr_db: 20, channel: 64, scan_state: 'frozen', hop: { state: 'idle' }, ...x });
+  const core = (x) => ({ mode: 'gs', rssi_dbm: -60, snr_db: 20, link: { channel: 64, op: { mcs: 4, bw: 40 }, ctl: { rung: { idx: 2 } } }, scan: { state: 'frozen' }, hop: { state: 'idle' }, ...x });
   assert.equal(statsView({ ...base, core: core({}) }).chLine, '64 · 40 MHz');
-  assert.equal(statsView({ ...base, core: core({ scan_state: 'scouting' }) }).chLine, '64 · 40 MHz · scanning');
-  assert.equal(statsView({ ...base, core: core({ scan_state: 'moving' }) }).chLine, '64 · 40 MHz · moving');
+  assert.equal(statsView({ ...base, core: core({ scan: { state: 'scouting' } }) }).chLine, '64 · 40 MHz · scanning');
+  assert.equal(statsView({ ...base, core: core({ scan: { state: 'moving' } }) }).chLine, '64 · 40 MHz · moving');
   assert.equal(statsView({ ...base, core: core({ hop: { state: 'ordered' } }) }).chLine, '64 · 40 MHz · hop');
   // disconnected: the form's link channel or "auto"
   assert.equal(statsView({ ...base, connected: false, core: null }).chLine, 'auto · 40 MHz');
@@ -265,7 +321,7 @@ test('channel line shows the live channel and a state word while scanning/moving
 });
 
 test('debugGroups has a Channel group with the core fields when present', () => {
-  const core = { mode: 'gs', channel: 64, scan_state: 'frozen', scan_rounds: 3, scan_pick: 64,
+  const core = { mode: 'gs', link: { channel: 64 }, scan: { state: 'frozen', rounds: 3, pick: 64 },
     hop: { state: 'idle', verdict: 'healthy', evidence: 0, target: null, epoch: 2, hops: 1, holds: 0 } };
   const g = debugGroups({ connected: true, mode: 'gs', core, ausRate: 0, hitches60: 0, hitchesTotal: 0, seg: { w1: {}, w60: {} }, lrec: null });
   const ch = g.find((x) => x.title === 'Channel');
@@ -273,18 +329,18 @@ test('debugGroups has a Channel group with the core fields when present', () => 
   const row = (k) => ch.rows.find((r) => r.k === k)?.v;
   assert.equal(row('channel'), '64'); assert.equal(row('scan'), 'frozen · 3 rounds · pick 64');
   assert.equal(row('hop'), 'idle · healthy'); assert.equal(row('hop target'), '–'); assert.equal(row('hops / holds'), '1 / 0');
-  const sp = debugGroups({ connected: true, mode: 'spotter', core: { mode: 'spotter', channel: 64, scan_state: null, hop: null }, ausRate: 0, hitches60: 0, hitchesTotal: 0, seg: { w1: {}, w60: {} }, lrec: null });
+  const sp = debugGroups({ connected: true, mode: 'spotter', core: { mode: 'spotter', link: { channel: 64 }, scan: { state: 'off' }, hop: { state: 'idle' } }, ausRate: 0, hitches60: 0, hitchesTotal: 0, seg: { w1: {}, w60: {} }, lrec: null });
   assert.equal(sp.find((x) => x.title === 'Channel').rows.length, 1);   // channel only
 });
 
 test('spotter channel line shows the follow state word while not locked', () => {
   const base = { connected: true, mode: 'spotter', ch: 40, w: 40, page: null, sessionCfg: defaultConfig(), cfg: defaultConfig(), videoSize: null, colour: null };
-  const core = (x) => ({ mode: 'spotter', mcs: 4, bw: 40, rung: -1, rssi_dbm: -60, snr_db: 20, channel: 64, scan_state: null, hop: null, follow_state: 'locked', follows: 0, ...x });
+  const core = (x) => ({ mode: 'spotter', rssi_dbm: -60, snr_db: 20, link: { channel: 64, op: { mcs: 4, bw: 40 } }, scan: { state: 'off' }, hop: { state: 'idle' }, follow_state: 'locked', follows: 0, ...x });
   assert.equal(statsView({ ...base, core: core({}) }).chLine, '64 · 40 MHz');
-  assert.equal(statsView({ ...base, core: core({ follow_state: 'following', channel: 112 }) }).chLine, '112 · 40 MHz · following');
+  assert.equal(statsView({ ...base, core: core({ follow_state: 'following', link: { channel: 112, op: { mcs: 4, bw: 40 } } }) }).chLine, '112 · 40 MHz · following');
   assert.equal(statsView({ ...base, core: core({ follow_state: 'sweeping' }) }).chLine, '64 · 40 MHz · sweeping');
   // a GS core never carries follow_state: the GS words are untouched
-  assert.equal(statsView({ ...base, mode: 'gs', core: core({ follow_state: null, scan_state: 'scouting', hop: { state: 'idle' } }) }).chLine, '64 · 40 MHz · scanning');
+  assert.equal(statsView({ ...base, mode: 'gs', core: core({ mode: 'gs', follow_state: null, scan: { state: 'scouting' }, hop: { state: 'idle' } }) }).chLine, '64 · 40 MHz · scanning');
 });
 
 test('channel line shows the start channel while connecting, the form while disconnected', () => {
@@ -301,24 +357,25 @@ test('channel line shows the start channel while live before the first STATS', (
 });
 
 test('debugGroups Channel group for a spotter: channel + follow rows', () => {
-  const core = { mode: 'spotter', channel: 64, scan_state: null, hop: null, follow_state: 'following', follows: 2 };
+  const core = { mode: 'spotter', link: { channel: 64 }, scan: { state: 'off' }, hop: { state: 'idle' }, follow_state: 'following', follows: 2 };
   const g = debugGroups({ connected: true, mode: 'spotter', core, ausRate: 0, hitches60: 0, hitchesTotal: 0, seg: { w1: {}, w60: {} }, lrec: null });
   const ch = g.find((x) => x.title === 'Channel');
   assert.equal(ch.rows.length, 2);
   assert.equal(ch.rows.find((r) => r.k === 'channel').v, '64');
   assert.equal(ch.rows.find((r) => r.k === 'follow').v, 'following · 2 follows');
   // replay-shaped spotter stats (no follower): channel only, as before
-  const sp = debugGroups({ connected: true, mode: 'spotter', core: { mode: 'spotter', channel: 64, scan_state: null, hop: null, follow_state: null, follows: null }, ausRate: 0, hitches60: 0, hitchesTotal: 0, seg: { w1: {}, w60: {} }, lrec: null });
+  const sp = debugGroups({ connected: true, mode: 'spotter', core: { mode: 'spotter', link: { channel: 64 }, scan: { state: 'off' }, hop: { state: 'idle' }, follow_state: null, follows: null }, ausRate: 0, hitches60: 0, hitchesTotal: 0, seg: { w1: {}, w60: {} }, lrec: null });
   assert.equal(sp.find((x) => x.title === 'Channel').rows.length, 1);
 });
 
 // Software NACK group (fec-nack web port): the core's "nack"
 // block (null = off or spotter).
 test('debug NACK group: tracker outcomes, fill ms, drone counters; off/null/spotter read as such', () => {
-  const nack = { req: 120, rep: 18, syms: 140, tail: 9, fill: 100, late: 12, waste: 20, drop: 8, sup: 1,
-    lead: 3, sent: 118, settle_ms: 14, fill_pps: 6.5, fill_p50: 11, fill_p90: 19, fill_max: 31, late_max: 9,
-    drone_rx: 115, drone_syms: 133, drone_refused: 2 };
-  const args = { connected: true, mode: 'gs', core: { ...core, nack }, ausRate: 60,
+  const nack = { requests: 120, repeats: 18, syms_requested: 140, tail_requests: 9, filled: 100, late_fill: 12,
+    wasted: 20, dropped_deadline: 8, suppressed: 1, lead_skipped: 3, settle_ms: 14, fill_pps: 6.5,
+    fill_ms: { p50: 11, p90: 19, max: 31 }, late_ms_max: 9 };
+  const extras = { nack_sent: 118, drone_nack_rx: 115, drone_retx_syms: 133, drone_retx_refused: 2 };
+  const args = { connected: true, mode: 'gs', core: at({ ...extras, link: { nack } }), ausRate: 60,
     hitches60: 0, hitchesTotal: 0, seg: { w1: {}, w60: {} } };
   const grp = (a) => debugGroups(a).find((x) => x.title === 'NACK');
   const g = grp(args);
@@ -332,11 +389,11 @@ test('debug NACK group: tracker outcomes, fill ms, drone counters; off/null/spot
   assert.equal(g.rows[5].v, '14 ms');
   assert.equal(g.rows[6].v, '115 / 133 / 2');
   // No fill in the window yet: nulls read as dashes, not "null".
-  const quiet = grp({ ...args, core: { ...core, nack: { ...nack, fill_pps: null, fill_p50: null, fill_p90: null, fill_max: null } } });
+  const quiet = grp({ ...args, core: at({ ...extras, link: { nack: { ...nack, fill_pps: null, fill_ms: { p50: null, p90: null, max: null } } } }) });
   assert.equal(quiet.rows[4].v, '– / – / –');
-  // GS with NACK off: one row saying so. Spotter: n/a. Disconnected: dashes.
-  assert.deepEqual(grp({ ...args, core: { ...core, nack: null } }).rows, [{ k: 'state', v: 'off' }]);
-  assert.deepEqual(grp({ ...args, mode: 'spotter', core: { ...core, mode: 'spotter', nack: null } }).rows,
+  // GS with NACK off (no link.nack): one row saying so. Spotter: n/a. Disconnected: dashes.
+  assert.deepEqual(grp({ ...args, core: at({}) }).rows, [{ k: 'state', v: 'off' }]);
+  assert.deepEqual(grp({ ...args, mode: 'spotter', core: at({ mode: 'spotter' }) }).rows,
     [{ k: 'state', v: 'n/a' }]);
   assert.ok(grp({ ...args, connected: false, core: null }).rows.every((r) => r.v === '–'));
 });
@@ -368,4 +425,68 @@ test('debugGroups phase lock group', () => {
   assert.deepEqual(grp({ ...args, phase: { ...phase, enabled: false } }).rows, [{ k: 'state', v: 'off' }]);
   // Not on the Stats tab any more.
   assert.equal(statsView({ ...base, mode: 'gs' }).phaseGroup, undefined);
+});
+
+// Reverts: reading s.drone.rcf without ?. throws on the first line (drone is
+// null); statsView/debugGroups reading a missing section throws the same way.
+for (const mode of ['gs', 'spotter']) {
+  test(`first_line_renders_dashes: ${mode}, nothing heard yet`, () => {
+    const c = line(mode === 'gs' ? {} : { mode: 'spotter', follow_state: 'sweeping' });
+    const v = statsView({ ...base, mode, core: c });
+    assert.doesNotThrow(() => JSON.stringify(v));
+    assert.equal(v.uplink, '–'); assert.equal(v.droneTemp, '–');
+    const g = dbg(c, mode);
+    assert.equal(rowOf(g, 'RTT').v, '–');
+    assert.equal(rowOf(g, 'drone_state').v, '–');
+    assert.equal(recView(c).state, 'unknown');
+  });
+}
+
+// Reverts: no Cards group -> find is undefined; dropping the `up` check -> the
+// second row no longer reads down and its tone stays ''.
+test('one row per card, a down card is marked', () => {
+  const c = line({ cards: [card({ id: 0, kind: 'usb', up: true, loss_pct: 1.5 }),
+    card({ id: 1, kind: 'relay', up: false })] });
+  const g = dbg(c).find((x) => x.title === 'Cards');
+  assert.equal(g.rows.length, 2);
+  assert.equal(g.rows[0].k, 'card 0 (usb)');
+  assert.match(g.rows[0].v, /-58 dBm.*28 dB.*1\.5 % loss/);
+  assert.match(g.rows[1].v, /down/); assert.equal(g.rows[1].tone, 'low');
+});
+
+// Reverts: gating on `s.drone` alone (no tlm_age_ms) -> the stale case reads false, not null.
+test('drone_lp is null once the telemetry is older than 3 s', () => {
+  const lp = (age, low) => flatten(at({ drone: { tlm_age_ms: age, low_power: low } })).drone_lp;
+  assert.equal(lp(500, true), true);
+  assert.equal(lp(500, false), false);
+  assert.equal(lp(3001, true), null);
+  assert.equal(flatten(line({})).drone_lp, null);
+});
+
+test('drone_armed follows drone.armed while telemetry is fresh', () => {
+  assert.equal(flatten({ drone: { armed: true, tlm_age_ms: 100 } }).drone_armed, true);
+  assert.equal(flatten({ drone: { armed: false, tlm_age_ms: 100 } }).drone_armed, false);
+  assert.equal(flatten({ drone: { armed: true, tlm_age_ms: 3001 } }).drone_armed, null);
+  assert.equal(flatten({}).drone_armed, null);
+});
+
+test('pageViews: idle shows the form, live the session; phase read only on a live GS', () => {
+  const cfg = defaultConfig();
+  let phaseReads = 0;
+  const base = { core: null, idleW: 20, sessionCfg: cfg, cfg, page: { latencyMs: 30 }, videoSize: null,
+    colour: 'x', ausRate: 0, hitches60: 0, hitchesTotal: 0, seg: null, lrec: null,
+    phase: () => { phaseReads++; return null; }, spark: [30, 31], hiddenBanner: false, hasPicture: false };
+  const idle = pageViews({ ...base, sess: { state: 'idle', mode: 'gs', ch: null, w: null }, live: false, mode: 'gs' });
+  assert.equal(idle.spark, '0,24 100,24');
+  assert.deepEqual(idle.tag, { label: 'Disconnected', on: false });
+  assert.equal(idle.status, '');
+  assert.equal(phaseReads, 0);
+  const sess = { state: 'live', mode: 'gs', ch: 149, w: 40, startedAt: null };
+  const live = pageViews({ ...base, core: line(), sess, live: true, mode: 'gs' });
+  assert.equal(phaseReads, 1);
+  assert.notEqual(live.spark, '0,24 100,24');
+  assert.deepEqual(live.view, statsView({ connected: true, connecting: false, mode: 'gs', ch: 149, w: 40,
+    core: line(), page: base.page, sessionCfg: cfg, cfg, videoSize: null, colour: 'x' }));
+  pageViews({ ...base, sess: { ...sess, mode: 'spotter' }, live: true, mode: 'spotter' });
+  assert.equal(phaseReads, 1);
 });

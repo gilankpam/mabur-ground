@@ -1,4 +1,4 @@
-// Host test for web/src/web_phase.h: the lock + rate-match wrapper the
+// Host test for gs/player/src/phase_driver.h: the lock + rate-match wrapper the
 // page drives directly (no RCF/UDP wiring here).
 #include <cmath>
 #include <cstdint>
@@ -6,17 +6,17 @@
 #include "mtest.h"
 #include "phase_lock.h"
 #include "rate_match.h"
-#include "web_phase.h"
+#include "phase_driver.h"
 
 using maburplay::PhaseLock;
 using maburplay::RateMatch;
-using webgs::WebPhase;
+using maburplay::PhaseDriver;
 
 namespace {
 
 // Feeds on_frame() every pts_step_us and tick() every 50 ms for duration_us,
 // starting at *now (advanced in place). Returns the last tick()'s result.
-int16_t run(WebPhase& wp, uint64_t* now, double margin_us, double panel_hz,
+int16_t run(PhaseDriver& wp, uint64_t* now, double margin_us, double panel_hz,
             RateMatch::LowPower lp, bool visible, uint64_t duration_us,
             uint32_t pts_step_us = 16'667, double period_us = 16'667.0) {
   uint32_t pts = 0;
@@ -38,7 +38,7 @@ int16_t run(WebPhase& wp, uint64_t* now, double margin_us, double panel_hz,
 }  // namespace
 
 TEST(locks_on_target_margins) {
-  WebPhase wp;
+  PhaseDriver wp;
   uint64_t now = 1'000'000;
   const int16_t last =
       run(wp, &now, /*margin_us=*/4'000.0, /*panel_hz=*/60.0, RateMatch::LowPower::kNo,
@@ -50,7 +50,7 @@ TEST(locks_on_target_margins) {
 }
 
 TEST(error_steers_within_acquire_clamp) {
-  WebPhase wp;
+  PhaseDriver wp;
   uint64_t now = 1'000'000;
   // +2 ms error (margin 6000 vs the 4000 target) until the first window
   // closes: centre stays 0 (constant error -> zero slope), so the sent
@@ -62,7 +62,7 @@ TEST(error_steers_within_acquire_clamp) {
 }
 
 TEST(hidden_sends_zero) {
-  WebPhase wp;
+  PhaseDriver wp;
   uint64_t now = 1'000'000;
   run(wp, &now, /*margin_us=*/6'000.0, /*panel_hz=*/60.0, RateMatch::LowPower::kNo,
       /*visible=*/true, /*duration_us=*/1'100'000);
@@ -74,7 +74,7 @@ TEST(hidden_sends_zero) {
 }
 
 TEST(mismatch_sends_zero) {
-  WebPhase wp;
+  PhaseDriver wp;
   uint64_t now = 1'000'000;
   // 100 fps source against a 60 Hz panel, margins held at the target: the
   // lock would otherwise be locking fine, but RateMatch flags the mismatch
@@ -99,7 +99,7 @@ TEST(mismatch_sends_zero) {
 }
 
 TEST(low_power_is_never_a_mismatch) {
-  WebPhase wp;
+  PhaseDriver wp;
   uint64_t now = 1'000'000;
   run(wp, &now, /*margin_us=*/4'000.0, /*panel_hz=*/60.0, RateMatch::LowPower::kYes,
       /*visible=*/true, /*duration_us=*/5'000'000, /*pts_step_us=*/33'333);
@@ -107,7 +107,7 @@ TEST(low_power_is_never_a_mismatch) {
 }
 
 TEST(discontinuity_resets) {
-  WebPhase wp;
+  PhaseDriver wp;
   uint64_t now = 1'000'000;
   run(wp, &now, /*margin_us=*/4'000.0, /*panel_hz=*/60.0, RateMatch::LowPower::kNo,
       /*visible=*/true, /*duration_us=*/6'000'000);
@@ -122,7 +122,7 @@ TEST(discontinuity_resets) {
 // visible=false for both): the drone sits at 0, so the lock must not keep
 // integrating margins measured against an offset that never reached it.
 TEST(hidden_freezes_the_lock) {
-  WebPhase wp;
+  PhaseDriver wp;
   uint64_t now = 1'000'000;
   run(wp, &now, /*margin_us=*/6'000.0, /*panel_hz=*/60.0, RateMatch::LowPower::kNo,
       /*visible=*/true, /*duration_us=*/1'100'000);
@@ -138,7 +138,7 @@ TEST(hidden_freezes_the_lock) {
 }
 
 TEST(visible_again_restarts_from_waiting) {
-  WebPhase wp;
+  PhaseDriver wp;
   uint64_t now = 1'000'000;
   run(wp, &now, /*margin_us=*/6'000.0, /*panel_hz=*/60.0, RateMatch::LowPower::kNo,
       /*visible=*/true, /*duration_us=*/1'100'000);
@@ -153,7 +153,7 @@ TEST(visible_again_restarts_from_waiting) {
 }
 
 TEST(hidden_never_sends_nonzero) {
-  WebPhase wp;
+  PhaseDriver wp;
   uint64_t now = 1'000'000;
   run(wp, &now, /*margin_us=*/6'000.0, /*panel_hz=*/60.0, RateMatch::LowPower::kNo,
       /*visible=*/true, /*duration_us=*/1'100'000);
@@ -176,8 +176,8 @@ TEST(hidden_never_sends_nonzero) {
 }
 
 TEST(stale_page_offset_falls_to_0) {
-  CHECK(webgs::snr_off_to_send(-60, 1'000'000, 3'900'000) == -60);
-  CHECK(webgs::snr_off_to_send(-60, 1'000'000, 4'100'000) == 0);
+  CHECK(maburplay::snr_off_to_send(-60, 1'000'000, 3'900'000) == -60);
+  CHECK(maburplay::snr_off_to_send(-60, 1'000'000, 4'100'000) == 0);
 }
 
 MTEST_MAIN

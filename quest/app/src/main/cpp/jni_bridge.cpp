@@ -199,7 +199,7 @@ JNIEXPORT jlong JNICALL Java_com_mabur_quest_NativeBridge_nativeInit(
   };
 
   maburquest::QuestGsEngine::Callbacks gsCb;
-  gsCb.onAu = [ctx](webgs::Au&& a) {
+  gsCb.onAu = [ctx](maburgs::Au&& a) {
     if (ctx->decoder) ctx->decoder->enqueueAu(std::move(a));
   };
   gsCb.onSourceHz = [ctx](float srcHz) {
@@ -336,7 +336,7 @@ JNIEXPORT void JNICALL Java_com_mabur_quest_NativeBridge_nativeResetVideo(JNIEnv
                                                                          jlong handle) {
   auto* ctx = reinterpret_cast<NativeContext*>(handle);
   if (!ctx) return;
-  if (ctx->decoder) ctx->decoder->reset(webgs::Mode::Spotter);
+  if (ctx->decoder) ctx->decoder->reset(maburgs::EngineMode::Spotter);
   if (ctx->xr) {
     ctx->xr->setHasPicture(false);
     ctx->xr->setDecoderUsingDirect(false);
@@ -474,18 +474,22 @@ JNIEXPORT void JNICALL Java_com_mabur_quest_NativeBridge_nativeSetLinkStatsFloat
 
 JNIEXPORT void JNICALL Java_com_mabur_quest_NativeBridge_nativeConnect(
     JNIEnv* env, jobject, jlong handle, jstring mode, jint ch, jint width, jstring overlayToml,
-    jstring relayAddr, jint usbFd) {
+    jstring relayAddr, jintArray usbFds) {
   auto* ctx = reinterpret_cast<NativeContext*>(handle);
   if (!ctx || !ctx->gs) return;
   maburquest::QuestGsEngine::StartOpts o;
   o.defaultConfigPath = ctx->defaultConfigPath;
   o.calLogDir = ctx->calLogDir;
   o.overlayToml = toStdString(env, overlayToml);
-  o.mode = (toStdString(env, mode) == "gs") ? webgs::Mode::Gs : webgs::Mode::Spotter;
+  o.mode = (toStdString(env, mode) == "gs") ? maburgs::EngineMode::Gs : maburgs::EngineMode::Spotter;
   o.ch = ch;
   o.width = width;
   o.relayAddr = toStdString(env, relayAddr);
-  o.usbFd = usbFd;
+  if (usbFds) {
+    const jsize n = env->GetArrayLength(usbFds);
+    o.usbFds.resize(static_cast<size_t>(n));
+    if (n > 0) env->GetIntArrayRegion(usbFds, 0, n, o.usbFds.data());
+  }
   o.displayHz = ctx->xr ? ctx->xr->displayHz() : 90.f;
   if (ctx->decoder) ctx->decoder->reset(o.mode);
   if (ctx->xr) {
@@ -500,7 +504,7 @@ JNIEXPORT void JNICALL Java_com_mabur_quest_NativeBridge_nativeDisconnect(JNIEnv
   auto* ctx = reinterpret_cast<NativeContext*>(handle);
   if (!ctx) return;
   if (ctx->gs) ctx->gs->stop();
-  if (ctx->decoder) ctx->decoder->reset(webgs::Mode::Spotter);
+  if (ctx->decoder) ctx->decoder->reset(maburgs::EngineMode::Spotter);
   if (ctx->xr) {
     ctx->xr->setHasPicture(false);
     ctx->xr->setDecoderUsingDirect(false);

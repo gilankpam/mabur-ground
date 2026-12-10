@@ -6,8 +6,8 @@ channel and hop wiring (`ChannelCore`, `docs/channel-select.md`), the NACK,
 the calibration session, the MAVLink tunnel and the drone parameter client.
 A **host** owns the process around it and drives it once per loop pass.
 There are two: `maburgs` (`run_radio` in `gs/src/main.cpp`), and the
-browser GS's `webgs::WebGs` (`web/src/web_gs.{h,cpp}`, `docs/web-gs.md`
-"Design"), which runs it on one card (threaded live, unthreaded in its
+browser GS's `maburgs::GsEngine` (`gs/src/gs_engine.{h,cpp}`, `docs/web-gs.md`
+"Design"), which runs it on its roster (threaded live, unthreaded in its
 replay and tests), shows its AUs, MSP and MAVLink on the page, and reaches
 it from the page's requests between passes instead of from poll callbacks.
 
@@ -176,12 +176,36 @@ key. `docs/gs-live-config.md` is the per-key table.
 
 ## Card lifecycle and threads
 
-The host opens and reopens cards, and tells the core: `on_card_died(i)`
-when a card is not alive; `on_card_reopened(i)` after a successful reopen.
-`scout_working()` and `scout_owns_card(i)` say whether the scout thread is
-on a card (the host does not stop a card under it). `hold_card(i)` returns
-the card's device lock: hold it around `stop()` and `open_and_start()`, so
-a sampler pass or an in-flight dwell on that card finishes first.
+The host calls `CardRoster::pass(core, now_ms)` once per loop, before the
+core's `begin_pass` (`gs/src/card_roster.h`; `maburgs` and `GsEngine` both
+do). It opens and reopens the cards with a backoff (`retry_ms`, 2 s), ticks
+them, and tells the core: `on_card_died(i)` when a card is not alive;
+`on_card_reopened(i)` after a successful reopen. `scout_working()` and
+`scout_owns_card(i)` say whether the scout thread is on a card (the roster
+does not stop a card under it). `hold_card(i)` returns the card's device
+lock: the roster holds it around `stop()` and `open_and_start()`, so a
+sampler pass or an in-flight dwell on that card finishes first.
+`Opts::reopen_when_none_alive` is true for `maburgs`, which reopens its
+last card too; `GsEngine` leaves it false, so a roster with no card alive
+is left alone and the host ends its session. `Opts::reopen` opts single
+cards out: such a card is reported dead every pass, stopped once (which
+frees its device, so nothing reads it again), and never reopened (empty,
+as in `maburgs`, = every card reopens). The web glue opts its USB
+cards out, through `GsEngine::Opts::reopen`; the roster's log lines reach
+`EngineIo::on_log`. The per-card and per-stream
+rows of the stats snapshot are copied by `card_rows.h`, shared by
+`fill_stats` and the spotter.
+
+A host whose session ends on card loss (the web glue, the Quest) runs
+`CardLoss` beside the roster (`gs/src/card_loss.h`). A USB card is lost
+while it is not alive; a relay only after it was once owned, and then only
+on `Lost`, `Taken` or `Refused` (a retune's not-tuned window is not a
+loss). It logs `card <i> lost (<why>)` once per loss while another card
+lives and `card <i> back` once the card is healthy again; when every card
+is lost at once the host ends the session with the last loss's message.
+`roster_stats_fields` in the same header writes the roster's part of the
+stats line (`radio`, each relay's fields, the first USB card's
+`usb_p99_us`/`usb_max_us`/`txfail`) for both hosts.
 
 With `opts.threaded` the core owns three threads, all created by
 `ChannelCore`: the scout thread (the boot scout), the in-flight thread (the
@@ -203,6 +227,23 @@ burst card is the TX card), with `opts.threaded` false, and for the measure
 lease's burst on a one-card GS (`observe`), `ChannelCore` runs the burst's
 dwells synchronously inside `tick`, and `tick` blocks in `host.sleep_ms`
 for each dwell's observation window (tens of milliseconds per burst).
+
+## The engine
+
+`GsEngine` (`gs/src/gs_engine.{h,cpp}`) is the in-process host of `GsCore`
+for a player that wants whole AUs, MSP snapshots, MAVLink and the stats
+snapshot handed to it (`EngineIo`) instead of sockets and files. `Spotter`
+(`gs/src/spotter.{h,cpp}`) is the receive-only one: no `GsCore`, never
+transmits. Both implement `Engine` (`gs/src/engine.h`: `begin_pass`,
+`on_rx`, `tick`, `stats`, one thread, one clock) and live in `mabur_gs_core`.
+The web page and its replay are the users (`docs/web-gs.md` "Design").
+
+A host that drives calibration itself reaches the core's session through
+`calibration()`, `calibration_defaults()` and `calibration_width()` (the
+arguments `CalControl::apply` takes), on the engine thread between passes.
+`Opts::cal_log` (a `CalLog*` the host owns) and `Opts::cal_log_path` are
+handed to the core at construction as `GsLogs::cal` and `GsOpts::cal_log_path`;
+the defaults are a null log and `"none"`.
 
 ## Building it into a host
 
@@ -230,7 +271,7 @@ list because the core calls them through `GsLogs`.
   same-nonce re-link and a new nonce, none with the switch off; and, on a
   one-card auto roster, a frame the scout's send gate drops left uncounted
   and without an RTT stamp.
-- `test_web_gs` (`tests/test_web_gs.cpp`): the browser host on a fake card --
+- `test_gs_engine` (`tests/test_gs_engine.cpp`): the browser host on a fake card --
   every host callback set, page requests while unlinked, what the page reads.
 - `gs_relay_e2e` (`tests/integration/test_gs_relay_e2e.py`): the real
   `maburgs` loop against a fake relay with `--no-usb`.

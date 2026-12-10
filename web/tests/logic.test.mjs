@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nalTypes, Gate, PtsUnwrap, PeriodEstimator, HitchMeter, pctl, IdrRequester,
-  parseRelayAddr, relayBlocker, RELAY_DEFAULT, relayTarget, relayFieldVisible, loadRelayCustom,
-  siphash24, keyFingerprint, USB_FILTERS, isCardVendor } from '../ui/src/lib/logic.mjs';
+  parseRelayAddr, relayBlocker, radioBlocker, RELAY_DEFAULT, relayTarget, relayFieldVisible, loadRelayCustom,
+  siphash24, keyFingerprint, USB_FILTERS, isCardVendor, copyText } from '../ui/src/lib/logic.mjs';
 
 const nal = (type, len = 4, four = true) =>
   [...(four ? [0, 0, 0, 1] : [0, 0, 1]), type << 1, 1, ...Array(len).fill(0x55)];
@@ -369,4 +369,22 @@ test('WebUSB filters offer Realtek and TP-Link (RTL8821AU) cards', () => {
   assert.ok(isCardVendor(0x0bda));
   assert.ok(isCardVendor(0x2357)); // Archer T2U Plus 2357:0120
   assert.ok(!isCardVendor(0x0e8d));
+});
+
+// Revert: radioBlocker returning null always -> the match assertion fires.
+test('a spotter refuses the two-radio pick', () => {
+  assert.match(radioBlocker('spotter', 'both'), /one radio/);
+  assert.equal(radioBlocker('gs', 'both'), null);
+  assert.equal(radioBlocker('spotter', 'usb'), null);
+});
+
+test('copyText reports the copy, or the caller\'s failure message', async () => {
+  let got = null;
+  assert.equal(await copyText('x', 'nope', { writeText: async (t) => { got = t; } }), 'copied');
+  assert.equal(got, 'x');
+  const err = console.error; console.error = () => {};
+  try {
+    assert.equal(await copyText('x', 'nope', { writeText: async () => { throw new Error('denied'); } }), 'nope');
+    assert.equal(await copyText('x', 'nope', undefined), 'nope');
+  } finally { console.error = err; }
 });

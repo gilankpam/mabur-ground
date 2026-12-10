@@ -3,7 +3,7 @@
   import bg from '../assets/fpv-feed.jpg';
   let { mode, onMode, onConnect, error = null, notice = null, blocker = null, busy = false, stopping = false,
         padRight = false, mobile = false, radio = 'usb', onRadio = () => {}, relayAddr = '', onRelayAddr = () => {},
-        showAddr = false } = $props();
+        showAddr = false, usbCount = 0, onAddUsb = () => {} } = $props();
   const HINT = {
     gs: 'Full link control. Sends link feedback to the drone and runs the adaptive ladder.',
     spotter: 'Receive only. No uplink to the drone, so link and ladder settings are not applied.',
@@ -20,15 +20,20 @@
       onchange={() => onMode('spotter')}><Icon name="binoculars" />Spotter</label>
   </div>
   <span class="dim5" style="font-size:12px;max-width:300px;text-wrap:pretty">{HINT[mode]}</span>
-  <div class="seg" style="width:min(300px,100%)">
+  <div class="seg" style="width:min(380px,100%)">
     <label class="seg-opt" style={mobile ? 'min-height:40px' : ''}><input type="radio" name="webgs-radio" checked={radio === 'usb'} disabled={busy}
       onchange={() => onRadio('usb')}><Icon name="plugs" />USB card</label>
     <label class="seg-opt" style={mobile ? 'min-height:40px' : ''}><input type="radio" name="webgs-radio" checked={radio === 'relay'} disabled={busy}
       onchange={() => onRadio('relay')}><Icon name="broadcast" />CPE relay</label>
+    <label class="seg-opt" style={mobile ? 'min-height:40px' : ''}><input type="radio" name="webgs-radio" checked={radio === 'both'} disabled={busy}
+      onchange={() => onRadio('both')}><Icon name="plugs" />USB + relay</label>
   </div>
-  {#if radio === 'relay' && showAddr}
+  {#if radio !== 'usb' && showAddr}
     <input class="addr" type="text" value={relayAddr} disabled={busy} spellcheck="false" aria-label="CPE relay address"
       placeholder="10.83.11.1" oninput={(e) => onRelayAddr(e.currentTarget.value)} />
+  {/if}
+  {#if mode === 'gs' && radio !== 'relay' && usbCount >= 1}
+    <button class="btn" type="button" onclick={onAddUsb} disabled={busy}>Add USB card ({usbCount} granted)</button>
   {/if}
   {#if blocker}<span class="msg warn">{blocker}</span>{/if}
   <button class="btn btn-primary" type="button" onclick={onConnect} disabled={busy || !!blocker}

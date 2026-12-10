@@ -1,6 +1,6 @@
 #include "spotter_follow.h"
 
-namespace webgs {
+namespace maburgs {
 
 const char* to_string(FollowState s) {
   switch (s) {
@@ -118,4 +118,4 @@ void SpotterFollow::tick(double now_ms) {
   }
 }
 
-}  // namespace webgs
+}  // namespace maburgs

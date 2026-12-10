@@ -24,3 +24,11 @@ test('Telemetry.sample: 60 s snapshot at 1 Hz, 1 s window every tick', () => {
   t.sample(5000, 'spotter');
   assert.equal(calls.full, 3, 'reset forces a full snapshot');
 });
+
+// Reverts: reading s.aus (gone from the line) -> NaN-free but always 0, so the second assert fails.
+test('Telemetry.onCoreStats: the AU rate is the delta of link.video.clean', () => {
+  const t = new Telemetry({});
+  const s = (n) => ({ link: { video: { clean: n } } });
+  t.onCoreStats('a', s(100)); assert.equal(t.ausRate, 0);
+  t.onCoreStats('b', s(160)); assert.equal(t.ausRate, 60);
+});

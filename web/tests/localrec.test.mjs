@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   effectiveTarget, targetCovers, recFileName, localView, combinedRec, headroomWarning,
   formatBytes, listRecordings, downloadRecording, deleteRecording,
+  sessionRec, LocalRecRate, vtxRecReady, localRecReady, recGate, recTitle,
 } from '../ui/src/lib/localrec.js';
 
 test('spotter always records locally, whatever the saved target', () => {
@@ -113,4 +114,52 @@ test('download clicks an object-URL anchor; delete removes the entry', async () 
   assert.deepEqual(clicked, [{ href: 'blob:x', download: 'x.mp4' }]);
   await deleteRecording(root, 'x.mp4');
   assert.deepEqual(root.removed, ['x.mp4']);
+});
+
+test('sessionRec: unknown while not live, else the target\'s combined recorders', () => {
+  const core = { lrec_state: 2, lrec_bytes: 10, drone: { rec: { state: 0 } } };
+  assert.deepEqual(sessionRec(false, 'both', core), { local: { state: 'unknown', err: null, bytes: 0 },
+    rec: { state: 'unknown', err: null } });
+  const r = sessionRec(true, 'both', core);
+  assert.equal(r.rec.state, 'recording');
+  assert.equal(r.local.bytes, 10);
+  assert.equal(sessionRec(true, 'vtx', core).rec.state, 'off');
+});
+
+test('LocalRecRate: rate from byte changes, held between them, null after the session', () => {
+  const r = new LocalRecRate();
+  const lv = (state, bytes) => ({ state, err: null, bytes });
+  assert.equal(r.update(true, lv('waiting', 0), 0).rateBps, 0);
+  assert.equal(r.update(true, lv('recording', 1000), 1000).rateBps, 0);   // first change: no prior stamp
+  const a = r.update(true, lv('recording', 3000), 2000);
+  assert.equal(a.rateBps, 2000);
+  assert.equal(r.update(true, lv('recording', 3000), 2200), a);            // unchanged: same object
+  assert.equal(r.update(true, lv('off', 3000), 2400).rateBps, 2000);       // state change keeps the rate
+  assert.equal(r.update(false, lv('unknown', 3000), 2600), null);
+});
+
+test('record readiness and the button gate', () => {
+  const acked = { link: { state: 'session' }, peer_acked: true };
+  assert.equal(vtxRecReady(true, 'gs', acked), true);
+  assert.equal(vtxRecReady(true, 'spotter', acked), false);
+  assert.equal(vtxRecReady(true, 'gs', { ...acked, peer_acked: false }), false);
+  assert.equal(localRecReady(true, true, { lrec_avail: 1 }), true);
+  assert.equal(localRecReady(true, true, { lrec_avail: 0 }), false);
+  assert.equal(localRecReady(true, true, { lrec_avail: 0 }, true), true);
+  assert.equal(localRecReady(true, false, { lrec_avail: 1 }, true), false);
+  assert.deepEqual(recGate({ target: 'vtx', vtxReady: true, localReady: false }), { vtxFallback: false, disabled: false });
+  assert.deepEqual(recGate({ target: 'web', vtxReady: true, localReady: false }), { vtxFallback: false, disabled: true });
+  assert.deepEqual(recGate({ target: 'both', vtxReady: true, localReady: false }), { vtxFallback: true, disabled: false });
+  assert.deepEqual(recGate({ target: 'both', vtxReady: false, localReady: true }), { vtxFallback: false, disabled: false });
+});
+
+test('recTitle: errors first, then storage fallbacks, then the target', () => {
+  const off = { state: 'off', err: null };
+  const t = (o) => recTitle({ rec: off, target: 'web', live: true, localReady: true, vtxFallback: false, ...o });
+  assert.equal(t({ rec: { state: 'error', err: 'SD card full' }, burnErr: 'burn' }), 'SD card full');
+  assert.equal(t({ burnErr: 'burn failed' }), 'burn failed');
+  assert.match(t({ target: 'both', vtxFallback: true }), /VTX only/);
+  assert.match(t({ localReady: false }), /local recording is off/);
+  assert.equal(t({ localReady: false, live: false }), 'Record in this browser (R)');
+  assert.equal(t({ target: 'vtx' }), 'Record on the VTX (R)');
 });

@@ -1,11 +1,11 @@
 #pragma once
-// Spotter: the browser GS's passive mode. It receives the link another GS
+// Spotter: the in-process receive-only engine. It receives the link another GS
 // flies and transmits nothing: there is no send path by construction (it
 // holds no GsCore and never calls a card's send_control) and no rendezvous,
 // ladder or slotter exists.
 //
 // The receive path is maburgs's own RxPath (gs/src/rx_path.h): Aggregator
-// (FEC) -> FrameStream -> Io::on_au, without the session gate (there is no
+// (FEC) -> FrameStream -> EngineIo::on_au, without the session gate (there is no
 // session to gate on: video is always decoded). Its op point is fixed at the
 // configured width (no MCS; the mcs readout comes off the air: the last
 // base-stream body's RX rate).
@@ -21,7 +21,7 @@
 // the card is ready() on it. No tag check: the hop order rides the RCF in
 // the clear.
 //
-// The MSP OSD stream (stream_id 4) is decoded into Io::on_osd.
+// The MSP OSD stream (stream_id 4) is decoded into EngineIo::on_msp.
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -35,12 +35,11 @@
 #include "link_health.h"
 #include "mabur/rc_proto.h"
 #include "msp_sink.h"
-#include "osd_screen.h"
 #include "rx_path.h"
 #include "spotter_follow.h"
-#include "web_gs.h"
+#include "gs_engine.h"
 
-namespace webgs {
+namespace maburgs {
 
 class Spotter final : public Engine {
  public:
@@ -51,14 +50,14 @@ class Spotter final : public Engine {
   // empty in a replay (the channel is then start_ch). The card outlives
   // this object.
   Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
-          std::vector<maburgs::LinkCard*> cards, Io io, Opts opts);
+          std::vector<maburgs::LinkCard*> cards, EngineIo io, Opts opts);
   Spotter(const Spotter&) = delete;
   Spotter& operator=(const Spotter&) = delete;
 
   void begin_pass(uint64_t now_us) override;
   void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) override;
   void tick(uint64_t now_us) override;
-  Stats stats() override;
+  EngineStats stats() override;
   // Video-tail resets so far (drone restarts).
   uint64_t resets() const { return resets_; }
   const maburgs::LinkHealthAssembler& health() const { return lha_; }
@@ -67,13 +66,12 @@ class Spotter final : public Engine {
   void reset_video_();
   void step_follow_(double now_ms);
 
-  Io io_;
+  EngineIo io_;
   // Newest clock seen (on_rx stamp or tick): RxPath's clock.
   uint64_t now_us_ = 0;
   maburgs::LinkHealthAssembler lha_;
   Au cur_;
   maburgs::RxPath rx_;
-  OsdScreen osd_;
   std::unique_ptr<maburgs::MspSink> msp_;   // null when [msp] enable = false
   uint64_t msp_tick_ms_ = 0;
   maburgs::DroneRestartDetector restart_;
@@ -81,9 +79,8 @@ class Spotter final : public Engine {
   maburgs::OpPoint op_;                     // fixed: configured width only
   int air_mcs_ = -1;                        // last base-stream RX mcs
   std::optional<mabur::rc::Telem> telem_;
-  uint64_t telem_rx_us_ = 0;
-  uint64_t bodies_ = 0, aus_complete_ = 0, aus_truncated_ = 0, aus_truncated_base_ = 0;
-  uint64_t aus_salvaged_ = 0;
+  uint64_t aus_truncated_base_ = 0;
+  uint64_t telem_rx_ms_ = 0;
   uint64_t resets_ = 0;
   std::string key_fp_;
   std::vector<maburgs::LinkCard*> cards_;
@@ -93,4 +90,4 @@ class Spotter final : public Engine {
   std::optional<uint8_t> follow_reported_;   // last channel reported to the follower as ready
 };
 
-}  // namespace webgs
+}  // namespace maburgs

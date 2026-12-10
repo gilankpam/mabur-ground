@@ -284,6 +284,12 @@ export function copyStatsPayload(statsRing, segSnapshot) {
   return JSON.stringify({ core, segments: segSnapshot }, null, 1);
 }
 
+// Clipboard write; the result is the message the copy button shows.
+export async function copyText(text, failMsg, clip = globalThis.navigator?.clipboard) {
+  try { await clip.writeText(text); return 'copied'; }
+  catch (e) { console.error('[webgs] copy failed', e); return failMsg; }
+}
+
 // WebUSB chooser filters: Realtek's own VID plus TP-Link, whose Archer
 // T2U Plus / T4U-class sticks are RTL8821AU (Jaguar1) under 2357:011e/0120/
 // 0122. The WASM core (web_main.cpp kCards) picks the exact VID:PID; this
@@ -335,6 +341,11 @@ export function relayBlocker(protocol, typed) {
     return 'On the hosted page the relay address must be a private IP (e.g. 10.83.11.1) or a .local name.';
   }
   return null;
+}
+
+// A spotter takes one radio; the USB + relay pick needs the ground station.
+export function radioBlocker(mode, radio) {
+  return mode === 'spotter' && radio === 'both' ? 'Spotter uses one radio. Pick USB card or CPE relay.' : null;
 }
 
 // The one address a Connect uses: the typed one if any, else the default.
