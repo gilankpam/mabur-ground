@@ -59,7 +59,7 @@ class LogWriter {
   // gap is already visible there from the datagram's own `seq` field.
   Stream open(const std::string& dir, const char* name,
               const std::string& header, bool mark_drops = true);
-  // Session rotation (drone restart = new flight): drains what is queued
+  // Session rotation (a new link session): drains what is queued
   // into the current file, closes it, opens <dir>/<same name> for APPEND and
   // re-queues the header the stream was opened with, so the new file starts
   // with its format marker like any other. The slot (Stream id) is reused.

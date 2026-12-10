@@ -215,6 +215,15 @@ TEST(claim_link_after_enable_keeps_the_next_link) {
   CHECK(!s.claim_link());
 }
 
+TEST(claim_link_after_enable_during_a_link_rotates_on_the_next) {
+  // Turned on mid-link: the new directory takes that link's tail, so the
+  // next link session gets its own.
+  Fresh f("claim-enable-linked");
+  maburgs::DebugSession s(f.root, false, f.mk.c_str());
+  REQUIRE(s.enable(/*link_up=*/true));
+  CHECK(s.claim_link());
+}
+
 TEST(claim_link_on_a_disabled_session_is_false) {
   Fresh f("claim-off");
   maburgs::DebugSession s(f.root, false, f.mk.c_str());

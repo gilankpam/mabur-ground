@@ -77,9 +77,11 @@ bool DebugSession::claim_link() {
   return held;
 }
 
-bool DebugSession::enable() {
+bool DebugSession::enable(bool link_up) {
   if (ok_) return true;
-  return allocate_(root_, marker_);
+  if (!allocate_(root_, marker_)) return false;
+  held_link_ = link_up;
+  return true;
 }
 
 void DebugSession::disable() {

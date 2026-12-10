@@ -539,7 +539,7 @@ holding `flight.jsonl`, `ctl.log`, `probe.log`, `au.log`, `fec.log` and
   new `flight.jsonl` starts at nonzero values; `flightreport.py` differences
   within the file. A fade shorter than the drone's failsafe keeps the
   nonce and the directory. The first link after boot, or after a live
-  `debug_log.enable`, stays in the directory opened then, so the boot
+  `debug_log.enable` made while no link is up, stays in the directory opened then, so the boot
   channel scan shares it with the flight it picked the channel for; a
   wrapper respawn's rejoined directory rotates on its first link. A link
   loss of 3 s or more mid-flight therefore splits that flight, by design.

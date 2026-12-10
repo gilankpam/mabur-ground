@@ -38,14 +38,14 @@ class DebugSession {
   // Start a new session in place (a new link session): allocates the next
   // NNNN under the same root and rewrites the marker, exactly as a fresh
   // start does, without a process restart. The new directory holds the link
-  // that caused the rotation. On failure ok() reads false and dir() is
+  // that caused the rotation. On failure ok() stays true and dir() is
   // unchanged; the caller keeps logging where it was.
   bool rotate();
   // Records that a link session started in the current directory. True
   // when the directory already held one, and the caller then rotate()s;
   // false for its first link, or when !ok(). A directory opened at startup
-  // or by enable() has held none, so the first link after boot shares it
-  // with the boot channel scan. A rejoined directory already held the
+  // or by enable() with no link up has held none, so the first link after
+  // boot shares it with the boot channel scan. A rejoined directory already held the
   // previous process's link.
   bool claim_link();
 
@@ -53,7 +53,9 @@ class DebugSession {
   // enable=false (a live `debug_log.enable` flip). No-op returning true
   // when already ok(). On failure ok() reads false and nothing is
   // published -- same non-fatal contract as the constructor.
-  bool enable();
+  // link_up: a link session is running now; its tail lands in the new
+  // directory, so the next one rotates.
+  bool enable(bool link_up = false);
   // Closes the session in place: removes the marker and resets to the
   // same state the enable=false constructor branch leaves. Idempotent.
   void disable();

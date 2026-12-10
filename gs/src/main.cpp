@@ -725,7 +725,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
       return true;
     }
     if (debug.ok()) return true;
-    if (!debug.enable()) {
+    const bool link_up =
+        core.vrx_controller().link_state() == maburgs::VrxState::SESSION;
+    if (!debug.enable(link_up)) {
       *err = "debug_log.dir " + cfg.debug_log.dir + " unusable";
       return false;
     }
