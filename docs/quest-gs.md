@@ -111,8 +111,12 @@ adapters alongside the CPE510 relay:
 
 ## Local DVR
 
-Local `.mp4` recordings write through `mabur::RawDvr` to the app's external
-movies directory (`Movies/mabur/` inside app storage) and appear under
+Local `.mp4` recordings write through `mabur::RawDvr` (alongside companion
+`.osd` DisplayPort and `.srt` link-telemetry sidecar files via
+`mabur::RawSidecar`) to the app's external movies directory (`Movies/mabur/`
+inside app storage), publish together (along with burned/screen `quest-*.mp4`
+recordings) to `Download/MaburXR` via `MediaStore.Downloads` so all files stay
+in one folder under Android scoped storage, and appear under
 **Config → Recordings**.
 
 **Record on arm** and **Stop after disarm** (`At once` / `5 s` / `10 s` /

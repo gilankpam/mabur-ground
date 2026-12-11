@@ -42,6 +42,7 @@ add_subdirectory(${DEVOURER_DIR} ${CMAKE_BINARY_DIR}/devourer EXCLUDE_FROM_ALL)
 include(${GROUND_DIR}/gs/engine_sources.cmake)
 add_library(mabur_quest_core STATIC
   ${MABUR_GS_ENGINE_SOURCES}
+  ${MABUR_DIR}/common/src/osd_rec.cpp
   ${MABUR_DIR}/common/src/sha256.cpp
   ${GROUND_DIR}/gs/src/relay_transport.cpp
   ${GROUND_DIR}/gs/src/update_client.cpp
