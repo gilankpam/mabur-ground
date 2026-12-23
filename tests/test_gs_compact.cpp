@@ -1298,4 +1298,42 @@ TEST(rec_indicator_is_half_the_bar_size) {
   CHECK(b.h == half->glyph_h);
 }
 
+TEST(gs_srt_line_matches_compact_bar) {
+  GsSnapshot s = nominal();
+  GsPlayerState ps = player_nominal();
+  CHECK(gs_srt_line(s, false, ps) ==
+        "CH:149 MCS:5/20 Air:62% RSSI:-70/-72dBm SNR:22/20dB Temp:41C UL:95%\n"
+        "Bitrate:8.1Mbps Res:720p FPS:60 Jit:5.2ms Delay:45/78ms Loss:0.3/0.0%");
+
+  // A quiet sideport: link items go blank, player-measured ones stay.
+  CHECK(gs_srt_line(s, true, ps) ==
+        "CH:-- MCS:-- Air:-- RSSI:-- SNR:-- Temp:-- UL:--\n"
+        "Bitrate:8.1Mbps Res:720p FPS:60 Jit:5.2ms Delay:45/78ms Loss:--");
+
+  // Auto-scan, hop, KEY?/UPD?, uplink dead/idle, rate mismatch, missing values omit units.
+  s.scan_auto = true;
+  s.hopped = true;
+  s.uplink = GsUplink::kDead;
+  ps.rate_mismatch = true;
+  ps.src_hz = 59.7;
+  ps.panel_hz = 60.0;
+  CHECK(gs_srt_line(s, false, ps) ==
+        "CH:149(h) MCS:5/20 Air:62% RSSI:-70/-72dBm SNR:22/20dB Temp:41C UL:0%\n"
+        "Bitrate:8.1Mbps Res:720p FPS:59.7/60 Jit:5.2ms Delay:45/78ms Loss:0.3/0.0%");
+
+  s.key_mismatch = true;
+  s.version_mismatch = true;
+  s.uplink = GsUplink::kIdle;
+  CHECK(gs_srt_line(s, false, ps).rfind("CH:KEY?", 0) == 0);
+
+  s.key_mismatch = false;
+  CHECK(gs_srt_line(s, false, ps).rfind("CH:UPD?", 0) == 0);
+
+  GsSnapshot empty;
+  GsPlayerState empty_ps;
+  CHECK(gs_srt_line(empty, false, empty_ps) ==
+        "CH:-- MCS:-- Air:-- RSSI:-- SNR:-- Temp:-- UL:--\n"
+        "Bitrate:0.0Mbps Res:-- FPS:0 Jit:0.0ms Delay:--/-- Loss:--/--");
+}
+
 MTEST_MAIN

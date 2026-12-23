@@ -337,7 +337,7 @@
             </div>
             <div class="hint">
               {dvrBurnOsd
-                ? 'Encodes decoded FPV video + MSP OSD + link stats + colour correction to MP4 in Oculus/VideoShots/MaburXR.'
+                ? 'Encodes decoded FPV video + MSP OSD + link stats + colour correction to MP4 in Download/MaburXR.'
                 : 'Saves the untouched raw drone H.265 stream to MP4 without OSD overlays.'}
             </div>
           </div>

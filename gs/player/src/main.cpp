@@ -27,7 +27,9 @@
 #include "feed_loop.h"
 #include "mabur/dvr_mux.h"
 #include "mabur/dvr_name.h"
+#include "mabur/osd_rec.h"
 #include "mabur/raw_dvr.h"
+#include "gs_compact.h"
 #include "gs_font.h"
 #include "arm_record.h"
 #include "gs_metrics.h"
@@ -1540,6 +1542,9 @@ int main(int argc, char** argv) {
   // Raw-mode recorder (common/raw_dvr.h): sync gate + params + mux. Its
   // Error state is what the GS overlay's REC "broken" reads.
   mabur::RawDvr dvr;
+  // shortcut: GS `.osd` headers always stamp BTFL; carry the FC variant over
+  // the link if INAV/ArduPilot users need GS sidecar headers stamped.
+  mabur::RawSidecar raw_sidecar;
   // A coded-size change mid-recording (the drone picked a new camera mode)
   // seals the current file and rolls to the next namer-assigned one rather
   // than erroring the recording out.
@@ -1616,6 +1621,7 @@ int main(int argc, char** argv) {
       // file -- the raw path only opens on the next parameter-set AU (~2 s),
       // so a quick START->STOP lands before any file exists.
       const unsigned long long n = dvr.samples();
+      raw_sidecar.close(mono_ms());
       dvr.stop();
       std::fprintf(stderr, "maburplay: rec: STOP (%llu samples)\n", n);
       return;
@@ -1658,8 +1664,10 @@ int main(int argc, char** argv) {
     // !burned_mode: in burned mode the BurnRecorder owns the recording. RawDvr
     // applies the raw path's rules itself (complete AUs only, file begins at a
     // parameter-set AU) and ignores AUs while not armed.
-    if (rec_on && !burned_mode && rec_gs && !n.au.empty())
+    if (rec_on && !burned_mode && rec_gs && !n.au.empty()) {
       dvr.feed(n.au.data(), n.au.size(), n.meta.pts_us, n.decodable);
+      raw_sidecar.follow(dvr, mono_ms());
+    }
   };
   maburplay::FeedLoop* feed_ptr = nullptr;
 #ifdef MABUR_PLAYER_HW
@@ -1755,6 +1763,7 @@ int main(int argc, char** argv) {
 
   if (oneshot) {
     ring.oneshot_drain();
+    raw_sidecar.close(mono_ms());
     dvr.stop();
     std::printf(
         "{\"delivered\":%llu,\"dropped_enhance_incomplete\":%llu,"
@@ -1874,6 +1883,7 @@ int main(int argc, char** argv) {
     // cleanliness" rather than a false pass.
     const uint64_t errors_after_sync_3s = error_count - errors_at_3s;
 
+    raw_sidecar.close(mono_ms());
     dvr.stop();
     std::printf(
         "{\"frames\":%llu,\"fps\":%.2f,\"fps_active\":%.2f,\"info_changes\":%llu,"
@@ -2018,6 +2028,7 @@ int main(int argc, char** argv) {
   // when it opens: at startup, or at a live osd switch that opens it.
   uint64_t msp_open_ms = mono_ms();
   uint64_t gs_open_ms = msp_open_ms;
+  uint64_t raw_osd_screens = 0;
   bool osd_silence_warned = false;
   bool gs_silence_warned = false;
   // Render gate. The overlay's inputs are exactly three -- the snapshot, the
@@ -3050,6 +3061,10 @@ int main(int argc, char** argv) {
       // held off (the OSD buffers are busy until the display takes the last
       // publish), and a fresh screen must not be lost meanwhile.
       if (osd_src->poll(now_ms)) msp_ready = true;
+      if (osd_src->screens() != raw_osd_screens) {
+        raw_osd_screens = osd_src->screens();
+        raw_sidecar.on_osd(osd_src->screen(), now_ms);
+      }
       msp_stale = osd_src->stale(now_ms);
       // Fires at most once per process: either traffic arrived (nothing to
       // report, latch it shut) or 10 s passed with none (report, latch shut).
@@ -3072,11 +3087,15 @@ int main(int argc, char** argv) {
     // moved.
     if (gs_src) {
       const uint64_t now_ms = mono_ms();
-      if (gs_src->poll(now_ms)) gs_needs_render = true;
+      const bool gs_polled = gs_src->poll(now_ms);
+      if (gs_polled) gs_needs_render = true;
       gs_stale = gs_src->stale(now_ms);
       if (gs_stale != gs_stale_last) {
         gs_stale_last = gs_stale;
         gs_needs_render = true;
+      }
+      if (gs_polled) {
+        raw_sidecar.on_srt(maburplay::gs_srt_line(gs_src->snapshot(), gs_stale, gs_ps), now_ms);
       }
 
       // Same one-shot diagnostic as the MSP intake's, and for the same
@@ -3183,6 +3202,7 @@ int main(int argc, char** argv) {
           gs_ps.rec.vtx = leg.leg;
           gs_ps.rec.vtx_elapsed_s = leg.elapsed_s;
         }
+        raw_sidecar.on_srt(maburplay::gs_srt_line(gs_src->snapshot(), gs_stale, gs_ps), now_ms);
 
       }
     }
@@ -3632,6 +3652,7 @@ int main(int argc, char** argv) {
           L.anchor_ok ? "ok" : "warm");
   }
 #endif
+  raw_sidecar.close(mono_ms());
   dvr.stop();
   return 0;
 }

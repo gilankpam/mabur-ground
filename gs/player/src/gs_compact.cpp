@@ -100,10 +100,11 @@ std::string ascii_int(double v) { return fmt_int(v); }
 // An item's lead: its icon and one space.
 std::string tag(const char* icon) { return std::string(icon) + " "; }
 
-std::string join_cards(const char* icon, const GsSnapshot& snap, bool snr) {
+// Plain ASCII join of per-card RSSI or SNR values without leading icon.
+std::string join_cards_value(const GsSnapshot& snap, bool snr) {
   const int n = std::min((int)snap.cards.size(), kMaxCards);
-  if (n <= 0) return tag(icon) + "--";
-  std::string out = tag(icon);
+  if (n <= 0) return "--";
+  std::string out;
   for (int i = 0; i < n; ++i) {
     if (i) out += "/";
     const GsCard& c = snap.cards[(size_t)i];
@@ -118,6 +119,262 @@ std::string join_cards(const char* icon, const GsSnapshot& snap, bool snr) {
     }
   }
   return out;
+}
+
+struct CompactValue {
+  std::string text;
+  uint32_t rgb = tok::kTextPrimary;
+  int aux = -1;
+  bool bare = false;     // true -> no icon in the bar (e.g. KEY?, UPD?, REC)
+  bool has_val = true;   // false -> dashed placeholder ("--" or "--/--"), omit SRT unit
+};
+
+const char* icon_of(GsBarField id) {
+  switch (id) {
+    case GsBarField::kCh:      return gs_icon::kCh;
+    case GsBarField::kMcs:     return gs_icon::kMcs;
+    case GsBarField::kAir:     return gs_icon::kAir;
+    case GsBarField::kRssi:    return gs_icon::kRssi;
+    case GsBarField::kSnr:     return gs_icon::kSnr;
+    case GsBarField::kTemp:    return gs_icon::kTemp;
+    case GsBarField::kUplink:  return gs_icon::kUplink;
+    case GsBarField::kBitrate: return gs_icon::kBitrate;
+    case GsBarField::kRes:     return gs_icon::kRes;
+    case GsBarField::kFps:     return gs_icon::kFps;
+    case GsBarField::kJit:     return gs_icon::kJit;
+    case GsBarField::kLat:     return gs_icon::kLat;
+    case GsBarField::kLoss:    return gs_icon::kLoss;
+    case GsBarField::kRec:
+    case GsBarField::kCount:   break;
+  }
+  return "";
+}
+
+CompactValue format_compact_value(const GsSnapshot& snap, bool stale,
+                                  const GsPlayerState& ps, GsBarField id) {
+  CompactValue cv;
+  // The one styling rule this line has: LINK-sourced items dim while the
+  // sideport is quiet and hold their last value; player-measured ones stay
+  // lit because they are current by construction. Without the dim, a dead
+  // sideport leaves a line of entirely plausible frozen numbers.
+  const uint32_t link = stale ? tok::kTextLabel : tok::kTextPrimary;
+  cv.rgb = tok::kTextPrimary;
+
+  // Every clamp below keeps the rendered string inside worst_case(id) --
+  // see the note on that function. gs_snapshot.cpp rejects non-finite and
+  // non-numeric JSON but bounds no magnitude, so an unclamped air_pct of
+  // 1e300 would draw a ~300-character string past its own box and never be
+  // erased again.
+  switch (id) {
+    case GsBarField::kCh:
+      cv.rgb = link;
+      // Our key file differs from the drone's (link pairing): no RCFs go
+      // out in this state, so this takes
+      // priority over the hop/scan suffixes below -- the channel number
+      // itself is irrelevant while the link can't be controlled. Gated on
+      // !stale: a frozen last-known key_mismatch from a dead sideport
+      // would otherwise paint a status the player can no longer vouch for.
+      if (snap.key_mismatch && !stale) {
+        cv.text = "KEY?";
+        cv.rgb = tok::kStatusCaution;
+        cv.bare = true;
+        break;
+      }
+      // A drone at another RC version: the link cannot run, say so in the
+      // same slot. After the key check -- a stranger's drone is KEY?, never
+      // UPD? -- and stale-gated like it.
+      if (snap.version_mismatch && !stale) {
+        cv.text = "UPD?";
+        cv.rgb = tok::kStatusCaution;
+        cv.bare = true;
+        break;
+      }
+      cv.text = snap.channel ? ascii_int(std::clamp(*snap.channel, 0, 999)) : "--";
+      cv.has_val = snap.channel.has_value();
+      // In-flight channel hop takes priority over the boot-scan mark below --
+      // both share one suffix slot (worst_case() reserves exactly "(a)"'s
+      // width), and a hop mid-flight is the more actionable of the two for
+      // the pilot.
+      if (snap.hopped) {
+        cv.text += "(h)";
+      } else if (snap.scan_auto) {
+        // radio.scan enabled on the GS: this channel may be a pick, not the
+        // configured home -- say so, in the bar's own plain-text idiom.
+        cv.text += "(a)";
+      }
+      break;
+    case GsBarField::kMcs:
+      cv.rgb = link;
+      if (snap.mcs) {
+        cv.text = ascii_int(std::clamp(*snap.mcs, 0, 9)) + "/" +
+                  (snap.bw ? ascii_int(std::clamp(*snap.bw, 20, 40)) : std::string("--"));
+      } else {
+        cv.text = "--";
+        cv.has_val = false;
+      }
+      break;
+    case GsBarField::kAir:
+      cv.rgb = link;
+      if (snap.air_pct) {
+        cv.text = fmt_int(std::clamp(*snap.air_pct, 0.0, 100.0)) + "%";
+      } else {
+        cv.text = "--";
+        cv.has_val = false;
+      }
+      break;
+    case GsBarField::kRssi:
+      cv.rgb = link;
+      cv.text = join_cards_value(snap, /*snr=*/false);
+      cv.has_val = (cv.text != "--");
+      break;
+    case GsBarField::kSnr:
+      cv.rgb = link;
+      cv.text = join_cards_value(snap, /*snr=*/true);
+      cv.has_val = (cv.text != "--");
+      break;
+    case GsBarField::kTemp:
+      // Drone SoC temperature off the 1 Hz Telem. Link-sourced, so it dims
+      // and holds while stale like its neighbours; the caution tint is
+      // gated on !stale for the same reason the fps cell's is (a frozen
+      // value must not keep claiming "hot"). One threshold only -- the
+      // palette has no third status colour (gs_layer.h, tok).
+      cv.rgb = link;
+      if (snap.soc_temp_c) {
+        const int c = std::clamp(*snap.soc_temp_c, 0, 127);
+        cv.text = ascii_int(c);
+        if (c >= kTempCautionC && !stale) cv.rgb = tok::kStatusCaution;
+      } else {
+        cv.text = "--";
+        cv.has_val = false;
+      }
+      break;
+    case GsBarField::kUplink: {
+      // drone.rcf via maburgs' UplinkDelivery. Link-sourced: dims and holds
+      // while the sideport is stale, and every tint is gated on !stale.
+      cv.rgb = link;
+      const std::string pct =
+          snap.uplink_pct ? ascii_int(std::clamp(*snap.uplink_pct, 0, 100)) + "%" : "--";
+      switch (snap.uplink) {
+        case GsUplink::kNone:
+        case GsUplink::kWait:
+          cv.text = "--";
+          cv.has_val = false;
+          break;
+        case GsUplink::kOk:
+          cv.text = pct;
+          cv.has_val = snap.uplink_pct.has_value();
+          break;
+        case GsUplink::kLow:
+          cv.text = pct;
+          cv.has_val = snap.uplink_pct.has_value();
+          if (!stale) cv.rgb = tok::kStatusCaution;
+          break;
+        case GsUplink::kDead:
+          // Whatever the window still holds, the drone has stopped hearing us.
+          cv.text = "0%";
+          if (!stale) cv.rgb = tok::kStatusCritical;
+          break;
+        case GsUplink::kIdle:
+          // The GS is sending no RCFs: nothing to measure, not a fault.
+          cv.text = "--";
+          cv.has_val = false;
+          cv.rgb = tok::kTextLabel;
+          break;
+        case GsUplink::kStale:
+          // The drone's Telem is old: hold the last figure, dimmed.
+          cv.text = pct;
+          cv.has_val = snap.uplink_pct.has_value();
+          cv.rgb = tok::kTextLabel;
+          break;
+      }
+      break;
+    }
+    case GsBarField::kBitrate:
+      // Player-measured: AU bytes off the ring, not an encoder setpoint.
+      cv.text = fmt_one_dp(std::clamp(ps.mbps, 0.0, 999.9));
+      break;
+    case GsBarField::kRes:
+      // The short form: decoded height plus "p" (1280x720 -> 720p). A 4:3
+      // mode reads the same as its 16:9 sibling (1440x1080 -> 1080p).
+      if (ps.vid_w > 0 && ps.vid_h > 0) {
+        cv.text = ascii_int(std::clamp(ps.vid_h, 0, 9999)) + "p";
+      } else {
+        cv.text = "--";
+        cv.has_val = false;
+      }
+      break;
+    case GsBarField::kFps:
+      if (ps.rate_mismatch) {
+        // The drone's rate and the panel's are too far apart for the phase
+        // lock (rate_match.h): source/panel in caution. Both are
+        // player-measured, so the warning holds while the sideport is stale.
+        const double src = std::clamp(ps.src_hz, 0.0, 999.0);
+        const double pan = std::clamp(ps.panel_hz, 0.0, 999.0);
+        // Rates that round alike get a decimal on the source when it still
+        // fits the cell's 7 characters (59.7/60); at three digits it does
+        // not, and the tint alone says they differ (120/120).
+        std::string txt = fmt_int(src) + "/" + fmt_int(pan);
+        if (std::lround(src) == std::lround(pan)) {
+          const std::string dp = fmt_one_dp(src) + "/" + fmt_int(pan);
+          if (dp.size() <= 7) txt = dp;
+        }
+        cv.text = txt;
+        cv.rgb = tok::kStatusCaution;
+        break;
+      }
+      cv.text = fmt_int(std::clamp(ps.fps, 0.0, 999.0));
+      // Low-power (pre-arm) mode: the rate is low on purpose. Caution
+      // tint, same text. The CELL is player-measured and so never dims --
+      // but the FLAG is link-sourced, so it is gated on !stale: once the
+      // sideport goes quiet, snap.low_power is the last value heard and
+      // may be arbitrarily old, and tinting a live, correct fps number
+      // from a frozen flag is exactly the "looks live" failure the
+      // staleness rule exists to prevent. Quiet sideport = no claim.
+      if (snap.low_power && !stale) cv.rgb = tok::kStatusCaution;
+      // The phase lock gave up on a pair close enough to call a match (the
+      // steer cannot reach the panel): player-measured, so never gated.
+      if (ps.phase_oor) cv.rgb = tok::kStatusCaution;
+      break;
+    case GsBarField::kJit:
+      cv.text = fmt_one_dp(std::clamp(ps.jitter_ms, 0.0, 999.9));
+      break;
+    case GsBarField::kLat:
+      // p50 then p99. No ~ marker for the relative case: this line has no room for a
+      // qualifier, and lat_valid already gates the only state where the
+      // number would be a fabrication.
+      if (ps.lat_valid) {
+        cv.text = fmt_int(std::clamp((double)ps.lat_p50_e2e_ms, 0.0, 999.0)) + "/" +
+                  fmt_int(std::clamp((double)ps.lat_e2e_ms, 0.0, 999.0));
+      } else {
+        cv.text = "--/--";
+        cv.has_val = false;
+      }
+      break;
+    case GsBarField::kLoss:
+      cv.rgb = link;
+      cv.text = snap.pre_loss_pct
+                    ? fmt_one_dp(std::clamp(*snap.pre_loss_pct, 0.0, 100.0))
+                    : "--";
+      cv.text += "/";
+      cv.text += snap.post_loss_pct
+                     ? fmt_one_dp(std::clamp(*snap.post_loss_pct, 0.0, 100.0))
+                     : "--";
+      cv.has_val = (snap.pre_loss_pct.has_value() || snap.post_loss_pct.has_value());
+      break;
+    case GsBarField::kRec: {
+      // Never dimmed -- the recorder is the player's own business and says
+      // nothing about the link.
+      const RecText t = rec_text(ps.rec);
+      cv.text = t.text;
+      cv.rgb = t.rgb;
+      cv.aux = t.aux;
+      cv.bare = true;
+      break;
+    }
+    case GsBarField::kCount:
+      break;
+  }
+  return cv;
 }
 
 std::string repeat_joined(const char* icon, const char* per, int n) {
@@ -358,208 +615,11 @@ GsCompactBar::FieldState GsCompactBar::state_of_(const GsSnapshot& snap,
                                                  bool stale,
                                                  const GsPlayerState& ps,
                                                  GsBarField id) const {
+  const CompactValue cv = format_compact_value(snap, stale, ps, id);
   FieldState st;
-  // The one styling rule this line has: LINK-sourced items dim while the
-  // sideport is quiet and hold their last value; player-measured ones stay
-  // lit because they are current by construction. Without the dim, a dead
-  // sideport leaves a line of entirely plausible frozen numbers.
-  const uint32_t link = stale ? tok::kTextLabel : tok::kTextPrimary;
-  st.rgb = tok::kTextPrimary;
-
-  // Every clamp below keeps the rendered string inside worst_case(id) --
-  // see the note on that function. gs_snapshot.cpp rejects non-finite and
-  // non-numeric JSON but bounds no magnitude, so an unclamped air_pct of
-  // 1e300 would draw a ~300-character string past its own box and never be
-  // erased again.
-  switch (id) {
-    case GsBarField::kCh:
-      st.rgb = link;
-      // Our key file differs from the drone's (link pairing): no RCFs go
-      // out in this state, so this takes
-      // priority over the hop/scan suffixes below -- the channel number
-      // itself is irrelevant while the link can't be controlled. Gated on
-      // !stale: a frozen last-known key_mismatch from a dead sideport
-      // would otherwise paint a status the player can no longer vouch for.
-      if (snap.key_mismatch && !stale) {
-        st.text = "KEY?";
-        st.rgb = tok::kStatusCaution;
-        break;
-      }
-      // A drone at another RC version: the link cannot run, say so in the
-      // same slot. After the key check -- a stranger's drone is KEY?, never
-      // UPD? -- and stale-gated like it.
-      if (snap.version_mismatch && !stale) {
-        st.text = "UPD?";
-        st.rgb = tok::kStatusCaution;
-        break;
-      }
-      st.text = tag(gs_icon::kCh) +
-                (snap.channel ? ascii_int(std::clamp(*snap.channel, 0, 999)) : "--");
-      // In-flight channel hop takes priority over the boot-scan mark below --
-      // both share one suffix slot (worst_case() reserves exactly "(a)"'s
-      // width), and a hop mid-flight is the more actionable of the two for
-      // the pilot.
-      if (snap.hopped) {
-        st.text += "(h)";
-      } else if (snap.scan_auto) {
-        // radio.scan enabled on the GS: this channel may be a pick, not the
-        // configured home -- say so, in the bar's own plain-text idiom.
-        st.text += "(a)";
-      }
-      break;
-    case GsBarField::kMcs:
-      st.rgb = link;
-      if (snap.mcs) {
-        st.text = tag(gs_icon::kMcs) + ascii_int(std::clamp(*snap.mcs, 0, 9)) + "/" +
-                  (snap.bw ? ascii_int(std::clamp(*snap.bw, 20, 40)) : std::string("--"));
-      } else {
-        st.text = tag(gs_icon::kMcs) + "--";
-      }
-      break;
-    case GsBarField::kAir:
-      st.rgb = link;
-      st.text = tag(gs_icon::kAir) +
-                (snap.air_pct ? fmt_int(std::clamp(*snap.air_pct, 0.0, 100.0)) + "%" : "--");
-      break;
-    case GsBarField::kRssi:
-      st.rgb = link;
-      st.text = join_cards(gs_icon::kRssi, snap, /*snr=*/false);
-      break;
-    case GsBarField::kSnr:
-      st.rgb = link;
-      st.text = join_cards(gs_icon::kSnr, snap, /*snr=*/true);
-      break;
-    case GsBarField::kTemp:
-      // Drone SoC temperature off the 1 Hz Telem. Link-sourced, so it dims
-      // and holds while stale like its neighbours; the caution tint is
-      // gated on !stale for the same reason the fps cell's is (a frozen
-      // value must not keep claiming "hot"). One threshold only -- the
-      // palette has no third status colour (gs_layer.h, tok).
-      st.rgb = link;
-      if (snap.soc_temp_c) {
-        const int c = std::clamp(*snap.soc_temp_c, 0, 127);
-        st.text = tag(gs_icon::kTemp) + ascii_int(c);
-        if (c >= kTempCautionC && !stale) st.rgb = tok::kStatusCaution;
-      } else {
-        st.text = tag(gs_icon::kTemp) + "--";
-      }
-      break;
-    case GsBarField::kUplink: {
-      // drone.rcf via maburgs' UplinkDelivery. Link-sourced: dims and holds
-      // while the sideport is stale, and every tint is gated on !stale.
-      st.rgb = link;
-      const std::string pct =
-          snap.uplink_pct ? ascii_int(std::clamp(*snap.uplink_pct, 0, 100)) + "%" : "--";
-      switch (snap.uplink) {
-        case GsUplink::kNone:
-        case GsUplink::kWait:
-          st.text = tag(gs_icon::kUplink) + "--";
-          break;
-        case GsUplink::kOk:
-          st.text = tag(gs_icon::kUplink) + pct;
-          break;
-        case GsUplink::kLow:
-          st.text = tag(gs_icon::kUplink) + pct;
-          if (!stale) st.rgb = tok::kStatusCaution;
-          break;
-        case GsUplink::kDead:
-          // Whatever the window still holds, the drone has stopped hearing us.
-          st.text = tag(gs_icon::kUplink) + "0%";
-          if (!stale) st.rgb = tok::kStatusCritical;
-          break;
-        case GsUplink::kIdle:
-          // The GS is sending no RCFs: nothing to measure, not a fault.
-          st.text = tag(gs_icon::kUplink) + "--";
-          st.rgb = tok::kTextLabel;
-          break;
-        case GsUplink::kStale:
-          // The drone's Telem is old: hold the last figure, dimmed.
-          st.text = tag(gs_icon::kUplink) + pct;
-          st.rgb = tok::kTextLabel;
-          break;
-      }
-      break;
-    }
-    case GsBarField::kBitrate:
-      // Player-measured: AU bytes off the ring, not an encoder setpoint.
-      st.text = tag(gs_icon::kBitrate) + fmt_one_dp(std::clamp(ps.mbps, 0.0, 999.9));
-      break;
-    case GsBarField::kRes:
-      // The short form: decoded height plus "p" (1280x720 -> 720p). A 4:3
-      // mode reads the same as its 16:9 sibling (1440x1080 -> 1080p).
-      st.text = tag(gs_icon::kRes) +
-                ((ps.vid_w > 0 && ps.vid_h > 0)
-                     ? ascii_int(std::clamp(ps.vid_h, 0, 9999)) + "p"
-                     : "--");
-      break;
-    case GsBarField::kFps:
-      if (ps.rate_mismatch) {
-        // The drone's rate and the panel's are too far apart for the phase
-        // lock (rate_match.h): source/panel in caution. Both are
-        // player-measured, so the warning holds while the sideport is stale.
-        const double src = std::clamp(ps.src_hz, 0.0, 999.0);
-        const double pan = std::clamp(ps.panel_hz, 0.0, 999.0);
-        // Rates that round alike get a decimal on the source when it still
-        // fits the cell's 7 characters (59.7/60); at three digits it does
-        // not, and the tint alone says they differ (120/120).
-        std::string txt = fmt_int(src) + "/" + fmt_int(pan);
-        if (std::lround(src) == std::lround(pan)) {
-          const std::string dp = fmt_one_dp(src) + "/" + fmt_int(pan);
-          if (dp.size() <= 7) txt = dp;
-        }
-        st.text = tag(gs_icon::kFps) + txt;
-        st.rgb = tok::kStatusCaution;
-        break;
-      }
-      st.text = tag(gs_icon::kFps) + fmt_int(std::clamp(ps.fps, 0.0, 999.0));
-      // Low-power (pre-arm) mode: the rate is low on purpose. Caution
-      // tint, same text. The CELL is player-measured and so never dims --
-      // but the FLAG is link-sourced, so it is gated on !stale: once the
-      // sideport goes quiet, snap.low_power is the last value heard and
-      // may be arbitrarily old, and tinting a live, correct fps number
-      // from a frozen flag is exactly the "looks live" failure the
-      // staleness rule exists to prevent. Quiet sideport = no claim.
-      if (snap.low_power && !stale) st.rgb = tok::kStatusCaution;
-      // The phase lock gave up on a pair close enough to call a match (the
-      // steer cannot reach the panel): player-measured, so never gated.
-      if (ps.phase_oor) st.rgb = tok::kStatusCaution;
-      break;
-    case GsBarField::kJit:
-      st.text = tag(gs_icon::kJit) + fmt_one_dp(std::clamp(ps.jitter_ms, 0.0, 999.9));
-      break;
-    case GsBarField::kLat:
-      // p50 then p99. No ~ marker for the relative case: this line has no room for a
-      // qualifier, and lat_valid already gates the only state where the
-      // number would be a fabrication.
-      st.text = tag(gs_icon::kLat) +
-                (ps.lat_valid
-                     ? fmt_int(std::clamp((double)ps.lat_p50_e2e_ms, 0.0, 999.0)) + "/" +
-                           fmt_int(std::clamp((double)ps.lat_e2e_ms, 0.0, 999.0))
-                     : "--/--");
-      break;
-    case GsBarField::kLoss:
-      st.rgb = link;
-      st.text = tag(gs_icon::kLoss);
-      st.text += snap.pre_loss_pct
-                     ? fmt_one_dp(std::clamp(*snap.pre_loss_pct, 0.0, 100.0))
-                     : "--";
-      st.text += "/";
-      st.text += snap.post_loss_pct
-                     ? fmt_one_dp(std::clamp(*snap.post_loss_pct, 0.0, 100.0))
-                     : "--";
-      break;
-    case GsBarField::kRec: {
-      // Never dimmed -- the recorder is the player's own business and says
-      // nothing about the link.
-      const RecText t = rec_text(ps.rec);
-      st.text = t.text;
-      st.rgb = t.rgb;
-      st.aux = t.aux;
-      break;
-    }
-    case GsBarField::kCount:
-      break;
-  }
+  st.text = cv.bare ? cv.text : tag(icon_of(id)) + cv.text;
+  st.rgb = cv.rgb;
+  st.aux = cv.aux;
   return st;
 }
 
@@ -674,6 +734,46 @@ int GsCompactBar::repaint_intersecting(const DirtyRect* rects, size_t n,
 
 void GsCompactBar::invalidate() {
   for (Field& f : fields_) f.valid = false;
+}
+
+std::string gs_srt_line(const GsSnapshot& snap, bool stale, const GsPlayerState& ps) {
+  struct SrtSpec {
+    GsBarField id;
+    const char* label;
+    const char* unit;
+    bool link;  // from the stats feed, not measured by the player
+  };
+  static const SrtSpec kSpecs[] = {
+      {GsBarField::kCh,      "CH:",      "", true},
+      {GsBarField::kMcs,     "MCS:",     "", true},
+      {GsBarField::kAir,     "Air:",     "", true},
+      {GsBarField::kRssi,    "RSSI:",    "dBm", true},
+      {GsBarField::kSnr,     "SNR:",     "dB", true},
+      {GsBarField::kTemp,    "Temp:",    "C", true},
+      {GsBarField::kUplink,  "UL:",      "", true},
+      {GsBarField::kBitrate, "Bitrate:", "Mbps", false},
+      {GsBarField::kRes,     "Res:",     "", false},
+      {GsBarField::kFps,     "FPS:",     "", false},
+      {GsBarField::kJit,     "Jit:",     "ms", false},
+      {GsBarField::kLat,     "Delay:",   "ms", false},
+      {GsBarField::kLoss,    "Loss:",    "%", true},
+  };
+  std::string rows[2];
+  for (const SrtSpec& sp : kSpecs) {
+    const int r = GsCompactBar::row_of(sp.id);
+    if (r < 0 || r >= 2) continue;
+    if (!rows[r].empty()) rows[r].push_back(' ');
+    rows[r] += sp.label;
+    // The bar dims a stale link value; plain text cannot, so it drops it.
+    if (stale && sp.link) {
+      rows[r] += "--";
+      continue;
+    }
+    const CompactValue cv = format_compact_value(snap, stale, ps, sp.id);
+    rows[r] += cv.text;
+    if (cv.has_val && sp.unit[0] != '\0') rows[r] += sp.unit;
+  }
+  return rows[0] + "\n" + rows[1];
 }
 
 }  // namespace maburplay

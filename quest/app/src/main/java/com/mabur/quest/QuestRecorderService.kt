@@ -108,7 +108,7 @@ class QuestRecorderService : Service() {
     private fun buildNotification(): Notification {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("MaburXR Quest Recording")
-            .setContentText("Recording headset view to Oculus/VideoShots/MaburXR")
+            .setContentText("Recording headset view to Download/MaburXR")
             .setSmallIcon(android.R.drawable.presence_video_online)
             .setOngoing(true)
             .build()
