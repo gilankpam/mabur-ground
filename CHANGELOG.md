@@ -7,6 +7,50 @@ show: keep them short, `- ` bullets, no blank line inside the block. Use
 `###` headings inside a section. Releases before this file:
 https://github.com/gilankpam/mabur-ground/releases
 
+## v0.4.1
+
+A patch release: OSD and link-stats files beside raw recordings, several
+radios in the browser GS, and a Meta Quest app. Pairs with drone v0.4.x.
+
+### Highlights
+
+- **OSD and subtitle files with raw recordings.** With `[dvr] mode = "raw"`,
+  each `record-NNNN.mp4` gets a `.osd` (the FC's OSD, Walksnail / `msposd`
+  format) and a `.srt` (the GS bar's link and video figures as subtitles).
+  Burned recordings already have the OSD in the picture and get neither.
+  (#33, thanks @Lupinixx)
+  - Link figures read `--` while the stats feed is quiet.
+- **Browser GS: several radios at once.** It uses every USB card you grant,
+  plus a CPE510 relay ("USB + relay"), and keeps flying when one drops out.
+  It now runs the same link logic as the goggles GS. (#20-#29, #31)
+- **MaburXR, a ground station app for Meta Quest 2 / 3 / 3S.** USB-C radio or
+  CPE510 relay, passthrough and FPV focus views, recording, calibration and
+  drone updates. The signed APK is in the `snapshot` pre-release, not in this
+  release. (#16, #31, #33, thanks @Lupinixx)
+- **One debug-log folder per link session.** A drone or GS restart, or a link
+  loss of about 3 s or more, starts a new one. (#32)
+
+### Fixes
+
+- A USB card pulled at the wrong moment no longer crashes the GS. (#31)
+
+### Known limits
+
+- GS `.osd` files always say Betaflight in the header, so INAV and ArduPilot
+  glyphs can show wrong. The drone's own `.osd` has the right firmware.
+
+### Upgrading
+
+- GS: Firmware › Ground station › Check online (Stable). Drone v0.4.0 works;
+  v0.4.1 adds the `.osd` file on its SD card.
+- Release files now carry the version in their name only. Images from before
+  `gs-upgrade` need the versioned package by hand (`docs/gs-image.md`). (#30)
+
+**Changes**
+- Raw recordings get .osd and .srt files
+- Debug logs: one folder per link session
+- Fix: pulling a USB card could crash the GS
+
 ## v0.4.0
 
 A minor release: the GS keeps the drone's radio width on its ladder's.
