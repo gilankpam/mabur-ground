@@ -56,6 +56,19 @@ export default defineConfig(({ mode }) => {
         })],
     server: { headers: COI, host: true },
     preview: { headers: COI },
-    build: { outDir: isQuest ? QUEST_DIST : DIST, emptyOutDir: isQuest, assetsDir: 'assets', target: 'es2022' },
+    build: {
+      outDir: isQuest ? QUEST_DIST : DIST,
+      emptyOutDir: isQuest,
+      assetsDir: 'assets',
+      target: 'es2022',
+      ...(isQuest ? {} : {
+        rollupOptions: {
+          input: {
+            main: path.resolve(import.meta.dirname, 'index.html'),
+            render: path.resolve(import.meta.dirname, 'render.html'),
+          },
+        },
+      }),
+    },
   };
 });
