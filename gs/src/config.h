@@ -218,6 +218,9 @@ struct VideoCfg {
   // 500 ms stall-reset backstop; the config range enforces that.
   int frame_gap_timeout_max_ms = 150;
   int frame_lookahead = 8;
+  // SPIKE: give a holed enhance frame up this long after a later frame starts
+  // arriving, instead of after the gap timeout. 0 = off.
+  int enh_skip_ms = 0;
 };
 
 /// MSP DisplayPort OSD side-channel output: whole reassembled snapshots go

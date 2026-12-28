@@ -52,6 +52,10 @@ struct FrameStreamCfg {
                                  // long => self-reset (0 disables). Backstop
                                  // for a wedged emit cursor, e.g. a producer
                                  // restart whose discont signal was lost.
+  uint64_t enh_skip_ms = 0;      // SPIKE quick skip: an enhance frame (sid 1)
+                                 // with a hole is given up this long after a
+                                 // later frame starts arriving, and the rest
+                                 // of its group with it. 0 = off.
 };
 
 // Reassembles whole frames from raw wide UEP fragments across layers, orders
@@ -118,6 +122,10 @@ class FrameStream {
   uint64_t frames_dropped() const { return dropped_; }
   uint64_t bad_fragments() const { return bad_frags_; }
   uint64_t stall_resets() const { return stall_resets_; }
+  // Quick skip: holed or missing enhance frames given up early, and enhance
+  // frames dropped behind one because their reference is gone.
+  uint64_t enh_skipped() const { return enh_skipped_; }
+  uint64_t enh_group_dropped() const { return enh_group_dropped_; }
 
   // Slice salvage. salvaged is a subset
   // of frames_truncated(): the AU still finished with a hole.
@@ -174,6 +182,11 @@ class FrameStream {
   void try_emit(uint64_t now_ms);
   void finish(Slot& s, bool complete);
   bool lone(const Slot& s) const;
+  // True once a frame later than `s` has been arriving for enh_skip_ms.
+  bool overtaken(const Slot& s, uint64_t now_ms) const;
+  // True when the ids missing before `head` are all enhance frames, proven
+  // by the per-layer frag sequence.
+  bool gap_is_enhance(const Slot& head) const;
   uint64_t unwrap_id(uint16_t id, uint8_t flags, bool* rebased);
   void feed_params(Slot& s);
 
@@ -209,6 +222,10 @@ class FrameStream {
   uint64_t last_stall_log_ms_ = 0;
   uint64_t clean_ = 0, truncated_ = 0, dropped_ = 0, bad_frags_ = 0;
   uint64_t stall_resets_ = 0;
+  bool enh_broken_ = false;          // an enhance frame of this group was lost
+  bool have_fseq_[2] = {false, false};
+  uint16_t last_fseq_[2] = {0, 0};   // last finished frame's fseq per layer
+  uint64_t enh_skipped_ = 0, enh_group_dropped_ = 0;
   mabur::hevc::ParamTracker params_;   // SPS/PPS from complete parameter-set AUs
   uint64_t slice_salvaged_ = 0, slices_kept_ = 0, slices_filled_ = 0, slices_after_hole_ = 0;
   uint64_t slice_fallback_[kSliceFbCount] = {};

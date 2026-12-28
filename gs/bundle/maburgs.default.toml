@@ -171,6 +171,7 @@ half_life_samples = 600    # samples for old data to count half (600 = about 30 
 frame_gap_timeout_ms     = 50   # how long to wait for a missing piece of a frame
 frame_gap_timeout_max_ms = 100  # the same, upper limit at slow link rates
 frame_lookahead          = 8    # frames that may arrive ahead of a stuck one before it is given up
+enh_skip_ms              = 0    # SPIKE: ms before a holed enhance frame is given up once a later frame arrives; 0 = off
 
 # Flight-controller OSD relayed from the drone, forwarded to maburplay.
 [msp]

@@ -173,6 +173,8 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   // crc_ok gate: a corrupt body's peeked stream_id is untrustworthy, and
   // injecting on it would drop a randomly-misidentified stream.
   if (m.crc_ok && loss_sim_.should_drop(m.card_id, stream_id)) return;
+  if (m.crc_ok && loss_sim_.fade_drop(m.body.data(), m.body.size(), stream_id,
+                                      static_cast<int>(m.mcs), m.mono_us)) return;
 #endif
 
   ++c.frames;

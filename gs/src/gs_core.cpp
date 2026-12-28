@@ -995,6 +995,10 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                                 static_cast<unsigned long long>(fstream.frames_dropped()),
                                 static_cast<unsigned long long>(fstream.bad_fragments()),
                                 static_cast<unsigned long long>(fstream.stall_resets()));
+    if (cfg.video.enh_skip_ms > 0)
+      stats_line += maburgs::strf(" enhskip[skip/group]=%llu/%llu",
+                                  static_cast<unsigned long long>(fstream.enh_skipped()),
+                                  static_cast<unsigned long long>(fstream.enh_group_dropped()));
     // Only while a one-card scout is actually costing us sends.
     if (const uint64_t gated = chan.scout_gated_sends())
       stats_line += maburgs::strf(" scoutgate=%llu", static_cast<unsigned long long>(gated));

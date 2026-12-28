@@ -606,7 +606,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     const Value& r = j["video"];
     check_keys(r, "video",
                {"frame_gap_timeout_ms", "frame_gap_timeout_max_ms",
-                "frame_lookahead"});
+                "frame_lookahead", "enh_skip_ms"});
     c.video.frame_gap_timeout_ms = static_cast<int>(
         get_int(r, "frame_gap_timeout_ms", 50, 10, 1000, "video"));
     // Range top 400 keeps the ceiling under FrameStream's 500 ms
@@ -615,6 +615,8 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
         get_int(r, "frame_gap_timeout_max_ms", 150, 0, 400, "video"));
     c.video.frame_lookahead = static_cast<int>(
         get_int(r, "frame_lookahead", 8, 2, 64, "video"));
+    c.video.enh_skip_ms = static_cast<int>(
+        get_int(r, "enh_skip_ms", 0, 0, 100, "video"));
   }
 
   if (j.contains("msp")) {

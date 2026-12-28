@@ -145,7 +145,9 @@ void FrameStream::try_emit(uint64_t now_ms) {
         // Gap of whole frames before head. Skip only when the gap frame is
         // stale (timeout) or the pipeline has run ahead (lookahead). The
         // missing frame's sid is unknowable, so wait the slower stream out.
-        bool stale = now_ms >= head->first_ms + gap_ms_max();
+        const bool enh_gap = cfg_.enh_skip_ms && gap_is_enhance(*head);
+        bool stale = now_ms >= head->first_ms +
+                                   (enh_gap ? std::min(cfg_.enh_skip_ms, gap_ms_max()) : gap_ms_max());
         if (lone(*head)) {
           if (!stale) return;
           // Frames were emitted after this one arrived, so the stream is
@@ -162,11 +164,32 @@ void FrameStream::try_emit(uint64_t now_ms) {
           if (!stale && !ahead) return;
         }
         dropped_ += head->id64 - next_emit_id64_;
-        head->lat.skipped_before += static_cast<uint32_t>(head->id64 - next_emit_id64_);
+        // Nothing but its own group references a lost enhance frame: it must
+        // not count as a skipped AU, which asks the drone for an IDR.
+        if (enh_gap) {
+          enh_skipped_ += head->id64 - next_emit_id64_;
+          enh_broken_ = true;
+        } else {
+          head->lat.skipped_before += static_cast<uint32_t>(head->id64 - next_emit_id64_);
+        }
         next_emit_id64_ = head->id64;
       }
     }
     if (!have_next_emit_) { have_next_emit_ = true; next_emit_id64_ = head->id64; }
+
+    if (head->sid == 0) {
+      enh_broken_ = false;
+    } else if (enh_broken_ && !head->began) {
+      ++enh_group_dropped_;
+      ++dropped_;
+      const uint8_t sid = head->sid;
+      const uint16_t fseq = head->fseq;
+      if (sid <= 1) { have_fseq_[sid] = true; last_fseq_[sid] = fseq; }
+      next_emit_id64_ = head->id64 + 1;
+      stall_armed_ = false;
+      slots_.erase((static_cast<uint32_t>(sid) << 16) | fseq);
+      continue;
+    }
 
     if (!head->began) {
       head->began = true;
@@ -194,7 +217,9 @@ void FrameStream::try_emit(uint64_t now_ms) {
     // force-advance if the stream has run lookahead frames ahead.
     bool stale = now_ms >= head->last_progress_ms + frame_gap_ms(*head);
     bool ahead = max_known >= head->id64 + static_cast<uint64_t>(cfg_.lookahead);
-    if (stale || ahead) { finish(*head, false); continue; }
+    const bool skip = cfg_.enh_skip_ms && head->sid == 1 && overtaken(*head, now_ms);
+    if (skip && !stale && !ahead) ++enh_skipped_;
+    if (stale || ahead || skip) { finish(*head, false); continue; }
     return;
   }
 }
@@ -212,6 +237,23 @@ bool FrameStream::lone(const Slot& s) const {
         (t.id64 > s.id64 ? t.id64 - s.id64 : s.id64 - t.id64) <= la)
       return false;
   return true;
+}
+
+bool FrameStream::overtaken(const Slot& s, uint64_t now_ms) const {
+  for (const auto& [k, t] : slots_) {
+    // A later enhance frame may still lack its header; its fseq orders it.
+    const bool later = t.have_hdr ? t.id64 > s.id64
+                                  : t.sid == s.sid && static_cast<int16_t>(t.fseq - s.fseq) > 0;
+    if (later && now_ms >= t.first_ms + cfg_.enh_skip_ms) return true;
+  }
+  return false;
+}
+
+bool FrameStream::gap_is_enhance(const Slot& head) const {
+  if (head.sid > 1 || !have_fseq_[head.sid]) return false;
+  const uint64_t gap = head.id64 - next_emit_id64_;
+  const uint16_t own = static_cast<uint16_t>(head.fseq - last_fseq_[head.sid] - 1);
+  return head.sid == 0 ? own == 0 : own == gap;
 }
 
 void FrameStream::finish(Slot& s, bool complete) {
@@ -232,6 +274,9 @@ void FrameStream::finish(Slot& s, bool complete) {
   }
   cb_.end_frame(complete, s.lat);
   complete ? ++clean_ : ++truncated_;
+  // A salvaged picture is still a usable reference; a truncated one is not.
+  if (cfg_.enh_skip_ms && s.sid == 1 && !complete && !s.lat.slice.salvaged) enh_broken_ = true;
+  if (s.sid <= 1) { have_fseq_[s.sid] = true; last_fseq_[s.sid] = s.fseq; }
   next_emit_id64_ = s.id64 + 1;
   stall_armed_ = false;
   discont_seen_since_emit_ = false;
@@ -310,6 +355,8 @@ void FrameStream::reset() {
   in_discont_run_ = false;
   stall_armed_ = false;
   discont_seen_since_emit_ = false;
+  enh_broken_ = false;
+  have_fseq_[0] = have_fseq_[1] = false;
   // Also implied: have_id_base_ is cleared, so the next AU header rebases and
   // resets params_ again. Kept so reset() alone never leaves a stale SPS/PPS.
   params_.reset();
