@@ -129,6 +129,10 @@ void GsCore::send_control_frame(const maburgs::SlotFrame& f) {
   const bool ok = fronts[static_cast<size_t>(f.card)]->send_control(f.frame);
   if (f.stamp_rtt) {
     rtt_est.on_rcf_sent(f.seq, host.now_us());
+#ifdef MABUR_LOSS_SIM
+    host.log(maburgs::strf("rig rcf t=%llu held=%llu", static_cast<unsigned long long>(host.now_ms()),
+                           static_cast<unsigned long long>(host.now_ms() - f.offered_ms)));
+#endif
     uplink.on_rcf_sent(host.now_ms());
   }
   chan.note_sent(ok, f.stamp_rtt);
@@ -466,6 +470,15 @@ void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   if (maburgs::route_cal_body(cal_session, m.card_id, m.body.data(), m.body.size(),
                               cal_rssi_dbm, m.crc_ok, m.mono_us / 1000) != 0)
     return;
+#ifdef MABUR_LOSS_SIM
+  // BENCH RIG: when the drone's rate change reaches the air, by video body.
+  if (const int sid = m.crc_ok ? mabur::sbi_peek_stream_id(m.body.data(), m.body.size()) : -1;
+      (sid == 0 || sid == 1) && m.mcs != rig_mcs) {
+    host.log(maburgs::strf("rig mcs t=%llu %d->%d", static_cast<unsigned long long>(m.mono_us / 1000),
+                           rig_mcs, static_cast<int>(m.mcs)));
+    rig_mcs = m.mcs;
+  }
+#endif
   chan.on_rc_body(m.rx_channel);   // read by the rc sink inside on_rx_body()
   const bool video = m.crc_ok && maburgs::is_video_body(m.body.data(), m.body.size());
   if (video && m.rx_channel != 0) video_stamped = true;
@@ -800,6 +813,11 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
   // Held until a step reads it: the ladder decides once per feedback period.
   if (cfg.link.enh_lost_demote && fstream.enh_lost() != enh_lost_seen)
     last_health.s3_residual_loss = std::max(last_health.s3_residual_loss, 1e-3);
+  // One early decision per loss: the windows hold a loss long after it is new.
+  if (cfg.link.decide_on_loss)
+    last_health.decide_now =
+        (cfg.link.enh_lost_demote && fstream.enh_lost() != enh_lost_seen) ||
+        (last_health.residual_loss > 0.0 && !base_loss_seen);
   const maburgs::LinkHealth& health = last_health;
   // Loss episodes (fec.log): drained every tick whether or not the log is
   // open, so the decoder's closed-episode queue never fills. Stamped with
@@ -828,6 +846,7 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
     if (!out->is_disc) {
       lha.on_step_sent(agg);
       enh_lost_seen = fstream.enh_lost();
+      base_loss_seen = health.residual_loss > 0.0;
     }
     std::vector<maburgs::CardSnapshot> snaps;
     for (int i = 0; i < n_cards; ++i) {
@@ -1012,6 +1031,9 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       stats_line += maburgs::strf(" enhskip[skip/group]=%llu/%llu",
                                   static_cast<unsigned long long>(fstream.enh_skipped()),
                                   static_cast<unsigned long long>(fstream.enh_group_dropped()));
+    stats_line += maburgs::strf(" base[nacksaved/lost]=%llu/%llu",
+                                static_cast<unsigned long long>(fstream.base_nack_saved()),
+                                static_cast<unsigned long long>(fstream.base_lost()));
     // Only while a one-card scout is actually costing us sends.
     if (const uint64_t gated = chan.scout_gated_sends())
       stats_line += maburgs::strf(" scoutgate=%llu", static_cast<unsigned long long>(gated));

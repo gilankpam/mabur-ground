@@ -215,6 +215,10 @@ class GsCore {
   // export, for link.nack.fill_pps.
   mabur::NackTracker nack{cfg.link.nack};
   uint64_t enh_lost_seen = 0;   // fstream.enh_lost() at the last ladder step
+  bool base_loss_seen = false;  // base residual loss was standing at that step
+#ifdef MABUR_LOSS_SIM
+  int rig_mcs = -1;             // MCS of the newest video body, for the rig's log
+#endif
   bool nack_on = cfg.link.nack.enable;  // live: the link.nack.enable hook flips it
   // The vtx nonce the NACK counter belongs to. The drone accepts counter >
   // last under one vtx nonce and starts over only on a new one, so the GS

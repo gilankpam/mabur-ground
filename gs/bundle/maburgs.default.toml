@@ -86,6 +86,7 @@ starved_confirm_ms     = 300    # no video this long = fall to the most robust r
 # trouble earlier than the base layer.
 s3_demote              = true   # step down on enhance-layer loss too
 enh_lost_demote        = false  # SPIKE: step down as soon as an enhance frame is given up (needs video.enh_skip_ms)
+decide_on_loss         = false  # SPIKE: decide on a lost frame at once, not at the next feedback period
 s3_down_util           = 0.15   # enhance-layer loss level that triggers a step down
 s3_settle_ms           = 300    # ignore this check just after a rung change
 

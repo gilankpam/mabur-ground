@@ -160,6 +160,9 @@ struct LinkCfg {
   // SPIKE: a lost enhance frame steps the ladder down when the player gives it
   // up, not when its symbols leave fec.seq_horizon. Needs video.enh_skip_ms.
   bool enh_lost_demote = false;
+  // SPIKE: decide on a lost frame at once instead of at the next feedback
+  // period. The command still waits for its slot (rcf_slot.h).
+  bool decide_on_loss = false;
   // Static-link mode: when static_mcs >= 0 the adaptive controller is
   // bypassed entirely and every RCF commands exactly this MCS/FEC overhead
   // (HT, 20 MHz). Rendezvous/keep-alive/failsafe machinery is unaffected.

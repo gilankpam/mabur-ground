@@ -46,6 +46,7 @@ void FrameStream::push_fragment(uint8_t sid, const uint8_t* pkt, size_t len,
     s.have_seq_at_max = true;
   }
   s.last_arrival_ms = now_ms;
+  s.nacked |= arr.retx;
   if (arr.body_mono_us &&
       (s.lat.t_first_us == 0 || arr.body_mono_us < s.lat.t_first_us))
     s.lat.t_first_us = arr.body_mono_us;
@@ -276,6 +277,13 @@ void FrameStream::finish(Slot& s, bool complete) {
   cb_.end_frame(complete, s.lat);
   complete ? ++clean_ : ++truncated_;
   if (s.sid == 1 && !complete) ++enh_lost_;
+  if (s.sid == 0 && !complete) ++base_lost_;
+  if (s.sid == 0 && complete && s.nacked) {
+    ++base_nack_saved_;
+#ifdef MABUR_LOSS_SIM
+    log_(strf("rig nacksave t=%llu", static_cast<unsigned long long>(s.last_arrival_ms)));
+#endif
+  }
   // A salvaged picture is still a usable reference; a truncated one is not.
   if (cfg_.enh_skip_ms && s.sid == 1 && !complete && !s.lat.slice.salvaged) enh_broken_ = true;
   if (s.sid <= 1) { have_fseq_[s.sid] = true; last_fseq_[s.sid] = s.fseq; }

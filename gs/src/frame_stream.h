@@ -129,6 +129,10 @@ class FrameStream {
   // Enhance frames the air damaged beyond FEC, salvaged ones included, the
   // rest of a broken group not. Whole-frame losses only with enh_skip_ms.
   uint64_t enh_lost() const { return enh_lost_; }
+  // Base frames that played whole with a NACK retransmit among their
+  // fragments, and base frames that finished with a hole.
+  uint64_t base_nack_saved() const { return base_nack_saved_; }
+  uint64_t base_lost() const { return base_lost_; }
 
   // Slice salvage. salvaged is a subset
   // of frames_truncated(): the AU still finished with a hole.
@@ -153,6 +157,7 @@ class FrameStream {
     uint16_t fseq = 0;
     std::map<uint16_t, std::vector<uint8_t>> chunks;  // idx -> payload
     uint16_t count = 0;
+    bool nacked = false;              // a fragment came from a NACK retransmit
     bool have_hdr = false;          // fragment 0 seen
     mabur::framewire::FrameHdr hdr;
     uint64_t id64 = 0;              // unwrapped frame_id (valid iff have_hdr)
@@ -229,6 +234,7 @@ class FrameStream {
   bool have_fseq_[2] = {false, false};
   uint16_t last_fseq_[2] = {0, 0};   // last finished frame's fseq per layer
   uint64_t enh_skipped_ = 0, enh_group_dropped_ = 0, enh_lost_ = 0;
+  uint64_t base_nack_saved_ = 0, base_lost_ = 0;
   mabur::hevc::ParamTracker params_;   // SPS/PPS from complete parameter-set AUs
   uint64_t slice_salvaged_ = 0, slices_kept_ = 0, slices_filled_ = 0, slices_after_hole_ = 0;
   uint64_t slice_fallback_[kSliceFbCount] = {};

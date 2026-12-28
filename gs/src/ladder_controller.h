@@ -164,6 +164,9 @@ struct LinkHealth {
   // FEC blocks per radio packet behind the *_syms counts above: the floors
   // they are held against scale with it (block_limits.h).
   int blocks_per_packet = 1;
+  // SPIKE: a frame was just lost, do not sit out the rest of the feedback
+  // period before deciding (VrxController::step).
+  bool decide_now = false;
 };
 
 enum class CtlReason {
