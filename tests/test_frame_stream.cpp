@@ -201,6 +201,7 @@ TEST(quick_skip_drops_a_holed_enhance_group) {
   CHECK(cap.evs[5].lat.skipped_before == 0);
   CHECK(fs.enh_skipped() == 1);
   CHECK(fs.enh_group_dropped() == 3);
+  CHECK(fs.enh_lost() == 1);             // the ladder hears of the hit, not its fallout
 }
 
 // A wholly lost enhance frame is proven enhance by the frag sequence: short
@@ -224,6 +225,7 @@ TEST(quick_skip_tells_a_lost_enhance_from_a_lost_base) {
   fs.poll(72);
   REQUIRE(cap.evs.size() == 8);
   CHECK(cap.evs[7].lat.skipped_before == 0);
+  CHECK(fs.enh_lost() == 1);
   push(1, 5, 80);
   push(0, 6, 96, false);                 // a base is lost
   push(1, 7, 112);

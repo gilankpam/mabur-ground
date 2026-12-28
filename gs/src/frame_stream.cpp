@@ -168,6 +168,7 @@ void FrameStream::try_emit(uint64_t now_ms) {
         // not count as a skipped AU, which asks the drone for an IDR.
         if (enh_gap) {
           enh_skipped_ += head->id64 - next_emit_id64_;
+          enh_lost_ += head->id64 - next_emit_id64_;
           enh_broken_ = true;
         } else {
           head->lat.skipped_before += static_cast<uint32_t>(head->id64 - next_emit_id64_);
@@ -274,6 +275,7 @@ void FrameStream::finish(Slot& s, bool complete) {
   }
   cb_.end_frame(complete, s.lat);
   complete ? ++clean_ : ++truncated_;
+  if (s.sid == 1 && !complete) ++enh_lost_;
   // A salvaged picture is still a usable reference; a truncated one is not.
   if (cfg_.enh_skip_ms && s.sid == 1 && !complete && !s.lat.slice.salvaged) enh_broken_ = true;
   if (s.sid <= 1) { have_fseq_[s.sid] = true; last_fseq_[s.sid] = s.fseq; }

@@ -70,6 +70,9 @@ class GsCore {
   void begin_pass(uint64_t pass_ms);  // after the host's card lifecycle and LinkCard::tick
   void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us);
   void tick(uint64_t drained_ms, bool dump_now);  // drained_ms: the clock re-read after the drain
+  // A base frame has a hole and its NACK is timed from the silence behind it:
+  // the caller must not sleep through that moment.
+  bool base_hole_open() const;
   // Only when the exporter will emit: it takes the NACK and latency windows.
   void fill_stats(StatsInput& sin, uint64_t drained_ms);
   void shutdown();  // before the cards are stopped
@@ -211,6 +214,7 @@ class GsCore {
   // owned, like the decoder it reads. nack_interval_t0 = previous sideport
   // export, for link.nack.fill_pps.
   mabur::NackTracker nack{cfg.link.nack};
+  uint64_t enh_lost_seen = 0;   // fstream.enh_lost() at the last ladder step
   bool nack_on = cfg.link.nack.enable;  // live: the link.nack.enable hook flips it
   // The vtx nonce the NACK counter belongs to. The drone accepts counter >
   // last under one vtx nonce and starts over only on a new one, so the GS

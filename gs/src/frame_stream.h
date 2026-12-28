@@ -126,6 +126,9 @@ class FrameStream {
   // frames dropped behind one because their reference is gone.
   uint64_t enh_skipped() const { return enh_skipped_; }
   uint64_t enh_group_dropped() const { return enh_group_dropped_; }
+  // Enhance frames the air damaged beyond FEC, salvaged ones included, the
+  // rest of a broken group not. Whole-frame losses only with enh_skip_ms.
+  uint64_t enh_lost() const { return enh_lost_; }
 
   // Slice salvage. salvaged is a subset
   // of frames_truncated(): the AU still finished with a hole.
@@ -225,7 +228,7 @@ class FrameStream {
   bool enh_broken_ = false;          // an enhance frame of this group was lost
   bool have_fseq_[2] = {false, false};
   uint16_t last_fseq_[2] = {0, 0};   // last finished frame's fseq per layer
-  uint64_t enh_skipped_ = 0, enh_group_dropped_ = 0;
+  uint64_t enh_skipped_ = 0, enh_group_dropped_ = 0, enh_lost_ = 0;
   mabur::hevc::ParamTracker params_;   // SPS/PPS from complete parameter-set AUs
   uint64_t slice_salvaged_ = 0, slices_kept_ = 0, slices_filled_ = 0, slices_after_hole_ = 0;
   uint64_t slice_fallback_[kSliceFbCount] = {};

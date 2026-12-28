@@ -180,6 +180,8 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   ++c.frames;
   c.rx_bytes += m.body.size();
   c.last_frame_us = m.mono_us;
+  if (m.crc_ok && stream_id == 0) last_base_us_ = m.mono_us;
+  if (m.crc_ok && stream_id == 1) last_enh_us_ = m.mono_us;
 
   if (!m.crc_ok) {
     ++c.crc_fail;

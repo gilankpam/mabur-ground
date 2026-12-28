@@ -544,6 +544,11 @@ void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   }
 }
 
+bool GsCore::base_hole_open() const {
+  return nack_on && cfg.link.nack.frame_end_ms > 0 &&
+         (nack.outstanding() > 0 || fstream.tail_view(0).has_value());
+}
+
 void GsCore::tick(uint64_t drained_ms, bool dump_now) {
   // ---- link tick: reaches the process only through host and logs ----
   rx.update_gap(drained_ms);
@@ -585,6 +590,8 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       ni.util = [&] { return vrx.ctl().util(); };
       ni.down_util = vrx.ladder().down_util;
       ni.gap_timeout_ms = fstream.gap_ms(0);
+      ni.last_rx_ms = agg.last_base_us() / 1000;
+      ni.next_rx_ms = agg.last_enh_us() / 1000;
       if (auto n = nack.poll(drained_ms, ni)) {
         mabur::rc::TagCtx ctx = sctx;
         ctx.seq32 = n->counter;
@@ -790,6 +797,9 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                                                      vrx.ctl().probe_rung()});
   if (lh.probe_tail_ms) rcf_slot.set_probe_tail_ms(*lh.probe_tail_ms);
   last_health = lh.health;
+  // Held until a step reads it: the ladder decides once per feedback period.
+  if (cfg.link.enh_lost_demote && fstream.enh_lost() != enh_lost_seen)
+    last_health.s3_residual_loss = std::max(last_health.s3_residual_loss, 1e-3);
   const maburgs::LinkHealth& health = last_health;
   // Loss episodes (fec.log): drained every tick whether or not the log is
   // open, so the decoder's closed-episode queue never fills. Stamped with
@@ -815,7 +825,10 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
   if (auto out = vrx.step(now_ms, health)) {
     // Window boundary (window == RCF period): the starvation gate's
     // packet snapshot and the RF staleness snapshot, link_health.cpp.
-    if (!out->is_disc) lha.on_step_sent(agg);
+    if (!out->is_disc) {
+      lha.on_step_sent(agg);
+      enh_lost_seen = fstream.enh_lost();
+    }
     std::vector<maburgs::CardSnapshot> snaps;
     for (int i = 0; i < n_cards; ++i) {
       const auto& t = agg.card(i);

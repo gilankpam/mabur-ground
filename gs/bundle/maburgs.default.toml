@@ -85,6 +85,7 @@ starved_confirm_ms     = 300    # no video this long = fall to the most robust r
 # A second loss check on the droppable enhance-layer frames, which show
 # trouble earlier than the base layer.
 s3_demote              = true   # step down on enhance-layer loss too
+enh_lost_demote        = false  # SPIKE: step down as soon as an enhance frame is given up (needs video.enh_skip_ms)
 s3_down_util           = 0.15   # enhance-layer loss level that triggers a step down
 s3_settle_ms           = 300    # ignore this check just after a rung change
 
@@ -162,6 +163,7 @@ enable    = true
 repeat_ms = 16     # second request after this if still missing
 max_tries = 2      # requests per symbol; 0 = measure only, never ask
 min_lead_ms = 12   # do not ask when the answer could not arrive this long before the frame gives up
+frame_end_ms = 0   # SPIKE: ask this long after the base frame stops arriving; 0 = settle time after the hole
 
 # Per-rung link history shown in the stats (it does not steer the link).
 [link.rung_stats]

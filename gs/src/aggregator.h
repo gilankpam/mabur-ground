@@ -118,6 +118,9 @@ class Aggregator {
   Aggregator(const std::array<mabur::UepLayerCfg, 2>& layers,
              uint32_t seq_horizon, int n_cards, uint32_t arrival_guard = 0);
 
+  // Arrival of the newest intact base-layer (sid 0) body, any card. 0 = none.
+  uint64_t last_base_us() const { return last_base_us_; }
+  uint64_t last_enh_us() const { return last_enh_us_; }   // the same for sid 1
   void set_frag_sink(FragSink s) { frag_sink_ = std::move(s); }
   void set_rc_sink(RcSink s) { rc_sink_ = std::move(s); }
   void set_msp_sink(MspSink s) { msp_sink_ = std::move(s); }
@@ -152,6 +155,7 @@ class Aggregator {
   std::function<void(const std::string&)> gaplog_;
   mabur::UepDecoder dec_;
   int blocks_;
+  uint64_t last_base_us_ = 0, last_enh_us_ = 0;
 #ifdef MABUR_LOSS_SIM
   LossSim loss_sim_;
 #endif

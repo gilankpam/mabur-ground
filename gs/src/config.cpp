@@ -378,7 +378,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
                 "ladder", "max_mcs", "down_util", "up_util", "confirm_ms",
                 "clean_ms", "probation_ms", "penalty_base_ms", "penalty_max_ms",
                 "hold_after_down_ms", "min_between_changes_ms", "feedback_timeout_ms",
-                "starved_confirm_ms", "s3_demote", "s3_down_util",
+                "starved_confirm_ms", "s3_demote", "enh_lost_demote", "s3_down_util",
                 "s3_settle_ms",
                 "rung_stats", "fade", "probe",
                 "rcf_slot_hold_ms",
@@ -512,6 +512,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     // get_bool reports its own default when absent (no wrapping "section"
     // to collapse -- s3_demote is a single scalar, not a sub-table).
     lc.s3_demote = get_bool(r, "s3_demote", lc.s3_demote, "link");
+    c.link.enh_lost_demote = get_bool(r, "enh_lost_demote", false, "link");
     if (r.contains("s3_down_util"))
       lc.s3_down_util = get_num(r, "s3_down_util", 0.35, 0.01, 2.0, "link");
     else
