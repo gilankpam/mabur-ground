@@ -101,10 +101,16 @@ blocks for each FEC block in a packet, so always 48 packets
 (`gs/src/block_limits.h`). An old config file that still sets it starts, and
 the startup line `config: <n> old key(s) ignored` names the key. To see the
 value in use, find the log line `fec: the drone sends <n> block(s) per
-packet`: 1, 2 or 4 blocks mean a guard of 48, 96 or 192 (guard sweep, at 4
+packet`: 1, 2 or 4 blocks mean a guard of 48, 96 or 192; no such line means 1
+block, a guard of 48 (guard sweep, at 4
 blocks per packet:
 [`docs/findings/2026-09-23-cca-on.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-09-23-cca-on.md)). To read real air loss use
 `streams[*].recovered` + `abandoned` per second, or `fec.log`.
+
+Block and symbol counts (`fec.log`, `ctl.log`, `probe.log`, the sideport)
+are in FEC blocks, so at the default of 1 block per packet they are 4x lower
+than in recordings made before the block size followed the drone
+([`docs/data-provenance.md`](https://github.com/gilankpam/mabur/blob/master/docs/data-provenance.md)).
 
 ### `link.streams[]` — per-layer FEC, arrival accounting, salvage
 
@@ -1364,7 +1370,7 @@ all.
   with `bitrate_max_kbps` set, and drives the GS loss-sim rig above
   through three steps (`sched.py`: `clean`, `l2b1`, `l5b3`) while
   snapshotting the drone's per-thread CPU (`snap.sh`); `analyze.py OUTDIR
-  SESSROOT` reads `au.log`/`frame.log` per arm x step and prints
+  SESSROOT [BLOCK_BYTES]` reads `au.log`/`frame.log` per arm x step and prints
   completion-excess percentiles, truncation, display e2e and per-thread
   CPU. `build-losssim-arm64.sh` cross-builds the musl-static
   `maburgs-losssim` these runs need.

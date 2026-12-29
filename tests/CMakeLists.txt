@@ -334,6 +334,10 @@ add_test(NAME test_gs_core_boundary
 if(TARGET maburd)
   add_test(NAME gs_e2e COMMAND bash ${PROJECT_SOURCE_DIR}/tests/integration/run_gs_e2e.sh)
   set_tests_properties(gs_e2e PROPERTIES ENVIRONMENT "BUILD=${CMAKE_BINARY_DIR};MABURD=$<TARGET_FILE:maburd>;MABUR_DIR=${MABUR_DIR}")
+  foreach(n 2 4)
+    add_test(NAME gs_e2e_${n}blk COMMAND bash ${PROJECT_SOURCE_DIR}/tests/integration/run_gs_e2e.sh)
+    set_tests_properties(gs_e2e_${n}blk PROPERTIES ENVIRONMENT "BUILD=${CMAKE_BINARY_DIR};MABURD=$<TARGET_FILE:maburd>;MABUR_DIR=${MABUR_DIR};BLOCKS_PER_PACKET=${n}")
+  endforeach()
   # The real run_radio loop against a fake relay. Serial: it binds the
   # daemon's fixed loopback control ports 8400-8402.
   add_test(NAME gs_relay_e2e
@@ -358,6 +362,11 @@ if(TARGET maburd)
   add_test(NAME gs_au_e2e COMMAND bash ${PROJECT_SOURCE_DIR}/tests/integration/run_gs_au_e2e.sh)
   set_tests_properties(gs_au_e2e PROPERTIES
     ENVIRONMENT "BUILD=${CMAKE_BINARY_DIR};MABURD=$<TARGET_FILE:maburd>;MABUR_DIR=${MABUR_DIR}")
+  foreach(n 2 4)
+    add_test(NAME gs_au_e2e_${n}blk COMMAND bash ${PROJECT_SOURCE_DIR}/tests/integration/run_gs_au_e2e.sh)
+    set_tests_properties(gs_au_e2e_${n}blk PROPERTIES
+      ENVIRONMENT "BUILD=${CMAKE_BINARY_DIR};MABURD=$<TARGET_FILE:maburd>;MABUR_DIR=${MABUR_DIR};BLOCKS_PER_PACKET=${n}")
+  endforeach()
   add_test(NAME player_e2e COMMAND bash ${PROJECT_SOURCE_DIR}/tests/integration/run_player_e2e.sh)
   set_tests_properties(player_e2e PROPERTIES
     ENVIRONMENT "BUILD=${CMAKE_BINARY_DIR};MABURD=$<TARGET_FILE:maburd>;MABUR_DIR=${MABUR_DIR}")

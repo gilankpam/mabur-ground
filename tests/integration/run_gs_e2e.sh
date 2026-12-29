@@ -11,6 +11,15 @@ GSCFG=gs/bundle/maburgs.default.toml
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
+# BLOCKS_PER_PACKET=2|4 runs the same checks against a drone set to that many
+# FEC blocks per packet (the GS has no setting for it: it follows the drone).
+DRONE_CFG="${DRONE_CFG:-$MABUR_DIR/bundle/mabur.default.toml}"
+BLOCKS=${BLOCKS_PER_PACKET:-1}
+if [ "$BLOCKS" != 1 ]; then
+  { cat "$DRONE_CFG"; printf '\n[fec]\nblocks_per_packet = %s\n' "$BLOCKS"; } > "$TMP/drone.toml"
+  DRONE_CFG="$TMP/drone.toml"
+fi
+
 # RCF delivered after frame 1 (same trick as run_host_e2e.sh). 2-stream
 # space: the fixture alternates
 # TRAIL_R/TRAIL_N on its 12 P frames, so classify_frame routes 6 of them to
@@ -27,8 +36,9 @@ w = pack_rcf(1, encode_profile(4, 20), 25, 25)
 with open(sys.argv[1], "wb") as f:
     f.write(struct.pack("<II", 1, len(w))); f.write(w)
 EOF
-"$MABURD" -c "$MABUR_DIR/bundle/mabur.default.toml" --dry-run --in "$FIX" \
+"$MABURD" -c "$DRONE_CFG" --dry-run --in "$FIX" \
   --out "$TMP/frames.bin" --rc-in "$TMP/rc.bin"
+python3 tests/integration/verify_blocks.py "$TMP/frames.bin" "$BLOCKS"
 
 # maburgs captures each reassembled AU via --out-aus (PR C: the RTP output
 # is gone), so verify_aus.py compares NAL lists against the fixture frames.

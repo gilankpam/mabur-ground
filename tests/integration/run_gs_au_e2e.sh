@@ -10,6 +10,15 @@ FIX=tests/fixtures/frame_stream.bin
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
+# BLOCKS_PER_PACKET=2|4 runs the same checks against a drone set to that many
+# FEC blocks per packet (the GS has no setting for it: it follows the drone).
+DRONE_CFG="${DRONE_CFG:-$MABUR_DIR/bundle/mabur.default.toml}"
+BLOCKS=${BLOCKS_PER_PACKET:-1}
+if [ "$BLOCKS" != 1 ]; then
+  { cat "$DRONE_CFG"; printf '\n[fec]\nblocks_per_packet = %s\n' "$BLOCKS"; } > "$TMP/drone.toml"
+  DRONE_CFG="$TMP/drone.toml"
+fi
+
 # RCF delivered after frame 1 (same trick as run_host_e2e.sh / run_gs_e2e.sh):
 # the fixture alternates TRAIL_R/TRAIL_N on its 12 P frames (2-stream
 # space), so without an RCF the boot MAX_RANGE
@@ -27,8 +36,9 @@ with open(sys.argv[1], "wb") as f:
 EOF
 
 echo "== fixture -> maburd bodies -> maburgs -> AU ring must be byte-exact =="
-"$MABURD" -c "$MABUR_DIR/bundle/mabur.default.toml" --dry-run --in "$FIX" --out "$TMP/bodies.bin" \
+"$MABURD" -c "$DRONE_CFG" --dry-run --in "$FIX" --out "$TMP/bodies.bin" \
   --rc-in "$TMP/rc.bin"
+python3 tests/integration/verify_blocks.py "$TMP/bodies.bin" "$BLOCKS"
 
 # The au_ring paths are REWRITTEN to this run's temp dir -- the bundle
 # sets every knob explicitly, including path/socket, so appending a second
