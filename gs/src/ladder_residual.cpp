@@ -18,7 +18,7 @@ namespace maburgs {
 // pure seq arithmetic over a span and cannot be fooled by arrival order.
 //
 // The trade is detection lag: a lost symbol is booked only once the horizon
-// passes it (seq_horizon 512 at ~6.4k sym/s is ~80 ms), where the packet
+// passes it (BlockLimits::seq_horizon, 128 packets), where the packet
 // measure fired on the next forward gap. The ENH layer's demote path has
 // always accepted exactly this (see s3_resid_cur in gs/src/link_health.cpp).
 //

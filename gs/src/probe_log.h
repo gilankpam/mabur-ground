@@ -20,7 +20,7 @@ namespace maburgs {
 // Record format is LOCKED (tests/test_probe_log.cpp depends on the exact
 // byte layout):
 //
-//   probelog 3 bpb=<bpb>                                     # first line, and again on a new bpb
+//   probelog 3 bpb=<bpb>                                     # first line; again before a new bpb's first row
 //   <t_ms> <seq> <mcs> <bw> <enh_fid> <blocks_ok> <card_mask> <snr0> <snr1>
 //     <evm0> <evm1> <first_ms>                               # one row per finalized body
 //
@@ -61,10 +61,11 @@ class ProbeLog {
 
   bool ok() const { return s_ != LogWriter::kBadStream; }
   // The drone's blocks per packet changed: the rows from here on, and any
-  // later file, stand under a header that says so. No-op at the same count.
+  // later file, stand under a header that says so. Writes nothing itself: two
+  // drones in range can switch the count on every packet.
   void set_bpb(int bpb);
   // Session rotation: same file name under a new session directory.
-  void rotate(const std::string& dir) { w_.reopen(s_, dir); }
+  void rotate(const std::string& dir);
   const std::string& path() const { return w_.path(s_); }
 
   void row(double t_ms, uint32_t seq, int mcs, int bw, uint16_t enh_fid,
@@ -73,7 +74,8 @@ class ProbeLog {
 
  private:
   LogWriter& w_;
-  int bpb_;
+  int bpb_;         // the count of the next row
+  int header_bpb_;  // the count of the last header written
   LogWriter::Stream s_;
 };
 

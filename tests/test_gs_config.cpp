@@ -126,41 +126,63 @@ TEST(errors_are_fail_fast) {
   CHECK(threw);  // zero cards is a config error
 }
 
-TEST(fec_symbol_size_array_per_layer) {
-  auto cfg = maburgs::load_config(
-      write_tmp("[fec]\nsymbol_size = [164, 1312]\n"));
-  auto layers = cfg.uep_layers();
-  CHECK(layers[0].fec.symbol_size == 164);
-  CHECK(layers[1].fec.symbol_size == 1312);
+// The settings that count FEC blocks follow the drone now: a file that still
+// carries them starts, and they set nothing.
+TEST(old_block_keys_start_and_do_nothing) {
+  const auto c = maburgs::load_config(write_tmp(
+      "[fec]\nsymbol_size = 332\nseq_horizon = 16\n"
+      "[link]\narrival_guard_syms = 9999\ns3_min_syms = 0\n"
+      "[link.probe]\nmin_syms = 40\n"
+      "[link.nack]\nenable = true\nlookback = 9000\n"));
+  CHECK(c.ignored_keys == std::vector<std::string>({
+      "fec.symbol_size", "fec.seq_horizon", "link.arrival_guard_syms",
+      "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback"}));
+  CHECK(c.link.nack.enable);
 }
 
-TEST(fec_symbol_size_scalar_fans_out) {
-  auto cfg = maburgs::load_config(write_tmp("[fec]\nsymbol_size = 328\n"));
-  auto layers = cfg.uep_layers();
-  for (int s = 0; s < 2; ++s) CHECK(layers[(size_t)s].fec.symbol_size == 328);
-}
-
-TEST(fec_symbol_size_bounds) {
-  bool threw = false;
-  try {
-    maburgs::load_config(
-        write_tmp("[fec]\nsymbol_size = [164, 1600]\n"));
-  } catch (const std::exception&) { threw = true; }
-  CHECK(threw);  // 1600 > 1500 upper bound
-}
-
-// 2-stream config (airtime-balance-uep): a 4-entry symbol_size array is no
-// longer a valid shape and must fail parse with a specific message, not
-// silently truncate or index out of bounds.
-TEST(fec_symbol_size_wrong_length_rejected) {
-  bool threw = false;
-  try {
-    maburgs::load_config(
-        write_tmp("[fec]\nsymbol_size = [164, 1312, 1312, 1312]\n"));
-  } catch (const std::exception& e) {
-    threw = std::string(e.what()).find("array must have 2 ints") != std::string::npos;
+TEST(old_block_keys_take_any_value_and_type) {
+  for (const char* v : {"0", "-5", "0.5", "true", "\"x\"", "[]", "[332, 332]"}) {
+    const std::string set = std::string(" = ") + v + "\n";
+    const auto c = maburgs::load_config(write_tmp(
+        "[fec]\nsymbol_size" + set + "seq_horizon" + set + "[link]\narrival_guard_syms" + set +
+        "s3_min_syms" + set + "[link.probe]\nmin_syms" + set + "[link.nack]\nlookback" + set));
+    CHECK(c.ignored_keys.size() == 6);
   }
-  CHECK(threw);
+}
+
+TEST(old_block_keys_are_named_in_file_order) {
+  const auto c = maburgs::load_config(write_tmp(
+      "[link.nack]\nlookback = 256\n[link]\ns3_min_syms = 50\n[fec]\nseq_horizon = 512\n"));
+  CHECK(c.ignored_keys == std::vector<std::string>({
+      "link.nack.lookback", "link.s3_min_syms", "fec.seq_horizon"}));
+}
+
+// Absent is the normal case, so neither the keys nor the section they leave
+// empty may show up as something the file forgot to set.
+TEST(old_block_keys_are_never_reported_as_defaulted) {
+  for (const char* text : {"", "[fec]\n[link]\n[link.probe]\n[link.nack]\n"}) {
+    std::vector<std::string> defaulted;
+    CHECK(maburgs::load_config(write_tmp(text), &defaulted).ignored_keys.empty());
+    for (const std::string& d : defaulted)
+      for (const char* k : {"fec", "arrival_guard_syms", "min_syms", "lookback"})
+        CHECK(d.find(k) == std::string::npos);
+  }
+}
+
+TEST(shipped_config_ignores_nothing) {
+  CHECK(maburgs::load_config(MABUR_GS_BUNDLE_DIR "/maburgs.default.toml").ignored_keys.empty());
+}
+
+// An old name is ignored in its own section only; anything else is a typo.
+TEST(other_unknown_fec_keys_still_fail) {
+  for (const auto& [text, name] : {std::pair<const char*, const char*>{"[fec]\nwindow = 64\n", "fec.window"},
+                                   {"[fec]\nlookback = 256\n", "fec.lookback"},
+                                   {"[link]\nsymbol_size = 332\n", "link.symbol_size"}}) {
+    std::string msg;
+    try { maburgs::load_config(write_tmp(text)); } catch (const std::exception& e) { msg = e.what(); }
+    CHECK(msg.find(name) != std::string::npos);
+    CHECK(msg.find("unknown key") != std::string::npos);
+  }
 }
 
 TEST(tx_card_validates_against_an_explicit_card_list_only) {
@@ -313,15 +335,14 @@ TEST(out_entry_missing_a_port_is_rejected) {
 }
 
 // Software NACK: [link.nack] is optional and absent = off; the spike's
-// settle_ms knob is gone (settle is adaptive), and lookback is range-checked
-// but sets nothing.
+// settle_ms knob is gone (settle is adaptive).
 TEST(link_nack_section_parses_and_defaults_off) {
   auto off = maburgs::load_config(write_tmp(""));
   CHECK(!off.link.nack.enable &&
         off.link.nack.repeat_ms == 16 && off.link.nack.max_tries == 2);
   CHECK(off.link.nack.min_lead_ms == 12);
   auto on = maburgs::load_config(write_tmp(
-      "[link.nack]\nenable = true\nlookback = 128\nrepeat_ms = 20\nmax_tries = 1\nmin_lead_ms = 8\n"));
+      "[link.nack]\nenable = true\nrepeat_ms = 20\nmax_tries = 1\nmin_lead_ms = 8\n"));
   CHECK(on.link.nack.enable &&
         on.link.nack.repeat_ms == 20 && on.link.nack.max_tries == 1);
   CHECK(on.link.nack.min_lead_ms == 8);
@@ -331,11 +352,6 @@ TEST(link_nack_section_parses_and_defaults_off) {
   bool threw = false;
   try { maburgs::load_config(write_tmp("[link.nack]\nsettle_ms = 5\n")); } catch (const std::exception&) { threw = true; }
   CHECK(threw);   // the spike's knob is gone; settle is adaptive
-  threw = false;
-  try { maburgs::load_config(write_tmp("[link.nack]\nlookback = 7\n")); } catch (const std::exception&) { threw = true; }
-  CHECK(threw);
-  // Past fec.seq_horizon (512 default) is fine: neither key sizes the lookback.
-  maburgs::load_config(write_tmp("[link.nack]\nlookback = 600\n"));
 }
 
 TEST(nack_disabled_sends_nothing) {
@@ -424,17 +440,15 @@ TEST(gs_load_config_errors_carry_file_and_line) {
   CHECK(msg.find(".toml:3:") != std::string::npos);
 }
 
-// Five keys were once guarded by a bare `if (contains(...))` with no `get_*`
+// Four keys were once guarded by a bare `if (contains(...))` with no `get_*`
 // call and no `else note_default`, so their absence silently vanished from the
-// defaulted-key report -- fec.symbol_size, radio.cards, link.ladder (all
-// reported by the drone's equivalent parse_radio/parse_fec), plus the two
+// defaulted-key report -- radio.cards, link.ladder, plus the two
 // sentinel-guarded keys link.s3_down_util and link.probe.max_util (whose guard
 // must stay: an absent value resolves to link.down_util, not to get_num's own
 // default).
 TEST(gs_load_config_reports_previously_invisible_defaults) {
   const std::string path = write_tmp(
       "[radio]\n"
-      "\n[fec]\nseq_horizon = 512\n"
       "\n[link]\ndown_util = 0.4\n"
       "\n[link.probe]\nenable = true\n");
   std::vector<std::string> defaulted;
@@ -442,11 +456,10 @@ TEST(gs_load_config_reports_previously_invisible_defaults) {
   CHECK(cfg.radio.auto_scan == true);
   CHECK(cfg.link.ladder_cfg.ladder.size() == 6);
 
-  bool saw_cards = false, saw_symbol_size = false, saw_ladder = false,
+  bool saw_cards = false, saw_ladder = false,
        saw_s3_down_util = false, saw_probe_max_util = false;
   for (const std::string& d : defaulted) {
     if (d == "radio.cards=(auto-scan)") saw_cards = true;
-    if (d == "fec.symbol_size=64") saw_symbol_size = true;
     if (d == "link.ladder=(6 default rungs)") saw_ladder = true;
     if (d == "link.s3_down_util=(defaults to link.down_util)") saw_s3_down_util = true;
     if (d == "link.probe.max_util=(defaults to link.down_util)") saw_probe_max_util = true;
@@ -458,7 +471,6 @@ TEST(gs_load_config_reports_previously_invisible_defaults) {
       CHECK(d.find("0.35") == std::string::npos);
   }
   CHECK(saw_cards);
-  CHECK(saw_symbol_size);
   CHECK(saw_ladder);
   CHECK(saw_s3_down_util);
   CHECK(saw_probe_max_util);
@@ -1272,16 +1284,6 @@ TEST(rcf_slot_hold_explicit_and_zero_parse) {
   CHECK(b.link.rcf_slot_hold_ms == 0);
 }
 
-// --- link.arrival_guard_syms (cca-on) ---------------------------------------
-TEST(arrival_guard_defaults_and_parses) {
-  CHECK(maburgs::load_config(write_tmp("")).link.arrival_guard_syms == 192);
-  CHECK(maburgs::load_config(write_tmp("[link]\narrival_guard_syms = 96\n")).link.arrival_guard_syms == 96);
-  bool threw = false;
-  try { maburgs::load_config(write_tmp("[link]\narrival_guard_syms = 8\n")); }
-  catch (const std::runtime_error& e) { threw = std::string(e.what()).find("link.arrival_guard_syms") != std::string::npos; }
-  CHECK(threw);
-}
-
 // --- link.probe block -------------------------------------------------------
 TEST(probe_block_defaults) {
   auto c = maburgs::load_config(write_tmp(""));
@@ -1293,20 +1295,14 @@ TEST(probe_block_defaults) {
 
 TEST(probe_block_parses_and_bounds) {
   auto c = maburgs::load_config(write_tmp(
-      "[link]\ns3_min_syms = 30\n"
-      "\n[link.probe]\nenable = false\nrung_offset = 2\nclean_bodies = 180\n"
-      "max_util = 0.4\nmin_syms = 20\nsilence_ms = 800\npin_mcs = 5\n"));
+      "[link.probe]\nenable = false\nrung_offset = 2\nclean_bodies = 180\n"
+      "max_util = 0.4\nsilence_ms = 800\npin_mcs = 5\n"));
   const auto& p = c.link.ladder_cfg.probe;
   CHECK(!p.enable); CHECK(p.rung_offset == 2); CHECK(p.clean_bodies == 180);
   CHECK(std::abs(p.max_util - 0.4) < 1e-9);
   CHECK(p.silence_ms == 800); CHECK(p.pin_mcs == 5);
   bool threw = false;
   try { maburgs::load_config(write_tmp("[link.probe]\nrung_offset = 0\n")); }
-  catch (const std::exception&) { threw = true; }
-  CHECK(threw);
-  // link.probe.min_syms sets nothing but is still range-checked.
-  threw = false;
-  try { maburgs::load_config(write_tmp("[link.probe]\nmin_syms = 0\n")); }
   catch (const std::exception&) { threw = true; }
   CHECK(threw);
   // clean_bodies is bounded [10, 100000]: fewer than 10 bodies is no
@@ -1336,16 +1332,6 @@ TEST(old_flat_probe_keys_fail_boot) {
     bool threw = false;
     try { maburgs::load_config(write_tmp(std::string("[link]\n") + k + " = 1\n")); }
     catch (const std::exception& e) { threw = std::string(e.what()).find(k) != std::string::npos; }
-    CHECK(threw);
-  }
-}
-
-// s3_min_syms sets nothing but is still range-checked.
-TEST(s3_min_syms_rejects_non_positive) {
-  for (const char* v : {"0", "-5"}) {
-    bool threw = false;
-    try { maburgs::load_config(write_tmp(std::string("[link]\ns3_min_syms = ") + v + "\n")); }
-    catch (const std::exception& e) { threw = std::string(e.what()).find("s3_min_syms") != std::string::npos; }
     CHECK(threw);
   }
 }

@@ -93,11 +93,16 @@ player's GS OSD (:8302), `tools/flightreport.py` (over `flight.jsonl`).
 in one window; `link.ctl.pre_fec_loss` is the base-only sample the ladder
 acted on, and the player reads it only as the fallback for a null pooled
 window (`gs/player/src/gs_snapshot.cpp`). Booked missing means: a seq
-counts missing once a later seq arrives `link.arrival_guard_syms` ahead of
-it, and a symbol heard after that counts `streams[*].arr_late` and is never
+counts missing once a later seq arrives one arrival guard ahead of it, and
+a symbol heard after that counts `streams[*].arr_late` and is never
 un-booked. The drone's parallel USB TX pool reorders bodies on air, so a
-short guard reads reorder as loss; the shipped guard is 192
-(`gs/bundle/maburgs.default.toml`; guard sweep:
+short guard reads reorder as loss. The guard is not a setting: it is 48
+blocks for each FEC block in a packet, so always 48 packets
+(`gs/src/block_limits.h`). An old config file that still sets it starts, and
+the startup line `config: <n> old key(s) ignored` names the key. To see the
+value in use, find the log line `fec: the drone sends <n> block(s) per
+packet`: 1, 2 or 4 blocks mean a guard of 48, 96 or 192 (guard sweep, at 4
+blocks per packet:
 [`docs/findings/2026-09-23-cca-on.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-09-23-cca-on.md)). To read real air loss use
 `streams[*].recovered` + `abandoned` per second, or `fec.log`.
 
@@ -609,9 +614,9 @@ an "s3-settle-refire canary" (demotes landing 300–360 ms after an
 One row per finalized received probe body — roughly one per AU, far denser
 than the ctl log's `S` lines (`gs/src/probe_log.h`). Header
 `probelog 3 bpb=<bpb>` — the drone's FEC blocks per packet (1, 2 or 4),
-which a drone restart can change, so the line is written again on a change
-and a row's `blocks_ok` is out of the `bpb` of the last header above it —
-then
+which a drone restart can change, so the line is written again before the
+first row at a new count and a row's `blocks_ok` is out of the `bpb` of the
+last header above it — then
 `<t_ms> <seq> <mcs> <bw> <enh_fid> <blocks_ok> <card_mask> <snr_c0> <snr_c1> <evm_c0> <evm_c1> <first_ms>`.
 `t_ms` is the finalize tick (~10 ms coarse), `first_ms` the radio's arrival
 stamp of the body's first sight on any card (mono ms to 3 decimals, same

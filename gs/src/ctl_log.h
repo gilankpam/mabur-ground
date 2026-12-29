@@ -125,9 +125,9 @@ namespace maburgs {
 //    leftover from the 4-stream era. The S line still logs the pooled view,
 //    so an E line with reason=residual can now fire on a rung whose logged
 //    resid is diluted by clean enh traffic.
-//  - v9 loss is booked ~80 ms later than v8's: a symbol counts abandoned
-//    only once the sliding-window horizon passes it (seq_horizon 512 at
-//    ~6.4k sym/s), where the packet measure fired on the next forward gap.
+//  - v9 loss is booked later than v8's: a symbol counts abandoned only once
+//    the sliding-window horizon passes it (BlockLimits::seq_horizon, 128
+//    packets), where the packet measure fired on the next forward gap.
 //  - The `suppressed` sideport counter (link.attrib.suppressed) is GONE --
 //    it counted windows where the packet-level total and attributed views
 //    disagreed, which is not a question v9 can ask.

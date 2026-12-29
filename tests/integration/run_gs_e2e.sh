@@ -43,6 +43,14 @@ python3 tests/integration/verify_aus.py "$TMP/aus0.bin" "$FIX" --require-all \
   --min-stream0 1.0 --min-stream1 1.0
 grep -qE 'refresh_requests=0$' "$TMP/clean.err" || { echo "clean replay must not ask for a refresh"; cat "$TMP/clean.err"; exit 1; }
 
+echo "== an old config with block-counted keys still starts and names them once =="
+{ printf '[fec]\nsymbol_size = 332\nseq_horizon = 512\n\n'; cat "$GSCFG"; } > "$TMP/old.toml"
+"$MABURGS" -c "$TMP/old.toml" --dry-run --in "$TMP/frames.bin" 2> "$TMP/old.err"
+[ "$(grep '^config: ' "$TMP/old.err")" = \
+  "config: 2 old key(s) ignored, they follow the drone now: fec.symbol_size, fec.seq_horizon" ] || {
+  echo "old keys not named exactly once"; cat "$TMP/old.err"; exit 1; }
+! grep -q 'ignored' "$TMP/clean.err" || { echo "the shipped config carries an old key"; exit 1; }
+
 echo "== 15% single-card loss: both streams must fully deliver =="
 # Seed pinned to 23: the fixture's P frames are one symbol plus one repair
 # (one body each at the drone's default of 1 FEC block per packet), so a bad

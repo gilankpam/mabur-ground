@@ -18,8 +18,9 @@ namespace maburgs {
 // advance (robust to loss: any arriving symbol advances it), EWMA with a
 // 2 s half-life that starts at the first sample. During a fade the rate
 // decays and the timeout rides the cap — deliberate: while nothing arrives,
-// waiting costs nothing and the post-fade repair burst can still heal the gap. cap == 0 disables the
-// stretch entirely (fixed floor, the pre-policy behavior).
+// waiting costs nothing and the post-fade repair burst can still heal the
+// gap. cap == 0 disables the stretch entirely (fixed floor, the pre-policy
+// behavior).
 //
 // w is self-calibrating: callers pass the largest repair window_len the
 // decoder saw in the last seconds (the GS config does not know the drone's

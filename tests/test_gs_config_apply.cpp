@@ -263,6 +263,35 @@ TEST(applier_set_static_mcs_applies_then_publishes) {
   CHECK(lines[0].size() > 4 && lines[0].compare(lines[0].size() - 4, 4, " ms)") == 0);
 }
 
+// A file that still carries settings nothing reads takes a live set, and
+// only the set key's line changes.
+TEST(applier_keeps_the_ignored_keys_of_an_old_file) {
+  ScratchBundle sb; Fake f;
+  std::string old = "[fec]\nsymbol_size = [332, 332]   # my note\nseq_horizon = 0\n\n" + bundle_text();
+  for (const auto& [section, line] : {std::pair<const char*, const char*>{"\n[link]\n", "arrival_guard_syms = 9999\n"},
+                                      {"\n[link.probe]\n", "min_syms = \"x\"\n"},
+                                      {"\n[link.nack]\n", "lookback  = 256    # mine\n"}}) {
+    const size_t at = old.find(section);
+    REQUIRE(at != std::string::npos);
+    old.insert(at + std::string(section).size(), line);
+  }
+  spit(sb.path(), old);
+  const Config live = load_config(sb.path());
+  CHECK(live.ignored_keys.size() == 5);
+  std::vector<std::string> lines;
+  GsConfigApplier a(sb.path(), live, f.hooks(), [&](const std::string& l) { lines.push_back(l); });
+  std::string why;
+  REQUIRE(a.submit("link.static_mcs", "3", &why));
+  CHECK(drive(a).ok);
+  const std::string before = "static_mcs             = -1 ";
+  const size_t at = old.find(before);
+  REQUIRE(at != std::string::npos);
+  std::string want = old;
+  want.replace(at, before.size(), "static_mcs             = 3 ");
+  CHECK(slurp(sb.path()) == want);
+  CHECK(lines.size() == 1);   // the set's own line: the old keys are named at startup only
+}
+
 TEST(applier_writes_the_backup_once_per_run) {
   ScratchBundle sb; Fake f;
   const std::string before = slurp(sb.path());

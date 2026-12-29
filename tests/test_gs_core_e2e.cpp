@@ -864,6 +864,8 @@ TEST(drone_restart_with_another_block_count_relinks_with_video) {
     }, 30000);
     REQUIRE(r.stats().in_session);
     r.feed_video(10);
+    // This drone sends no probes, and the header waits for the next row.
+    r.logs.probe->row(1, 1, 0, 20, 0, 1, 1, 30, 30, -24, -24, 1);
     r.logs = {};
   }
   CHECK(r.link_sessions == 2);

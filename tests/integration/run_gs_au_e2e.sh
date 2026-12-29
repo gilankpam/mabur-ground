@@ -30,27 +30,12 @@ echo "== fixture -> maburd bodies -> maburgs -> AU ring must be byte-exact =="
 "$MABURD" -c "$MABUR_DIR/bundle/mabur.default.toml" --dry-run --in "$FIX" --out "$TMP/bodies.bin" \
   --rc-in "$TMP/rc.bin"
 
-# The gs bundle's fec.symbol_size must match the drone bundle's encode-time
-# symbol_size (332, chosen to dodge the mcs6+STBC 1392-1400 B PHY
-# hole); without it the sliding-window decode geometry mismatches and yields 0
-# AUs. The au_ring paths are REWRITTEN to this run's temp dir -- the bundle
+# The au_ring paths are REWRITTEN to this run's temp dir -- the bundle
 # sets every knob explicitly, including path/socket, so appending a second
 # pair here would be a duplicate key and fail the load.
-#
-# Range-anchored sed, not a bare one: `symbol_size` also appears under [msp].
-sed -e "/^\[fec\]/,/^\[/ s|^symbol_size = .*|symbol_size = 332|" \
-    -e "/^\[au_ring\]/,/^\[/ s|^path *= .*|path = \"$TMP/au-ring\"|" \
+sed -e "/^\[au_ring\]/,/^\[/ s|^path *= .*|path = \"$TMP/au-ring\"|" \
     -e "/^\[au_ring\]/,/^\[/ s|^socket *= .*|socket = \"$TMP/au-ring.sock\"|" \
     gs/bundle/maburgs.default.toml > "$TMP/gs.toml"
-
-# The sed above is layout-sensitive (bare `^symbol_size = ` anchor): if the
-# bundle's [fec] section is ever reworded or re-indented, it silently stops
-# matching and the test would still pass, just against whatever symbol_size
-# the bundle shipped with. Assert the pin actually landed.
-sed -n '/^\[fec\]/,/^\[/p' "$TMP/gs.toml" | grep -q '^symbol_size = 332$' || {
-  echo "FAIL: fec.symbol_size sed did not match in $TMP/gs.toml -- bundle layout changed" >&2
-  exit 1
-}
 
 "$MABURGS" -c "$TMP/gs.toml" --dry-run --in "$TMP/bodies.bin"
 

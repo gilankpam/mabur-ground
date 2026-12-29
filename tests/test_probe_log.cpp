@@ -54,6 +54,29 @@ TEST(the_block_count_follows_and_survives_rotation) {
   CHECK(second.rfind("probelog 3 bpb=2\n3000 ", 0) == 0);
   CHECK(first.find("bpb=2") == first.rfind("bpb=2"));
 }
+// Two drones in range can switch the count per packet with no probe between.
+TEST(switches_with_no_row_write_nothing) {
+  const std::string dir = "build_probe_log_test_switch", dir2 = dir + "_2";
+  (void)std::system(("rm -rf " + dir + " " + dir2).c_str());
+  mkdir(dir.c_str(), 0755);
+  mkdir(dir2.c_str(), 0755);
+  maburgs::LogWriter w;
+  maburgs::ProbeLog log(w, dir, 1);
+  for (int i = 0; i < 100; ++i) log.set_bpb(i % 2 ? 1 : 4);
+  w.flush_now();
+  CHECK(read_all(dir + "/probe.log") == "probelog 3 bpb=1\n");
+  log.row(1000, 1, 6, 20, 1, 1, 1, 30, 30, -24, -24, 1000);  // back at 1: the header still holds
+  w.flush_now();
+  CHECK(read_all(dir + "/probe.log").rfind("probelog 3 bpb=1\n1000 ", 0) == 0);
+  // A rotation opens on the pending count, and switching back is a change again.
+  log.set_bpb(4);
+  log.rotate(dir2);
+  log.set_bpb(1);
+  log.row(2000, 2, 6, 20, 2, 1, 1, 30, 30, -24, -24, 2000);
+  w.flush_now();
+  CHECK(read_all(dir + "/probe.log").find("bpb=4") == std::string::npos);
+  CHECK(read_all(dir2 + "/probe.log").rfind("probelog 3 bpb=4\nprobelog 3 bpb=1\n2000 ", 0) == 0);
+}
 TEST(probe_log_bad_dir_is_nonfatal) {
   maburgs::LogWriter w;
   maburgs::ProbeLog log(w, "/nonexistent-dir-xyz", 4);

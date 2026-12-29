@@ -7,7 +7,9 @@ namespace maburgs {
 // radio packets, so it scales with the blocks one packet carries.
 struct BlockLimits {
   uint32_t seq_horizon;     // how far behind the newest a block can still be repaired
-  uint32_t arrival_guard;   // how far behind the newest a block counts as lost
+  // How far behind the newest a block counts as lost. Shorter reads reorder as
+  // loss: the drone's USB TX pool has about 12 packets in flight.
+  uint32_t arrival_guard;
   uint32_t nack_lookback;   // how far behind the newest a re-send is asked for
   uint64_t s3_min_syms;     // fewest enh blocks a loss reading needs
   // Fewest probe blocks a probe reading needs; below it the ladder's gate

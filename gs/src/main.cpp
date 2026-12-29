@@ -805,6 +805,14 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   return 0;
 }
 
+void log_ignored_keys(const maburgs::Config& cfg) {
+  if (cfg.ignored_keys.empty()) return;
+  std::string names;
+  for (const std::string& k : cfg.ignored_keys) names += (names.empty() ? "" : ", ") + k;
+  std::fprintf(stderr, "config: %zu old key(s) ignored, they follow the drone now: %s\n",
+               cfg.ignored_keys.size(), names.c_str());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -851,6 +859,7 @@ int main(int argc, char** argv) {
       for (const std::string& d : defaulted)
         std::fprintf(stderr, "  %s\n", d.c_str());
     }
+    log_ignored_keys(cfg);
     if (no_usb && !cfg.radio.auto_scan) {
       std::fprintf(stderr, "error: --no-usb needs radio.cards empty\n");
       return 2;
@@ -883,6 +892,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "error: %s\n", e.what());
     return 2;
   }
+  log_ignored_keys(cfg);
 
   maburgs::FrameFileSource src(in_path, src_opt);
   if (!src.ok()) {

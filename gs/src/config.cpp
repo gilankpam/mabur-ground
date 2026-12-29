@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 
 #include <fstream>
+#include <map>
 #include <stdexcept>
 
 #include "mabur/ht40.h"
@@ -45,6 +46,13 @@ int g_line = 0;
   throw std::runtime_error(where + field + ": " + why);
 }
 
+// Settings that counted FEC blocks. An old file may still carry them, with any
+// value: check_keys books them here by line, nothing reads them.
+constexpr const char* kIgnoredKeys[] = {
+    "fec.symbol_size",  "fec.seq_horizon",     "link.arrival_guard_syms",
+    "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback"};
+std::multimap<int, std::string> g_ignored;
+
 void check_keys(const Value& o, const std::string& where,
                 std::initializer_list<const char*> allowed) {
   for (auto it = o.begin(); it != o.end(); ++it) {
@@ -52,7 +60,11 @@ void check_keys(const Value& o, const std::string& where,
     bool ok = false;
     for (const char* a : allowed)
       if (k == a) { ok = true; break; }
-    if (!ok) fail(where.empty() ? k : where + "." + k, "unknown key");
+    if (ok) continue;
+    const std::string dotted = where.empty() ? k : where + "." + k;
+    for (const char* old : kIgnoredKeys)
+      if (dotted == old) { g_ignored.emplace(it->line(), dotted); ok = true; break; }
+    if (!ok) fail(dotted, "unknown key");
   }
 }
 
@@ -107,22 +119,6 @@ void merge_overlay(Value& base, const Value& ov) {
 }
 }  // namespace
 
-std::array<mabur::UepLayerCfg, 2> Config::uep_layers() const {
-  std::array<mabur::UepLayerCfg, 2> out{};
-  for (int s = 0; s < 2; ++s) {
-    // window is TX-side; 128 here only feeds SwDecoder's auto-horizon
-    // default, which the explicit seq_horizon (below) overrides. overhead
-    // is decode-inert (SwDecoder never reads SwConfig::overhead -- see
-    // common/include/mabur/uep_decoder.h), so 0.5 is a placeholder, not a
-    // tuning knob; the real (literal, actual-air) overhead lives on the
-    // drone's encoder side and on link.ladder_cfg for RC accounting.
-    out[static_cast<size_t>(s)].fec = mabur::SwConfig{
-        fec.symbol_size[static_cast<size_t>(s)], 128, 0.5};
-    out[static_cast<size_t>(s)].blocks_per_body = 4;  // unused on decode
-  }
-  return out;
-}
-
 std::optional<ConfigIssue> radio_width_issue(uint8_t channel, int width) {
   // Field is radio.channels, not radio.width: there is no radio.width key
   // on the GS any more, and both callers (the loader's per-channel check
@@ -171,15 +167,16 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
   g_defaulted = defaulted;
   g_file = path;
   struct Clear {
-    ~Clear() { g_defaulted = nullptr; g_file.clear(); g_line = 0; }
+    ~Clear() { g_defaulted = nullptr; g_file.clear(); g_line = 0; g_ignored.clear(); }
   } clear_on_exit;
 
   check_keys(j, "", {"radio", "fec", "link", "video", "msp", "stats", "au_ring",
                      "debug_log", "hop", "mavlink"});
   // Same reason as the drone's: a missing section visits none of its keys.
   // Kept in the exact order of the check_keys list above -- if they drift a
-  // section goes silently unreported.
-  for (const char* sec : {"radio", "fec", "link", "video", "msp", "stats",
+  // section goes silently unreported. "fec" holds only ignored keys, so its
+  // absence is no gap.
+  for (const char* sec : {"radio", "link", "video", "msp", "stats",
                           "au_ring", "debug_log", "mavlink"})
     if (!j.contains(sec)) note_default("", sec, "(section absent)");
   Config c;
@@ -364,31 +361,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
   if (c.hop.verdict.detect_impaired > c.hop.verdict.detect_windows)
     fail("hop.verdict.detect_impaired", "must not exceed detect_windows");
 
-  if (j.contains("fec")) {
-    const Value& r = j["fec"];
-    check_keys(r, "fec", {"symbol_size", "seq_horizon"});
-    if (r.contains("symbol_size")) {
-      auto& s = r.at("symbol_size");
-      if (s.is_array()) {
-        if (s.size() != 2) fail("fec.symbol_size", "array must have 2 ints");
-        try {
-          for (size_t i = 0; i < 2; ++i)
-            c.fec.symbol_size[i] = static_cast<int>(s.at(i).get<int64_t>());
-        } catch (const toml::Error&) {
-          fail("fec.symbol_size", "wrong type");
-        }
-      } else if (s.is_number_integer()) {
-        c.fec.symbol_size.fill(static_cast<int>(s.get<int64_t>()));
-      } else {
-        fail("fec.symbol_size", "not an integer");
-      }
-      for (int v : c.fec.symbol_size)
-        if (v < 32 || v > 1500) fail("fec.symbol_size", "must be in [32,1500]");
-    } else {
-      note_default("fec", "symbol_size", to_text(c.fec.symbol_size[0]));
-    }
-    c.fec.seq_horizon = static_cast<int>(get_int(r, "seq_horizon", 512, 16, 65536, "fec"));
-  }
+  if (j.contains("fec")) check_keys(j["fec"], "fec", {});
 
   // Raw [link] key overlay; empty when
   // absent or when only key_file was given. Resolved, with key_file, in the
@@ -406,9 +379,9 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
                 "clean_ms", "probation_ms", "penalty_base_ms", "penalty_max_ms",
                 "hold_after_down_ms", "min_between_changes_ms", "feedback_timeout_ms",
                 "starved_confirm_ms", "s3_demote", "s3_down_util",
-                "s3_settle_ms", "s3_min_syms",
+                "s3_settle_ms",
                 "rung_stats", "fade", "probe",
-                "rcf_slot_hold_ms", "arrival_guard_syms",
+                "rcf_slot_hold_ms",
                 "nack",
                 "key_file", "key"});
     c.link.key_file = get_str(r, "key_file", "/etc/mabur.key", "link");
@@ -421,7 +394,6 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     if (r.contains("key")) link_inline_key = get_str(r, "key", "", "link");
     c.link.feedback_ms = static_cast<int>(get_int(r, "feedback_ms", 100, 20, 5000, "link"));
     c.link.rcf_slot_hold_ms = static_cast<int>(get_int(r, "rcf_slot_hold_ms", 30, 0, 1000, "link"));
-    c.link.arrival_guard_syms = static_cast<int>(get_int(r, "arrival_guard_syms", 192, 16, 512, "link"));
     c.link.beacon_keepalive_ms = static_cast<int>(get_int(r, "beacon_keepalive_ms", 1000, 100, 60000, "link"));
     c.link.static_mcs = static_cast<int>(get_int(r, "static_mcs", -1, -1, 7, "link"));
     // Actual-air overhead (airtime-balance-uep): literal, not a scaled cmd
@@ -512,13 +484,12 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     // struct default (-1 sentinel) when absent from JSON and is resolved to
     // down_util below, AFTER down_util has parsed above.
     auto& lc = c.link.ladder_cfg;
-    get_int(r, "s3_min_syms", 50, 1, 100000, "link");  // checked, not used: block_limits.h owns it
     // Probe stream gate. Optional block with live defaults; the old flat
     // probe_* keys are gone and fail boot.
     if (r.contains("probe")) {
       const Value& pj = r["probe"];
       check_keys(pj, "link.probe", {"enable", "rung_offset", "clean_bodies", "max_util",
-                                    "min_syms", "silence_ms", "pin_mcs"});
+                                    "silence_ms", "pin_mcs"});
       auto& pc = lc.probe;
       pc.enable = get_bool(pj, "enable", pc.enable, "link.probe");
       pc.rung_offset = static_cast<int>(get_int(pj, "rung_offset", 1, 1, 7, "link.probe"));
@@ -530,7 +501,6 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
         pc.max_util = get_num(pj, "max_util", 0.35, 0.01, 2.0, "link.probe");
       else
         note_default("link.probe", "max_util", "(defaults to link.down_util)");
-      get_int(pj, "min_syms", 16, 4, 100000, "link.probe");  // checked, not used: block_limits.h owns it
       pc.silence_ms = static_cast<int>(get_int(pj, "silence_ms", 500, 100, 10000, "link.probe"));
       pc.pin_mcs = static_cast<int>(get_int(pj, "pin_mcs", -1, -1, 7, "link.probe"));
     } else {
@@ -569,10 +539,9 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     // Software NACK (docs/fec-nack.md). settle is adaptive (no key).
     if (r.contains("nack")) {
       const Value& nj = r["nack"];
-      check_keys(nj, "link.nack", {"enable", "lookback", "repeat_ms", "max_tries", "min_lead_ms"});
+      check_keys(nj, "link.nack", {"enable", "repeat_ms", "max_tries", "min_lead_ms"});
       auto& nc = c.link.nack;
       nc.enable = get_bool(nj, "enable", nc.enable, "link.nack");
-      get_int(nj, "lookback", 256, 8, 4096, "link.nack");  // checked, not used: block_limits.h owns it
       nc.repeat_ms = static_cast<int>(get_int(nj, "repeat_ms", 16, 1, 1000, "link.nack"));
       nc.max_tries = static_cast<int>(get_int(nj, "max_tries", 2, 0, 16, "link.nack"));  // 0 = observe only
       nc.min_lead_ms = static_cast<int>(get_int(nj, "min_lead_ms", 12, 1, 100, "link.nack"));
@@ -734,6 +703,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
       fail("mavlink.bind", "want a dotted IPv4 address, got \"" + c.mavlink.bind + "\"");
     c.mavlink.port = static_cast<int>(get_int(r, "port", 14550, 1, 65535, "mavlink"));
   }
+  for (const auto& [line, key] : g_ignored) c.ignored_keys.push_back(key);
   return c;
 }
 
