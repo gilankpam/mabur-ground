@@ -30,12 +30,9 @@
 #include "link_card.h"
 #include "link_health.h"
 #include "mabur/cal_proto.h"
-#include "mabur/frag.h"
 #include "mabur/nack_tracker.h"
 #include "mabur/node.h"
 #include "mabur/rc_proto.h"
-#include "mabur/sw_encoder.h"
-#include "mabur/sw_wire.h"
 #include "mabur/uep_encoder.h"
 #include "mav_tunnel.h"
 #include "msp_sink.h"
@@ -104,6 +101,7 @@ class GsCore {
   uint64_t telem_rx_ms() const { return latest_telem.rx_ms; }
   struct TxCounts { uint64_t sends = 0, rcf = 0, nack = 0; };
   TxCounts tx_counts() const { return tx_; }  // control frames past the scout gate
+  int blocks_per_packet() const { return agg.blocks_per_packet(); }  // FEC blocks, as last heard
 
   // Live config: the link half of each GsApplyHooks entry.
   std::optional<std::string> set_pin(uint8_t ch);
@@ -155,6 +153,7 @@ class GsCore {
   void mav_cal_send(std::vector<uint8_t> frame);
   void rc_sink(uint8_t card, const std::vector<uint8_t>& f, uint64_t us);
   void probe_sink(uint8_t card, const mabur::node::RxBody& m);
+  void blocks_sink(int blocks);
 
   // `cfg` is the config the daemon booted with; everything built from it
   // below is built once. The keys an operator may change while this runs
@@ -218,21 +217,7 @@ class GsCore {
   // restarts its counter exactly there -- not on a frame_wire edge.
   uint32_t nack_vtx_seen = 0;
   uint64_t nack_interval_t0 = 0;
-  // Tail-trigger geometry: the tail trigger maps fragment k of
-  // the newest frame to wire seq seq_at_max + (k - max_idx), which holds
-  // only while one sid-0 fragment == one FEC source symbol. Mirror the
-  // drone's UepEncoder layer: fragments are cut to usable = max_packet_size
-  // - Fragmenter::kHdrLen, so a full fragment (usable + kHdrLen bytes)
-  // fills the symbol's packet space exactly and no second packet can join
-  // it; a frame's short last fragment is sealed alone by the frame-end
-  // flush. If that ever stops holding, keep the gap trigger only.
-  const mabur::SwConfig nack_sw0{cfg.fec.symbol_size[0]};
-  const int nack_usable0 =
-      nack_sw0.max_packet_size() - static_cast<int>(mabur::Fragmenter::kHdrLen);
-  const bool nack_tail_ok =
-      nack_usable0 > 0 &&
-      nack_usable0 + static_cast<int>(mabur::Fragmenter::kHdrLen) ==
-          nack_sw0.max_packet_size();
+  uint64_t blocks_log_next_ms = 0;  // the block-switch line: at most one a second
   // Declared ahead of the FrameStream below: ChannelCore needs it, and
   // the end-of-AU callback calls chan.note_au_end().
   maburgs::VrxController vrx;
@@ -273,14 +258,6 @@ class GsCore {
   uint32_t cur_au_pts = 0;
   uint8_t cur_au_sid = 0;
 
-  // Probe stream: scored by ProbeTrack against
-  // the enh AU count; the ENH layer's geometry gives bpb/block_payload, so
-  // the same array the Aggregator was built from decides how a probe body
-  // is parsed. Core-thread-owned like every other window in this loop.
-  const mabur::UepLayerCfg probe_layer = cfg.uep_layers()[1];  // ENH layer geometry
-  const int probe_bpb = probe_layer.blocks_per_body;
-  const int probe_block_payload =
-      static_cast<int>(mabur::sw::kSwHeaderLen) + probe_layer.fec.symbol_size;
   // Per-card SNR validity (CardCaps::snr_ok): false on the CPE510 relay,
   // whose "SNR" is RSSI above a calibrated noise floor, never a real
   // measurement. A member, not a constructor local: more than the
@@ -289,8 +266,7 @@ class GsCore {
   // Ladder input: every window/tracker feeding
   // LinkHealth lives in LinkHealthAssembler (gs/src/link_health.h), shared
   // with the web spotter. The hop verdict's own s1 loss window is ChannelCore's.
-  maburgs::LinkHealthAssembler lha{
-      maburgs::LinkHealthCfg{n_cards, probe_bpb, probe_block_payload, snr_ok}};
+  maburgs::LinkHealthAssembler lha{maburgs::LinkHealthCfg{n_cards, 1, snr_ok}};
 
   // Video tail: FrameStream reassembles whole frames from the raw FRAG
   // fragments the decoder emits; whole access units leave through

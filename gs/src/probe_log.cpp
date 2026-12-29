@@ -4,9 +4,20 @@
 
 namespace maburgs {
 
+namespace {
+std::string header(int bpb) { return "probelog 3 bpb=" + std::to_string(bpb); }
+}  // namespace
+
 ProbeLog::ProbeLog(LogWriter& w, const std::string& dir, int bpb)
-    : w_(w), s_(w.open(dir, "probe.log",
-                       "probelog 3 bpb=" + std::to_string(bpb))) {}
+    : w_(w), bpb_(bpb), s_(w.open(dir, "probe.log", header(bpb))) {}
+
+void ProbeLog::set_bpb(int bpb) {
+  if (bpb == bpb_) return;
+  bpb_ = bpb;
+  const std::string h = header(bpb);
+  w_.line(s_, h.data(), h.size());
+  w_.set_header(s_, h);  // what a later rotate() opens the next file on
+}
 
 void ProbeLog::row(double t_ms, uint32_t seq, int mcs, int bw, uint16_t enh_fid,
                     int blocks_ok, uint32_t card_mask, double snr0,

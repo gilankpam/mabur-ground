@@ -81,15 +81,6 @@ struct ProbeCfg {
   int rung_offset = 1;
   int clean_bodies = 90;
   double max_util = -1.0;   // <0 => down_util
-  // Availability floor: expected probe symbols the 500 ms window must hold
-  // before its verdict counts (below it the gate reads NoInfo, which HOLDS
-  // the promote). 16 = four AUs' worth at bpb 4 -- the true "no traffic"
-  // floor (shed, a stalled encoder). It has to sit under the low-power
-  // stream's rate: 15 fps x 4 x 0.5 s = 30 per window (bench read
-  // 28-32), and the original 40 -- sized against 60 fps = 120 -- held every
-  // pre-arm promote for the whole disarmed period. Keep it under
-  // low_power.fps x 2 (docs/link-adaptation.md, "Low-power (disarmed)").
-  int min_syms = 16;
   int silence_ms = 500;
   int pin_mcs = -1;         // consumed by VrxController only
 };
@@ -117,10 +108,6 @@ struct LadderCfg {
   // --- s3 steady-state demotes (consumed by the s3-demote logic) ---
   bool s3_demote = true;
   double s3_down_util = -1.0;   // <0 => down_util
-  // An s3 window below this many expected symbols is "no traffic" and carries
-  // no information. The flat key that used to carry this floor went with the
-  // s3 probe; link.s3_min_syms replaces it.
-  int s3_min_syms = 50;
   // After any rung transition the drone re-keys its FEC streams; blank
   // s3-derived decisions for this long so the re-key glitch does not read as
   // loss.
@@ -151,7 +138,7 @@ struct LinkHealth {
   bool s3_valid = false;          // s3 loss window had traffic
   double s3_pre_fec_loss = 0.0;   // s3 missing/expected over the window
   double s3_residual_loss = 0.0;  // abandoned/expected over the window
-  uint64_t s3_expected_syms = 0;  // expected s3 symbols in the window
+  uint64_t s3_expected_syms = 0;  // expected s3 blocks in the window
   // Carried onto CtlEvent/ProbeEdge so the ctl log can say what the RF
   // looked like when a decision fired, AND — since the Part B predictive fade
   // trigger — a decision input in its own right. NaN is a
@@ -174,6 +161,9 @@ struct LinkHealth {
   // streak's first Clean sample (ProbeCfg::clean_bodies).
   uint64_t probe_bodies_total = 0;
   int probe_rung = -1;           // rung the sample was commanded at
+  // FEC blocks per radio packet behind the *_syms counts above: the floors
+  // they are held against scale with it (block_limits.h).
+  int blocks_per_packet = 1;
 };
 
 enum class CtlReason {

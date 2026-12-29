@@ -189,10 +189,6 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // 20. There is no radio.width key any more to disagree with this.
   const uint8_t rx_width = maburgs::derived_width(cfg.link);
 
-  std::fprintf(stderr, "fec: symbol_size=[%d,%d] seq_horizon=%d\n",
-               cfg.fec.symbol_size[0], cfg.fec.symbol_size[1],
-               cfg.fec.seq_horizon);
-
   // Ladder feasibility log: one line per effective (post-max_mcs-filter)
   // rung, so a boot log alone tells you whether the configured ladder can
   // physically carry the video the encoder is about to be told to produce.
@@ -635,7 +631,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     }
     ctl_log.emplace(*log_writer, debug.dir(), core.ctl_header());
     logs.ctl = &*ctl_log;
-    probe_log.emplace(*log_writer, debug.dir(), cfg.uep_layers()[1].blocks_per_body);
+    probe_log.emplace(*log_writer, debug.dir(), core.blocks_per_packet());
     logs.probe = &*probe_log;
     fec_log.emplace(*log_writer, debug.dir());
     logs.fec = &*fec_log;

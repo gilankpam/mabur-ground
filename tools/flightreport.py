@@ -673,7 +673,9 @@ def probe_lead(E, P, horizon_ms=10000):
 
 
 def load_probelog(path):
-    """probe-NNNN_<date>.log / probe.log: 'probelog <v> bpb=<n>' then
+    """probe-NNNN_<date>.log / probe.log: 'probelog <v> bpb=<n>', again
+    wherever the drone's block count changed or the session was rejoined (a
+    row's 'bpb' is the one of the last header above it), then
     't_ms seq mcs enh_fid blocks_ok card_mask snr_c0 snr_c1 evm_c0 evm_c1'
     plus, from probelog 2, 'first_ms': the radio's arrival
     stamp of the body's first sight (mono ms, µs fraction) -- None on v1
@@ -682,13 +684,13 @@ def load_probelog(path):
     rows are 20 MHz."""
     rows, bpb, version = [], 4, 1
     with open(path) as f:
-        first = f.readline().split()
-        if len(first) >= 2 and first[0] == "probelog":
-            version = int(first[1])
-        for tok in first[2:]:
-            if tok.startswith("bpb="): bpb = int(tok[4:])
         for line in f:
             t = line.split()
+            if len(t) >= 2 and t[0] == "probelog" and t[1].isdigit():
+                version = int(t[1])
+                for tok in t[2:]:
+                    if tok.startswith("bpb=") and tok[4:].isdigit(): bpb = int(tok[4:])
+                continue
             if version >= 3:
                 if len(t) < 12: continue
                 bw, t = t[3], t[:3] + t[4:]   # drop bw: the rest is the v2 layout
@@ -697,7 +699,7 @@ def load_probelog(path):
             if len(t) < 10: continue
             try:
                 rows.append({"t_ms": float(t[0]), "seq": int(t[1]), "mcs": int(t[2]),
-                             "bw": int(bw),
+                             "bw": int(bw), "bpb": bpb,
                              "enh_fid": int(t[3]), "blocks_ok": int(t[4]),
                              "card_mask": int(t[5]),
                              "snr": [float(t[6]), float(t[7])],
@@ -798,7 +800,8 @@ PROBE_RESYNC_BODIES = 10000   # ~5 min of enh AUs: a bigger seq jump is a new ra
 
 def probelog_summary(pl):
     """Per (mcs, bw): received bodies, lost bodies (seq gaps, attributed to
-    the NEXT received body's (mcs, bw)), surviving blocks, per-card body counts.
+    the NEXT received body's (mcs, bw) and block count), surviving and
+    expected blocks, per-card body counts.
     A seq gap is loss only inside a live link: ProbeSource seeds a RANDOM
     initial seq per daemon start (the SwEncoder restart contract), and
     across a starve the GS is deaf for > failsafe_ms while the drone keeps
@@ -809,17 +812,18 @@ def probelog_summary(pl):
     out = {}
     prev_seq = None; prev_t = None
     for r in pl["rows"]:
-        s = out.setdefault((r["mcs"], r.get("bw", 20)), {"bodies": 0, "lost_bodies": 0, "blocks_ok": 0,
+        s = out.setdefault((r["mcs"], r.get("bw", 20)), {"bodies": 0, "lost_bodies": 0, "blocks_ok": 0, "blocks": 0,
                                        "card0": 0, "card1": 0, "resyncs": 0})
+        bpb = r.get("bpb", pl["bpb"])
         if prev_seq is not None:
             gap = r["seq"] - prev_seq - 1
             if (r["seq"] <= prev_seq or gap > PROBE_RESYNC_BODIES or
                     r["t_ms"] - prev_t > PROBE_RESYNC_MS):
                 s["resyncs"] += 1
             elif gap > 0:
-                s["lost_bodies"] += gap
+                s["lost_bodies"] += gap; s["blocks"] += gap * bpb
         prev_seq = r["seq"]; prev_t = r["t_ms"]
-        s["bodies"] += 1; s["blocks_ok"] += r["blocks_ok"]
+        s["bodies"] += 1; s["blocks_ok"] += r["blocks_ok"]; s["blocks"] += bpb
         if r["card_mask"] & 1: s["card0"] += 1
         if r["card_mask"] & 2: s["card1"] += 1
     return out
@@ -835,12 +839,11 @@ def print_probe_report(ctllog, probelog, au_rows=None):
         print(f"  demote t={e['t0']/1000:.1f}s first={e['first_reason']} "
               f"probe lead={l} edges={e['edges']}")
     if probelog:
-        bpb = probelog["bpb"]
         print("PROBE LOG (per mcs/bw)")
         for (mcs, bw), s in sorted(probelog_summary(probelog).items()):
             tot = s["bodies"] + s["lost_bodies"]
             body_loss = s["lost_bodies"] / tot if tot else float("nan")
-            blk_loss = 1 - s["blocks_ok"] / (tot * bpb) if tot else float("nan")
+            blk_loss = 1 - s["blocks_ok"] / s["blocks"] if tot else float("nan")
             print(f"  mcs{mcs}/{bw}: bodies={s['bodies']} lost={s['lost_bodies']} "
                   f"body_loss={body_loss:.3f} block_loss={blk_loss:.3f} "
                   f"c0={s['card0']} c1={s['card1']}"

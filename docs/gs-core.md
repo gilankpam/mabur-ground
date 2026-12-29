@@ -168,6 +168,7 @@ Reads, for a host that shows the link (core thread only):
 | `link_health()` | the ladder input of the last tick |
 | `telem()`, `telem_rx_ms()` | the last parsed drone telemetry and its receive stamp |
 | `tx_counts()` | control frames sent past the scout gate: all, RCFs, NACKs |
+| `blocks_per_packet()` | the drone's FEC blocks per radio packet as last heard (1, 2 or 4; 1 until video arrives) |
 
 Each live-config method changes a live object (`vrx`, `chan`, `nack_on`,
 the MSP sink); the core reads those, never its boot `Config`, for a live

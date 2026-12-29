@@ -20,7 +20,7 @@ namespace maburgs {
 // Record format is LOCKED (tests/test_probe_log.cpp depends on the exact
 // byte layout):
 //
-//   probelog 3 bpb=<bpb>                                     # once, first line
+//   probelog 3 bpb=<bpb>                                     # first line, and again on a new bpb
 //   <t_ms> <seq> <mcs> <bw> <enh_fid> <blocks_ok> <card_mask> <snr0> <snr1>
 //     <evm0> <evm1> <first_ms>                               # one row per finalized body
 //
@@ -30,9 +30,9 @@ namespace maburgs {
 // profile byte -- right after mcs, so 20/3 and 40/3 do not pool.
 // flightreport.py reads all three.
 //
-// bpb (blocks-per-body) is the probe stream's block count, echoed in the
-// header so a row's blocks_ok is self-describing without cross-referencing
-// the live config. enh_fid is the join key back to the base-stream's own
+// bpb (blocks-per-body) is the drone's FEC blocks per packet, which a drone
+// restart can change mid-file: a row's blocks_ok is out of the bpb of the
+// last header above it. enh_fid is the join key back to the base-stream's own
 // per-au log (`au.log`, see gs/src/au_log.h): the
 // probe stream carries no frame id of its own, so a row correlates to
 // video by the enhancement-layer frame id it rode alongside. card_mask is
@@ -60,6 +60,9 @@ class ProbeLog {
   ProbeLog& operator=(const ProbeLog&) = delete;
 
   bool ok() const { return s_ != LogWriter::kBadStream; }
+  // The drone's blocks per packet changed: the rows from here on, and any
+  // later file, stand under a header that says so. No-op at the same count.
+  void set_bpb(int bpb);
   // Session rotation: same file name under a new session directory.
   void rotate(const std::string& dir) { w_.reopen(s_, dir); }
   const std::string& path() const { return w_.path(s_); }
@@ -70,6 +73,7 @@ class ProbeLog {
 
  private:
   LogWriter& w_;
+  int bpb_;
   LogWriter::Stream s_;
 };
 

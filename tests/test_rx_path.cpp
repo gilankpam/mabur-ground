@@ -93,8 +93,16 @@ std::vector<mabur::node::RxBody> bodies_at(int n_aus, double dt_ms, double t0_ms
   return b;
 }
 
+// A gap timeout floor under the wait feed_with_gap's stream needs (~35 ms), so
+// the policy leaves it.
+maburgs::Config low_floor_cfg() {
+  auto c = cfg();
+  c.video.frame_gap_timeout_ms = 20;
+  return c;
+}
+
 // 2 s of AUs every 10 ms, update_gap each AU: enough for the policy to learn
-// a send rate and leave its floor.
+// a send rate and leave low_floor_cfg's floor.
 void feed_with_gap(maburgs::RxPath& rx, Clk& clk, double t0_ms = 0, int blocks = 4) {
   const auto b = bodies_at(200, 10.0, t0_ms, blocks);
   uint64_t last_ms = 0;
@@ -169,7 +177,7 @@ TEST(arrival_meta_reaches_end_frame) {
 }
 
 TEST(fixed_gap_when_not_adaptive) {
-  const auto c = cfg();
+  const auto c = low_floor_cfg();
   Rec r;
   Clk clk;
   maburgs::RxPath rx(c, 1, {.adaptive_gap = false}, callbacks(r), clk.clock());
@@ -180,7 +188,7 @@ TEST(fixed_gap_when_not_adaptive) {
 }
 
 TEST(adaptive_gap_follows_policy) {
-  const auto c = cfg();
+  const auto c = low_floor_cfg();
   Rec r;
   Clk clk;
   maburgs::RxPath rx(c, 1, {}, callbacks(r), clk.clock());
@@ -354,7 +362,7 @@ TEST(a_probe_packet_alone_switches) {
 // The new drone's seqs start anywhere, and its symbols are another size: the
 // send rate learned before the switch must not reach the wait after it.
 TEST(a_switch_restarts_the_gap_policy) {
-  const auto c = cfg();
+  const auto c = low_floor_cfg();
   Rec r;
   Clk clk;
   maburgs::RxPath rx(c, 1, {.session_gate = false}, callbacks(r), clk.clock());
@@ -371,11 +379,10 @@ TEST(a_switch_restarts_the_gap_policy) {
   CHECK(rx.gap_policy().us_per_symbol(0) == 0);
   CHECK(rx.frames().gap_ms(0) == floor && rx.frames().gap_ms(1) == floor);
   feed_with_gap(rx, clk, 3000, 1);
-  // A layer's AU is 2 symbols of 1376 B every 20 ms, 10 ms each. The learned
-  // rate climbs from 0, so the figure can only read high.
+  // A layer's AU is 2 symbols of 1376 B every 20 ms, 10 ms each.
   for (int s = 0; s < 2; ++s) {
     CHECK(rx.gap_policy().us_per_symbol(s) >= 9'000);
-    CHECK(rx.gap_policy().us_per_symbol(s) < 100'000);
+    CHECK(rx.gap_policy().us_per_symbol(s) < 11'000);
   }
 }
 

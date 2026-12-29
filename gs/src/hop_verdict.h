@@ -53,8 +53,16 @@ struct VerdictCardIn {
 
 struct VerdictLinkIn {
   double pre_fec_loss = 0;   // 0..1 over the window
-  uint32_t recovered = 0;
+  uint32_t recovered = 0;    // hop_recovered()
 };
+
+// A window's FEC-recovered count from the decoder's totals, in 332 B blocks
+// (4 fill a packet), so hop.verdict.recovered_min means the same share of
+// packets whatever the drone sends. A total below the previous one is a new
+// decoder's: no reading for the window.
+inline uint32_t hop_recovered(uint64_t now, uint64_t prev, int blocks) {
+  return now < prev ? 0 : static_cast<uint32_t>((now - prev) * static_cast<uint64_t>(4 / blocks));
+}
 
 struct VerdictOut {
   Verdict v = Verdict::Healthy;

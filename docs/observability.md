@@ -577,7 +577,8 @@ adaptive from a live static pin is a re-entry too, reason `unpin` (its
 - `S` — dwell sample every `debug_log.ctl_period_ms`: rung, util `u`/`u3`
   (arrival-booked pre-FEC loss), residuals, RF labels, fade deltas, and three
   trailing probe columns `probe_rung probe_u probe_n` (`-1 nan 0` when
-  nothing is commanded).
+  nothing is commanded). `probe_n` counts FEC blocks, as many to a probe as
+  the drone puts in a packet (1, 2 or 4).
 - `E` — rung transition with reason.
 - `P` — probe gate STATE EDGE (`clean|lossy|noinfo`) — a gate edge, not a
   probe outcome.
@@ -607,7 +608,10 @@ an "s3-settle-refire canary" (demotes landing 300–360 ms after an
 
 One row per finalized received probe body — roughly one per AU, far denser
 than the ctl log's `S` lines (`gs/src/probe_log.h`). Header
-`probelog 3 bpb=<bpb>`, then
+`probelog 3 bpb=<bpb>` — the drone's FEC blocks per packet (1, 2 or 4),
+which a drone restart can change, so the line is written again on a change
+and a row's `blocks_ok` is out of the `bpb` of the last header above it —
+then
 `<t_ms> <seq> <mcs> <bw> <enh_fid> <blocks_ok> <card_mask> <snr_c0> <snr_c1> <evm_c0> <evm_c1> <first_ms>`.
 `t_ms` is the finalize tick (~10 ms coarse), `first_ms` the radio's arrival
 stamp of the body's first sight on any card (mono ms to 3 decimals, same

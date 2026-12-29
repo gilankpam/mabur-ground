@@ -512,7 +512,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     // struct default (-1 sentinel) when absent from JSON and is resolved to
     // down_util below, AFTER down_util has parsed above.
     auto& lc = c.link.ladder_cfg;
-    lc.s3_min_syms = static_cast<int>(get_int(r, "s3_min_syms", 50, 1, 100000, "link"));
+    get_int(r, "s3_min_syms", 50, 1, 100000, "link");  // checked, not used: block_limits.h owns it
     // Probe stream gate. Optional block with live defaults; the old flat
     // probe_* keys are gone and fail boot.
     if (r.contains("probe")) {
@@ -530,7 +530,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
         pc.max_util = get_num(pj, "max_util", 0.35, 0.01, 2.0, "link.probe");
       else
         note_default("link.probe", "max_util", "(defaults to link.down_util)");
-      pc.min_syms = static_cast<int>(get_int(pj, "min_syms", 16, 4, 100000, "link.probe"));
+      get_int(pj, "min_syms", 16, 4, 100000, "link.probe");  // checked, not used: block_limits.h owns it
       pc.silence_ms = static_cast<int>(get_int(pj, "silence_ms", 500, 100, 10000, "link.probe"));
       pc.pin_mcs = static_cast<int>(get_int(pj, "pin_mcs", -1, -1, 7, "link.probe"));
     } else {

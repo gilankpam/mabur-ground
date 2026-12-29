@@ -100,17 +100,12 @@ GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<Li
                            "warning: radio.tx_card %d but only %d card(s) found; "
                            "falling back to auto-select",
                            cfg.radio.tx_card, n_cards));
-  if (cfg.link.nack.enable && !nack_tail_ok)
-    host.log(maburgs::strf(
-                           "warning: link.nack tail trigger disabled: fec.symbol_size[0]=%d "
-                           "does not carry exactly one fragment per source symbol "
-                           "(gap trigger only)",
-                           cfg.fec.symbol_size[0]));
   rx.set_log(host.log, opts.gaplog);
   agg.set_rc_sink([this](uint8_t card, const std::vector<uint8_t>& f, uint64_t us) {
     rc_sink(card, f, us);
   });
   agg.set_probe_sink([this](uint8_t card, const mabur::node::RxBody& m) { probe_sink(card, m); });
+  rx.set_blocks_sink([this](int blocks) { blocks_sink(blocks); });
 }
 
 // The one place a control frame leaves the GS (direct or via the RCF
@@ -334,6 +329,19 @@ void GsCore::probe_sink(uint8_t card, const mabur::node::RxBody& m) {
   lha.on_probe_body(card, m);
 }
 
+// The drone changed its FEC blocks per packet, so the decoder is a new one:
+// everything here that counts its blocks or holds its seqs starts over.
+void GsCore::blocks_sink(int blocks) {
+  const uint64_t t = host.now_ms();
+  nack.clear();
+  lha.set_blocks(blocks, static_cast<double>(t));
+  if (logs.probe) logs.probe->set_bpb(blocks);
+  // Two drones in range with different counts switch it on nearly every packet.
+  if (t < blocks_log_next_ms) return;
+  blocks_log_next_ms = t + 1000;
+  host.log(maburgs::strf("fec: the drone sends %d block(s) per packet", blocks));
+}
+
 std::optional<std::string> GsCore::set_pin(uint8_t ch) { return chan.set_pin(ch); }
 
 void GsCore::set_auto() { chan.set_auto(); }
@@ -365,12 +373,6 @@ void GsCore::set_nack(bool on) {
   if (!on) {
     (void)nack.take_window();
     nack_interval_t0 = 0;
-  } else if (!nack_tail_ok) {
-    host.log(maburgs::strf(
-                           "warning: link.nack tail trigger disabled: fec.symbol_size[0]=%d "
-                           "does not carry exactly one fragment per source symbol "
-                           "(gap trigger only)",
-                           cfg.fec.symbol_size[0]));
   }
   nack_on = on;
 }
@@ -559,8 +561,13 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
             0, maburgs::block_limits(agg.blocks_per_packet()).nack_lookback);
       };
       ni.state = [&](uint32_t s) { return agg.decoder().source_state(0, s); };
+      // The tail trigger maps fragment k of the newest frame to wire seq
+      // seq_at_max + (k - max_idx), which holds because one sid-0 fragment
+      // is one FEC source symbol at every block size: the drone cuts
+      // fragments to the symbol's packet space less Fragmenter::kHdrLen, so
+      // a full fragment fills the symbol and no second packet can join it; a
+      // frame's short last fragment is sealed alone by the frame-end flush.
       ni.tail = [&]() -> std::optional<mabur::NackTailView> {
-        if (!nack_tail_ok) return std::nullopt;
         auto tv = fstream.tail_view(0);
         if (!tv) return std::nullopt;
         return mabur::NackTailView{tv->count, tv->max_idx, tv->seq_at_max,

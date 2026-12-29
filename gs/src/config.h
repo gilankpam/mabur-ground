@@ -64,8 +64,9 @@ struct HopVerdictCfg {
   double recovered_x = 3.0;
   // Floor on the recovered-symbols impaired term: fewer recovered symbols
   // than this never mark a window impaired, whatever the trailing mean.
-  // 0 disables. Bench session 0232: 97 % of recovered-only
-  // impaired windows at <= 3 % loss had 1-8 recovered.
+  // Counted in 332 B blocks, 4 to a full packet, whatever block size the
+  // drone sends (hop_recovered). 0 disables. Bench session 0232: 97 % of
+  // recovered-only impaired windows at <= 3 % loss had 1-8 recovered.
   int recovered_min = 8;
   int weak_rssi_dbm = -78;
   int weak_snr_db = 12;

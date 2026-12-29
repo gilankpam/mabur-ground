@@ -16,9 +16,9 @@ namespace maburgs {
 //
 // seq_rate is the SEND rate estimated from the decoder's newest-seq
 // advance (robust to loss: any arriving symbol advances it), EWMA with a
-// 2 s half-life. During a fade the rate decays and the timeout rides the
-// cap — deliberate: while nothing arrives, waiting costs nothing and the
-// post-fade repair burst can still heal the gap. cap == 0 disables the
+// 2 s half-life that starts at the first sample. During a fade the rate
+// decays and the timeout rides the cap — deliberate: while nothing arrives,
+// waiting costs nothing and the post-fade repair burst can still heal the gap. cap == 0 disables the
 // stretch entirely (fixed floor, the pre-policy behavior).
 //
 // w is self-calibrating: callers pass the largest repair window_len the
@@ -49,7 +49,7 @@ class GapTimeoutPolicy {
     const double dt_s = static_cast<double>(now_ms - s.last_ms) / 1000.0;
     const double inst = static_cast<double>(newest_seq - s.last_seq) / dt_s;
     const double alpha = 1.0 - std::pow(0.5, dt_s / kHalfLifeS);
-    s.rate += alpha * (inst - s.rate);
+    s.rate = s.have_rate ? s.rate + alpha * (inst - s.rate) : inst;
     s.have_rate = true;
     s.last_seq = newest_seq;
     s.last_ms = now_ms;

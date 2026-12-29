@@ -11,7 +11,6 @@
 #include "json.hpp"
 #include "mabur/channel_set.h"
 #include "mabur/config_params.h"
-#include "mabur/sw_wire.h"
 #include "width_param.h"
 
 namespace maburgs {
@@ -59,12 +58,6 @@ std::string relay_stats_fields(const maburgs::RelayStatsIn& r) {
                 r.tx, r.tx_fail, r.tx_refused, r.your_drops,
                 r.tx_scan_drop, static_cast<unsigned long long>(r.sweeps));
   return b;
-}
-
-maburgs::LinkHealthCfg link_health_cfg(const maburgs::Config& cfg) {
-  const auto enh = cfg.uep_layers()[1];
-  return {1, enh.blocks_per_body,
-          static_cast<int>(mabur::sw::kSwHeaderLen) + enh.fec.symbol_size};
 }
 
 namespace {

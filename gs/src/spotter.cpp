@@ -5,13 +5,14 @@
 
 #include "card_rows.h"
 #include "mabur/sbi.h"
+#include "strf.h"
 
 namespace maburgs {
 
 Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
                  std::vector<maburgs::LinkCard*> cards, EngineIo io, Opts opts)
     : io_(std::move(io)),
-      lha_(link_health_cfg(cfg)),
+      lha_(LinkHealthCfg{}),
       rx_(cfg, 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
           {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: the engine hands out whole AUs, no streamed decode*/) {
              cur_ = Au{};
@@ -70,6 +71,14 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
   });
   rx_.agg().set_probe_sink(
       [this](uint8_t card, const mabur::node::RxBody& m) { lha_.on_probe_body(card, m); });
+  // As GsCore::blocks_sink.
+  rx_.set_blocks_sink([this](int blocks) {
+    const uint64_t now_ms = now_us_ / 1000;
+    lha_.set_blocks(blocks, static_cast<double>(now_ms));
+    if (now_ms < blocks_log_next_ms_) return;
+    blocks_log_next_ms_ = now_ms + 1000;
+    if (io_.on_log) io_.on_log(maburgs::strf("fec: the drone sends %d block(s) per packet", blocks));
+  });
   // MSP OSD (maburgs main.cpp's msp sink): receive-only.
   if (cfg.msp.enable) {
     msp_ = std::make_unique<maburgs::MspSink>(

@@ -1335,6 +1335,32 @@ class CtlLog10Test(unittest.TestCase):
         self.assertIn("mcs3/20: bodies=1", out)
         self.assertIn("mcs3/40: bodies=2", out)
 
+    def _block_loss(self, text):
+        d = tempfile.mkdtemp(); p = os.path.join(d, "probe.log")
+        with open(p, "w") as f: f.write(text)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            flightreport.print_probe_report({"E": [], "P": []}, flightreport.load_probelog(p))
+        return re.search(r"block_loss=(\S+)", buf.getvalue()).group(1)
+
+    def test_probelog_rows_count_blocks_by_the_header_above_them(self):
+        """The drone can restart with another block count: the log then
+        carries a second header, and each row is scored by the one above it."""
+        h1, h2 = "probelog 3 bpb=1\n", "probelog 3 bpb=2\n"
+        row = "%d %d 3 20 %d %d 1 30.0 nan -23.0 nan %d.000\n"
+        two = row % (1000, 10, 5, 2, 1000) + row % (1033, 11, 6, 2, 1033)
+        self.assertEqual(self._block_loss(h1 + h2 + two), "0.000")
+        # The header can also come last: a restarted drone's first packet
+        # lands before the log moves to the new session's directory.
+        self.assertEqual(self._block_loss(h2 + two + h1), "0.000")
+        one = row % (1066, 12, 7, 1, 1066)
+        self.assertEqual(self._block_loss(h2 + two + h1 + one), "0.000")
+        self.assertEqual(self._block_loss(h2 + two + one), "0.167")   # 5 of 6
+        # A lost body counts at its own size: 2 + 1 of 2 + 1 + 1.
+        after_gap = row % (1099, 12, 8, 1, 1099)
+        self.assertEqual(
+            self._block_loss(h2 + row % (1033, 10, 6, 2, 1033) + h1 + after_gap), "0.250")
+
     def test_probelog_v2_rows_default_bw_20(self):
         d = tempfile.mkdtemp(); p = os.path.join(d, "probe.log")
         with open(p, "w") as f:

@@ -8,16 +8,37 @@
 #include "mabur/probe_wire.h"
 #include "mabur/profile.h"
 #include "mabur/rc_proto.h"
+#include "mabur/video_blocks.h"
 #include "snr_units.h"
 
 namespace maburgs {
 
+namespace {
+// What the SBI header of a packet of `blocks` blocks announces per block.
+int block_payload(int blocks) {
+  return static_cast<int>(mabur::sw::kSwHeaderLen) + mabur::video_symbol_size(blocks);
+}
+}  // namespace
+
 LinkHealthAssembler::LinkHealthAssembler(const LinkHealthCfg& cfg)
     : cfg_(cfg),
-      probe_track_(ProbeTrackCfg{cfg.probe_bpb, 100, cfg.n_cards}),
+      probe_track_(ProbeTrackCfg{cfg.blocks, 100, cfg.n_cards}),
       probe_card_loss_(static_cast<size_t>(cfg.n_cards)),
       prev_pool_frames_(static_cast<size_t>(cfg.n_cards), 0),
       label_card_inputs_(static_cast<size_t>(cfg.n_cards)) {}
+
+void LinkHealthAssembler::set_blocks(int blocks, double now_ms) {
+  cfg_.blocks = blocks;
+  probe_track_ = ProbeTrack(ProbeTrackCfg{blocks, 100, cfg_.n_cards});
+  probe_track_.set_commanded(probe_cmd_last_, now_ms);
+  probe_loss_.blank_until(now_ms);
+  for (auto& w : probe_card_loss_) w.blank_until(now_ms);
+  // The new decoder knows no rung yet: the next tick marks the current one.
+  edge_ = TransitionEdge{};
+  // Its packet total restarts too and could land on the old snapshot: no
+  // starvation verdict until the next step takes a new one.
+  prev_pkts_out_ = std::numeric_limits<uint64_t>::max();
+}
 
 void LinkHealthAssembler::on_au_begin(uint8_t sid, uint16_t frame_id,
                                       double now_ms) {
@@ -38,7 +59,7 @@ void LinkHealthAssembler::on_probe_body(uint8_t card,
                                         const mabur::node::RxBody& m) {
   mabur::probe::ProbeRx rx;
   if (!mabur::probe::parse_probe_body(m.body.data(), m.body.size(),
-                                      cfg_.probe_block_payload, &rx))
+                                      block_payload(cfg_.blocks), &rx))
     return;
   const double snr = (m.phy_valid && snr_ok(card))
                           ? std::max(m.snr[0], m.snr[1]) * maburgs::kSnrRawToDb
@@ -188,7 +209,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
       mabur::rc::decode_profile(pc, pm, pmcs, pbw);
       const auto spec = mabur::rc::ladder_from(pm, pmcs, pbw)[1];
       const double rate = mabur::rc::phy_rate_mbps(spec);
-      const double us = rate > 0 ? mabur::probe::probe_body_len(cfg_.probe_bpb, cfg_.probe_block_payload) * 8.0 / rate : 0.0;
+      const double us = rate > 0 ? mabur::probe::probe_body_len(cfg_.blocks, block_payload(cfg_.blocks)) * 8.0 / rate : 0.0;
       tail = static_cast<int>(std::ceil(us / 1000.0));
       if (tail < 1) tail = 1;
     }
@@ -266,9 +287,10 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   health.probe_loss = probe_sample.valid ? probe_sample.loss : 0.0;
   health.probe_expected_syms = probe_loss_.expected_in_window(now_ms);
   // Cumulative expected bodies for the body-count clean streak. Expected
-  // books bpb blocks per AU (ProbeTrack), so this is exact.
-  health.probe_bodies_total = pu.expected_blocks / static_cast<uint64_t>(cfg_.probe_bpb);
+  // books cfg_.blocks blocks per AU (ProbeTrack), so this is exact.
+  health.probe_bodies_total = pu.expected_blocks / static_cast<uint64_t>(cfg_.blocks);
   health.probe_rung = in.probe_rung;
+  health.blocks_per_packet = cfg_.blocks;
   health.rf_snr_db = rf_snr_db;
   health.rf_evm_db = rf_evm_db;
   health.rf_rssi_dbm = rf_rssi_dbm;

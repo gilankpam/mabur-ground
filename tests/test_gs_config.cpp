@@ -1288,8 +1288,7 @@ TEST(probe_block_defaults) {
   const auto& p = c.link.ladder_cfg.probe;
   CHECK(p.enable); CHECK(p.rung_offset == 1); CHECK(p.clean_bodies == 90);
   CHECK(p.max_util == c.link.ladder_cfg.down_util);  // sentinel resolved
-  CHECK(p.min_syms == 16); CHECK(p.silence_ms == 500); CHECK(p.pin_mcs == -1);
-  CHECK(c.link.ladder_cfg.s3_min_syms == 50);
+  CHECK(p.silence_ms == 500); CHECK(p.pin_mcs == -1);
 }
 
 TEST(probe_block_parses_and_bounds) {
@@ -1299,14 +1298,13 @@ TEST(probe_block_parses_and_bounds) {
       "max_util = 0.4\nmin_syms = 20\nsilence_ms = 800\npin_mcs = 5\n"));
   const auto& p = c.link.ladder_cfg.probe;
   CHECK(!p.enable); CHECK(p.rung_offset == 2); CHECK(p.clean_bodies == 180);
-  CHECK(std::abs(p.max_util - 0.4) < 1e-9); CHECK(p.min_syms == 20);
+  CHECK(std::abs(p.max_util - 0.4) < 1e-9);
   CHECK(p.silence_ms == 800); CHECK(p.pin_mcs == 5);
-  CHECK(c.link.ladder_cfg.s3_min_syms == 30);
   bool threw = false;
   try { maburgs::load_config(write_tmp("[link.probe]\nrung_offset = 0\n")); }
   catch (const std::exception&) { threw = true; }
   CHECK(threw);
-  // link.probe.min_syms is bounded [4, 100000] -- 0 must reject too.
+  // link.probe.min_syms sets nothing but is still range-checked.
   threw = false;
   try { maburgs::load_config(write_tmp("[link.probe]\nmin_syms = 0\n")); }
   catch (const std::exception&) { threw = true; }
@@ -1342,8 +1340,7 @@ TEST(old_flat_probe_keys_fail_boot) {
   }
 }
 
-// s3_min_syms feeds s3_usable()'s h.s3_expected_syms >= s3_min_syms comparison
-// directly -- a non-positive value would silently disable every s3 demote.
+// s3_min_syms sets nothing but is still range-checked.
 TEST(s3_min_syms_rejects_non_positive) {
   for (const char* v : {"0", "-5"}) {
     bool threw = false;
