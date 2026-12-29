@@ -13,6 +13,8 @@ trap 'rm -rf "$TMP"' EXIT
 
 # BLOCKS_PER_PACKET=2|4 runs the same checks against a drone set to that many
 # FEC blocks per packet (the GS has no setting for it: it follows the drone).
+# The recovery counts in the seed comments below are for 1 block; at 2 and 4
+# only the checks themselves hold.
 DRONE_CFG="${DRONE_CFG:-$MABUR_DIR/bundle/mabur.default.toml}"
 BLOCKS=${BLOCKS_PER_PACKET:-1}
 if [ "$BLOCKS" != 1 ]; then

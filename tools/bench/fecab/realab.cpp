@@ -1,3 +1,4 @@
+// Needs mabur at d883d0ca to build: frame_window() and the 3-argument begin_frame() are gone after it.
 // A/B on the real SwEncoder/SwDecoder: frame-tail rule vs frame_window. Same frame and loss model as fecsim.
 #include <algorithm>
 #include <cmath>

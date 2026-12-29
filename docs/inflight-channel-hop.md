@@ -95,6 +95,13 @@ refreshes the rendezvous silence timer (`ChannelPlan::is_link_video`, keyed
 on `rx_channel`; 0 = unknown still counts), so a scout dwell catching the
 drone on another member cannot hold the GS in SESSION.
 
+Packets heard on a visit still reach the decoder, but only those from the
+same places (op, or the hop target) may change the FEC block count it
+follows (`GsCore::on_rx`): another drone on a visited channel, sending
+another count, is not decoded. There 0 does not count once a video packet
+has carried its channel, since a card also stamps 0 while it retunes back
+from a visit; it counts from a source that stamps nothing else (a replay).
+
 A second `hop_order()` while one is in flight makes `ChannelPlan` self-emit
 a `hop_withdraw` M-line for the abandoned attempt before starting the new
 one, so the log carries every attempt.

@@ -23,8 +23,8 @@ namespace maburgs {
 // behavior).
 //
 // w is self-calibrating: callers pass the largest repair window_len the
-// decoder saw in the last seconds (the GS config does not know the drone's
-// fec.window, and a declared frame picks its own span).
+// decoder saw in the last seconds (a repair reaches back over its own frame
+// only, so the span follows the frame sizes).
 // Until a repair has been seen (w == 0) a conservative default applies.
 class GapTimeoutPolicy {
  public:

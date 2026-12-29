@@ -1,3 +1,4 @@
+// Needs mabur at d883d0ca to build: frame_window() and the 3-argument begin_frame() are gone after it.
 // Paired A/B: same frames and same per-frame loss mask through the real codec under the frame-tail rule and R.
 #include <algorithm>
 #include <atomic>
