@@ -1,0 +1,135 @@
+#include "frame_ledger.h"
+
+#include <algorithm>
+
+namespace maburgs {
+
+void FrameLedger::reset() {
+  frames_.clear();
+  std::fill(pos_.begin(), pos_.end(), kNone);
+  have_ = false;
+  new_dead_.clear();
+  ++resets_;
+}
+
+FrameLedger::Frame* FrameLedger::find(uint64_t id) {
+  for (auto it = frames_.rbegin(); it != frames_.rend(); ++it) {
+    if (it->id == id) return &*it;
+    if (it->id < id) break;
+  }
+  return nullptr;
+}
+
+const FrameLedger::Frame* FrameLedger::find_seq(uint8_t sid, uint32_t seq) const {
+  for (auto it = frames_.rbegin(); it != frames_.rend(); ++it)
+    if (it->sid == sid && seq - it->first_seq < it->n) return &*it;
+  return nullptr;
+}
+
+void FrameLedger::on_packet(const Pkt& p) {
+  if (p.n == 0 || p.card >= pos_.size()) return;
+  // Unwrap the 16-bit frame number around the newest frame seen. A jump no
+  // reordering explains is a new encoder: start over.
+  uint64_t id;
+  if (!have_) {
+    id = p.frame_no;
+  } else {
+    const int16_t d = static_cast<int16_t>(p.frame_no - static_cast<uint16_t>(newest_));
+    if (d > 512 || d < -512 || static_cast<int64_t>(newest_) + d < 0) {
+      reset();
+      id = p.frame_no;
+    } else {
+      id = static_cast<uint64_t>(static_cast<int64_t>(newest_) + d);
+    }
+  }
+  if (!have_) {
+    have_ = true;
+    newest_ = id;
+    cursor_ = {static_cast<int64_t>(id), 0};
+  }
+  if (id > newest_) newest_ = id;
+
+  Frame* f = find(id);
+  if (!f) {
+    if (!frames_.empty() && id < frames_.front().id) return;   // older than the record
+    Frame nf;
+    nf.id = id;
+    nf.sid = p.sid;
+    nf.n = p.n;
+    nf.r = p.r;
+    nf.mcs = p.mcs;
+    nf.first_seq = p.repair ? p.seq : p.seq - p.idx;
+    auto at = std::upper_bound(frames_.begin(), frames_.end(), id,
+                               [](uint64_t v, const Frame& x) { return v < x.id; });
+    f = &*frames_.insert(at, nf);
+    while (frames_.size() > kKeep) frames_.pop_front();
+    f = find(id);
+    if (!f) return;
+  }
+  const int place = p.repair ? f->n + p.idx : p.idx;
+  if (place >= f->n + f->r || place >= kMaxPkts) return;   // not a place this frame has
+  if (!f->got[static_cast<size_t>(place)]) {
+    f->got[static_cast<size_t>(place)] = true;
+    ++f->got_n;
+    if (f->lost[static_cast<size_t>(place)] && !p.retx) ++late_n_;
+  }
+  if (!p.retx) {
+    const Pos here{static_cast<int64_t>(id), place};
+    if (here > pos_[p.card]) pos_[p.card] = here;
+  }
+  scan();
+}
+
+void FrameLedger::scan() {
+  Pos lead = kNone, lag{INT64_MAX, 0};
+  for (const Pos& c : pos_) {
+    lead = std::max(lead, c);
+    lag = std::min(lag, c);
+  }
+  if (lead == kNone) return;
+  // A card a whole frame behind the leader is not waited for.
+  const Pos limit = std::min(lead, std::max(lag, Pos{lead.first - 1, 0}));
+  while (cursor_ < limit) {
+    Frame* f = find(static_cast<uint64_t>(cursor_.first));
+    if (!f) {
+      // No packet of this frame was ever delivered.
+      if (cursor_.second == 0) ++missing_n_;
+      cursor_ = {cursor_.first + 1, 0};
+      continue;
+    }
+    const int total = f->n + f->r;
+    const int end = cursor_.first < limit.first ? total : std::min(total, limit.second);
+    for (int k = cursor_.second; k < end; ++k) {
+      if (f->got[static_cast<size_t>(k)]) continue;
+      f->lost[static_cast<size_t>(k)] = true;
+      ++f->lost_n;
+      ++lost_n_;
+    }
+    if (!f->dead && f->got_n < f->n && f->lost_n > f->r) {
+      f->dead = true;
+      ++dead_n_[f->sid & 1];
+      new_dead_.push_back({f->sid, f->first_seq, f->n, f->id, f->mcs});
+    }
+    if (cursor_.first < limit.first) cursor_ = {cursor_.first + 1, 0};
+    else { cursor_.second = std::max(cursor_.second, end); break; }
+  }
+}
+
+int FrameLedger::verdict(uint8_t sid, uint32_t seq) const {
+  const Frame* f = find_seq(sid, seq);
+  if (!f) return -1;
+  if (!f->dead || f->got_n >= f->n) return 0;
+  return f->lost[seq - f->first_seq] ? 1 : 0;
+}
+
+bool FrameLedger::dead(uint8_t sid, uint32_t seq) const {
+  const Frame* f = find_seq(sid, seq);
+  return f && f->dead && f->got_n < f->n;
+}
+
+bool FrameLedger::settled_before(uint8_t sid, uint32_t seq) const {
+  const Frame* f = find_seq(sid, seq);
+  return f && cursor_.first >= static_cast<int64_t>(f->id);
+}
+
+}  // namespace maburgs

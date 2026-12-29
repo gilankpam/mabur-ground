@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "rx_path.h"
 
 #include <utility>
@@ -16,10 +17,12 @@ RxPath::RxPath(const Config& cfg, int n_cards, Opts opts, FrameStream::Callbacks
            block_limits(1).arrival_guard),
       frames_({static_cast<uint64_t>(cfg.video.frame_gap_timeout_ms),
                cfg.video.frame_lookahead, FrameStreamCfg{}.stall_reset_ms,
-               static_cast<uint64_t>(cfg.video.enh_skip_ms)},
+               static_cast<uint64_t>(cfg.link.exact_loss ? std::max(1, cfg.video.enh_skip_ms)
+                                                         : cfg.video.enh_skip_ms)},
               std::move(cb)),
       gap_(cfg.video.frame_gap_timeout_ms, cfg.video.frame_gap_timeout_max_ms),
       frame_wire_(!opts.session_gate) {
+  if (cfg.link.exact_loss) frames_.set_ledger(&agg_.ledger());
   if (opts_.arrival_meta)
     agg_.set_frag_sink([this](const mabur::DecodedFrag& f) {
       if (frame_wire_)

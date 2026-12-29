@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "mabur/node.h"
+#include "frame_ledger.h"
 #include "mabur/uep_decoder.h"
 #ifdef MABUR_LOSS_SIM
 #include "loss_sim.h"
@@ -139,6 +140,8 @@ class Aggregator {
 
   const CardTrack& card(int id) const { return cards_[static_cast<size_t>(id)]; }
   int n_cards() const { return static_cast<int>(cards_.size()); }
+  FrameLedger& ledger() { return ledger_; }
+  const FrameLedger& ledger() const { return ledger_; }
   mabur::UepDecoder& decoder() { return dec_; }
   const mabur::UepDecoder& decoder() const { return dec_; }
   uint16_t last_video_seq() const { return last_video_seq_; }
@@ -154,6 +157,7 @@ class Aggregator {
  private:
   std::function<void(const std::string&)> gaplog_;
   mabur::UepDecoder dec_;
+  FrameLedger ledger_;
   int blocks_;
   uint64_t last_base_us_ = 0, last_enh_us_ = 0;
 #ifdef MABUR_LOSS_SIM

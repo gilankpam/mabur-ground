@@ -215,6 +215,8 @@ class GsCore {
   // owned, like the decoder it reads. nack_interval_t0 = previous sideport
   // export, for link.nack.fill_pps.
   mabur::NackTracker nack{cfg.link.nack};
+  uint64_t dead_cur[2] = {0, 0};   // SPIKE: dead frames heard at the commanded rate, per layer
+  uint64_t base_dead_seen = 0;     // dead_cur[0] at the last ladder step
   uint64_t enh_lost_seen = 0;   // fstream.enh_lost() at the last ladder step
   bool base_loss_seen = false;  // base residual loss was standing at that step
   // SPIKE: events.log (gs_host.h `event`)

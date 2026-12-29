@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "frame_ledger.h"
 #include "au_ring.h"
 #include "mabur/frame_wire.h"
 #include "mabur/hevc_ps.h"
@@ -124,6 +125,8 @@ class FrameStream {
   uint64_t stall_resets() const { return stall_resets_; }
   // Quick skip: holed or missing enhance frames given up early, and enhance
   // frames dropped behind one because their reference is gone.
+  // SPIKE: quick skip reads the send-order record instead of a wait.
+  void set_ledger(const FrameLedger* l) { ledger_ = l; }
   uint64_t enh_skipped() const { return enh_skipped_; }
   uint64_t enh_group_dropped() const { return enh_group_dropped_; }
   // Enhance frames the air damaged beyond FEC, salvaged ones included, the
@@ -188,6 +191,7 @@ class FrameStream {
     std::optional<SliceAssembler> sa;
   };
   void try_emit(uint64_t now_ms);
+  const FrameLedger* ledger_ = nullptr;
   void finish(Slot& s, bool complete);
   bool lone(const Slot& s) const;
   // True once a frame later than `s` has been arriving for enh_skip_ms.

@@ -643,9 +643,9 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     // SPIKE: the demote/NACK timeline, headed by the settings it ran with.
     events = log_writer->open(
         debug.dir(), "events.log",
-        maburgs::strf("eventlog 1 enh_skip_ms=%d enh_lost_demote=%d decide_on_loss=%d frame_end_ms=%d feedback_ms=%d",
+        maburgs::strf("eventlog 2 enh_skip_ms=%d enh_lost_demote=%d decide_on_loss=%d exact_loss=%d feedback_ms=%d",
                       static_cast<int>(cfg.video.enh_skip_ms), cfg.link.enh_lost_demote ? 1 : 0,
-                      cfg.link.decide_on_loss ? 1 : 0, static_cast<int>(cfg.link.nack.frame_end_ms),
+                      cfg.link.decide_on_loss ? 1 : 0, cfg.link.exact_loss ? 1 : 0,
                       cfg.link.feedback_ms));
     // Gated on ring.on() too (not just debug.ok()): with au_ring.enable=false
     // there are never any rows to write, and an emplace here would leave

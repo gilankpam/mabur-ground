@@ -81,6 +81,7 @@ bool is_video_body(const uint8_t* body, size_t len) {
 Aggregator::Aggregator(const std::array<mabur::UepLayerCfg, 2>& layers,
                        uint32_t seq_horizon, int n_cards, uint32_t arrival_guard)
     : dec_(layers, seq_horizon, arrival_guard),
+      ledger_(n_cards),
       blocks_(layers[0].blocks_per_body),
       cards_(static_cast<size_t>(n_cards)) {}
 
@@ -349,6 +350,27 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   }
   ++c.video_bodies;
   last_video_us_ = m.mono_us;
+  // SPIKE: the send-order record, fed before the decoder so a fragment the
+  // decoder hands out already sees this packet's consequences.
+  if (m.crc_ok && (stream_id == 0 || stream_id == 1)) {
+    mabur::sw::SwHeader h;
+    const size_t off = mabur::SBI_HDR_LEN + 2;
+    if (m.body.size() > off &&
+        mabur::sw::parse_header(m.body.data() + off, m.body.size() - off, &h) && h.frame) {
+      FrameLedger::Pkt p;
+      p.card = m.card_id;
+      p.sid = static_cast<uint8_t>(stream_id);
+      p.repair = h.repair;
+      p.retx = (m.body[3] & mabur::kSbiRetxMark) != 0;
+      p.frame_no = static_cast<uint16_t>(h.repair_key >> 16);
+      p.idx = static_cast<uint8_t>(h.repair_key >> 8);
+      p.r = static_cast<uint8_t>(h.repair_key);
+      p.n = h.window_len;
+      p.seq = h.seq;
+      p.mcs = m.mcs;
+      ledger_.on_packet(p);
+    }
+  }
   for (const auto& r :
        dec_.add_body(m.body.data(), m.body.size(), m.mono_us / 1000, m.mcs,
                      m.mono_us, m.crc_ok))

@@ -579,8 +579,7 @@ void GsCore::log_event_counters(uint64_t t_ms) {
 }
 
 bool GsCore::base_hole_open() const {
-  return nack_on && cfg.link.nack.frame_end_ms > 0 &&
-         (nack.outstanding() > 0 || fstream.tail_view(0).has_value());
+  return false;
 }
 
 void GsCore::tick(uint64_t drained_ms, bool dump_now) {
@@ -624,8 +623,9 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       ni.util = [&] { return vrx.ctl().util(); };
       ni.down_util = vrx.ladder().down_util;
       ni.gap_timeout_ms = fstream.gap_ms(0);
-      ni.last_rx_ms = agg.last_base_us() / 1000;
-      ni.next_rx_ms = agg.last_enh_us() / 1000;
+      // Ask the moment a base frame is dead, and not while it can still heal.
+      if (cfg.link.exact_loss)
+        ni.verdict = [&](uint32_t s) { return agg.ledger().verdict(0, s); };
       if (auto n = nack.poll(drained_ms, ni)) {
         if (host.event) {
           int syms = 0;
@@ -840,11 +840,28 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
   if (lh.probe_tail_ms) rcf_slot.set_probe_tail_ms(*lh.probe_tail_ms);
   last_health = lh.health;
   // Held until a step reads it: the ladder decides once per feedback period.
-  if (cfg.link.enh_lost_demote && fstream.enh_lost() != enh_lost_seen)
-    last_health.s3_residual_loss = std::max(last_health.s3_residual_loss, 1e-3);
+  // Exact loss: a frame that could not heal on its own is the loss, known
+  // when the send order proves it. One heard at another rate than the one
+  // now commanded was sent before the last change took effect and is not
+  // this rung's loss.
+  if (cfg.link.exact_loss)
+    for (const auto& d : agg.ledger().take_dead()) {
+      const bool cur = d.mcs == 255 || d.mcs == vrx.cur_op().mcs;
+      if (cur) ++dead_cur[d.sid & 1];
+      if (host.event)
+        host.event(maburgs::strf("X %llu %d %llu %d %d %d",
+                                 static_cast<unsigned long long>(drained_ms), d.sid,
+                                 static_cast<unsigned long long>(d.frame), d.n, d.mcs, cur ? 1 : 0));
+    }
+  const uint64_t enh_lost_now = cfg.link.exact_loss ? dead_cur[1] : fstream.enh_lost();
+  const bool new_enh = cfg.link.enh_lost_demote && enh_lost_now != enh_lost_seen;
+  if (new_enh) last_health.s3_residual_loss = std::max(last_health.s3_residual_loss, 1e-3);
   // One early decision per loss: the windows hold a loss long after it is new.
-  const bool new_enh = cfg.link.enh_lost_demote && fstream.enh_lost() != enh_lost_seen;
-  const bool new_base = last_health.residual_loss > 0.0 && !base_loss_seen;
+  bool new_base = last_health.residual_loss > 0.0 && !base_loss_seen;
+  if (cfg.link.exact_loss && dead_cur[0] != base_dead_seen) {
+    last_health.residual_loss = std::max(last_health.residual_loss, 1e-3);
+    new_base = true;
+  }
   if (cfg.link.decide_on_loss) last_health.decide_now = new_enh || new_base;
   log_event_counters(drained_ms);
   const maburgs::LinkHealth& health = last_health;
@@ -879,7 +896,8 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
     // packet snapshot and the RF staleness snapshot, link_health.cpp.
     if (!out->is_disc) {
       lha.on_step_sent(agg);
-      enh_lost_seen = fstream.enh_lost();
+      enh_lost_seen = enh_lost_now;
+      base_dead_seen = dead_cur[0];
       base_loss_seen = health.residual_loss > 0.0;
     }
     std::vector<maburgs::CardSnapshot> snaps;
@@ -1065,6 +1083,16 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       stats_line += maburgs::strf(" enhskip[skip/group]=%llu/%llu",
                                   static_cast<unsigned long long>(fstream.enh_skipped()),
                                   static_cast<unsigned long long>(fstream.enh_group_dropped()));
+    if (cfg.link.exact_loss) {
+      const auto& lg = agg.ledger();
+      stats_line += maburgs::strf(" ledger[dead0/dead1/lost/late/missing/reset]=%llu/%llu/%llu/%llu/%llu/%llu",
+                                  static_cast<unsigned long long>(lg.dead_count(0)),
+                                  static_cast<unsigned long long>(lg.dead_count(1)),
+                                  static_cast<unsigned long long>(lg.lost_packets()),
+                                  static_cast<unsigned long long>(lg.late_packets()),
+                                  static_cast<unsigned long long>(lg.missing_frames()),
+                                  static_cast<unsigned long long>(lg.resets()));
+    }
     stats_line += maburgs::strf(" base[nacksaved/lost]=%llu/%llu",
                                 static_cast<unsigned long long>(fstream.base_nack_saved()),
                                 static_cast<unsigned long long>(fstream.base_lost()));

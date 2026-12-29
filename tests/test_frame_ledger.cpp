@@ -1,0 +1,100 @@
+// SPIKE: FrameLedger, exact loss from the send order.
+#include "mtest.h"
+#include "frame_ledger.h"
+using maburgs::FrameLedger;
+
+namespace {
+// Frame f of layer sid holds n sources and r repairs; its first source seq is 100*f.
+FrameLedger::Pkt pk(int card, int f, int place, int n = 4, int r = 2, int sid = 0) {
+  FrameLedger::Pkt p;
+  p.card = static_cast<uint8_t>(card);
+  p.sid = static_cast<uint8_t>(sid);
+  p.frame_no = static_cast<uint16_t>(f);
+  p.n = static_cast<uint8_t>(n);
+  p.r = static_cast<uint8_t>(r);
+  p.repair = place >= n;
+  p.idx = static_cast<uint8_t>(p.repair ? place - n : place);
+  p.seq = static_cast<uint32_t>(100 * f + (p.repair ? 0 : place));
+  return p;
+}
+}  // namespace
+
+TEST(one_card_a_hole_the_repairs_cover_is_not_dead) {
+  FrameLedger L(1);
+  for (int k : {0, 2, 3, 4, 5}) L.on_packet(pk(0, 7, k));
+  CHECK(L.lost_packets() == 1);
+  CHECK(!L.dead(0, 701));
+  CHECK(L.verdict(0, 701) == 0);   // lost, but the frame healed
+  CHECK(L.dead_count(0) == 0);
+}
+
+TEST(one_card_dead_the_moment_losses_exceed_the_repairs) {
+  FrameLedger L(1);
+  L.on_packet(pk(0, 7, 0));
+  L.on_packet(pk(0, 7, 3));   // 1 and 2 lost: as many as repairs, may still heal
+  CHECK(!L.dead(0, 700));
+  L.on_packet(pk(0, 7, 5));   // repair 0 lost too: three lost, two repairs
+  CHECK(L.dead(0, 700));
+  CHECK(L.verdict(0, 701) == 1);
+  CHECK(L.verdict(0, 702) == 1);
+  CHECK(L.verdict(0, 700) == 0);   // delivered
+  CHECK(L.verdict(0, 999) == -1);  // no such frame on record
+  const auto d = L.take_dead();
+  CHECK(d.size() == 1 && d[0].first_seq == 700 && d[0].n == 4);
+}
+
+TEST(a_tail_loss_is_known_when_the_next_frame_starts) {
+  FrameLedger L(1);
+  L.on_packet(pk(0, 7, 0));
+  CHECK(L.dead_count(0) == 0);          // nothing later heard: nothing proven
+  L.on_packet(pk(0, 8, 0, 4, 2, 1));    // the next frame: all of frame 7's rest is lost
+  CHECK(L.dead_count(0) == 1);
+  CHECK(L.settled_before(1, 800));
+}
+
+TEST(two_cards_a_packet_is_not_lost_until_both_have_passed_it) {
+  FrameLedger L(2);
+  L.on_packet(pk(0, 7, 0));
+  L.on_packet(pk(1, 7, 0));
+  L.on_packet(pk(0, 7, 2));   // card 0 missed place 1; card 1 has not passed it
+  CHECK(L.lost_packets() == 0);
+  L.on_packet(pk(1, 7, 1));   // card 1 delivers it a moment later
+  L.on_packet(pk(1, 7, 2));
+  CHECK(L.lost_packets() == 0);
+  CHECK(L.late_packets() == 0);
+  L.on_packet(pk(0, 7, 4));   // both cards miss place 3
+  L.on_packet(pk(1, 7, 4));
+  CHECK(L.lost_packets() == 1);
+}
+
+TEST(a_card_a_frame_behind_is_not_waited_for) {
+  FrameLedger L(2);
+  L.on_packet(pk(1, 6, 0, 4, 2, 1));              // card 1 goes deaf after this (an enhance frame)
+  for (int k : {0, 3}) L.on_packet(pk(0, 7, k));  // card 0: two holes in frame 7
+  L.on_packet(pk(0, 8, 0, 4, 2, 1));              // the next frame starts
+  CHECK(L.dead_count(0) == 0);                    // still inside the one-frame wait
+  L.on_packet(pk(0, 9, 0));                       // one more frame: frame 7 is settled
+  CHECK(L.dead_count(0) == 1);
+}
+
+TEST(a_resend_fills_its_place_without_moving_the_card) {
+  FrameLedger L(1);
+  L.on_packet(pk(0, 7, 0));
+  L.on_packet(pk(0, 8, 0, 4, 2, 1));
+  CHECK(L.dead(0, 700));
+  for (int k : {1, 2, 3}) { auto p = pk(0, 7, k); p.retx = true; L.on_packet(p); }
+  CHECK(!L.dead(0, 700));          // whole again
+  CHECK(L.late_packets() == 0);    // a re-send is not a wrong call
+  CHECK(L.verdict(0, 701) == 0);
+}
+
+TEST(a_new_encoder_starts_the_record_over) {
+  FrameLedger L(1);
+  L.on_packet(pk(0, 5000, 0));
+  L.on_packet(pk(0, 3, 0));
+  CHECK(L.resets() == 1);
+  L.on_packet(pk(0, 3, 1));
+  CHECK(L.lost_packets() == 0);
+}
+
+MTEST_MAIN

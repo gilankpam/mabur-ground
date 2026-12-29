@@ -148,7 +148,13 @@ void FrameStream::try_emit(uint64_t now_ms) {
         // missing frame's sid is unknowable, so wait the slower stream out.
         const bool enh_gap = cfg_.enh_skip_ms && gap_is_enhance(*head);
         bool stale = now_ms >= head->first_ms +
-                                   (enh_gap ? std::min(cfg_.enh_skip_ms, gap_ms_max()) : gap_ms_max());
+                                   (enh_gap && !ledger_ ? std::min(cfg_.enh_skip_ms, gap_ms_max())
+                                                        : gap_ms_max());
+        // Every frame sent before head is settled: the missing enhance
+        // frames can no longer arrive.
+        if (enh_gap && ledger_ && head->have_seq_at_max &&
+            ledger_->settled_before(head->sid, head->seq_at_max))
+          stale = true;
         if (lone(*head)) {
           if (!stale) return;
           // Frames were emitted after this one arrived, so the stream is
@@ -219,7 +225,10 @@ void FrameStream::try_emit(uint64_t now_ms) {
     // force-advance if the stream has run lookahead frames ahead.
     bool stale = now_ms >= head->last_progress_ms + frame_gap_ms(*head);
     bool ahead = max_known >= head->id64 + static_cast<uint64_t>(cfg_.lookahead);
-    const bool skip = cfg_.enh_skip_ms && head->sid == 1 && overtaken(*head, now_ms);
+    const bool skip =
+        cfg_.enh_skip_ms && head->sid == 1 &&
+        (ledger_ ? head->have_seq_at_max && ledger_->dead(1, head->seq_at_max)
+                 : overtaken(*head, now_ms));
     if (skip && !stale && !ahead) ++enh_skipped_;
     if (stale || ahead || skip) { finish(*head, false); continue; }
     return;
