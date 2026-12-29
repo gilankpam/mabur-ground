@@ -141,14 +141,16 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   if (pktlog) {
     mabur::sw::SwHeader h;
     const bool sw = mabur::sw::parse_header(m.body.data(), m.body.size(), &h);
-    std::fprintf(pktlog, "%u %llu %u %u %d %u %d %zu %d %u %u %u\n",
+    mabur::sw::SwHeader hv;  // last column: our own checksum's verdict
+    const bool whole = mabur::sw::verify(m.body.data(), m.body.size(), &hv);
+    std::fprintf(pktlog, "%u %llu %u %u %d %u %d %zu %d %u %u %u %d\n",
                  static_cast<unsigned>(m.card_id),
                  static_cast<unsigned long long>(m.mono_us), m.tsfl,
                  static_cast<unsigned>(m.mac_seq), m.crc_ok ? 1 : 0,
                  static_cast<unsigned>(m.mcs),
                  m.body.size() > 10 ? m.body[10] : -1, m.body.size(),
                  sw ? (h.repair ? 1 : 0) : -1, sw ? h.seq : 0,
-                 sw ? h.window_len : 0, sw ? h.repair_key : 0);
+                 sw ? h.window_len : 0, sw ? h.repair_key : 0, whole ? 1 : 0);
   }
 
 #ifdef MABUR_LOSS_SIM
