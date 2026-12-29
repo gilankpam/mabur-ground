@@ -119,7 +119,17 @@ void FrameLedger::scan() {
 
 int FrameLedger::verdict(uint8_t sid, uint32_t seq) const {
   const Frame* f = find_seq(sid, seq);
-  if (!f) return -1;
+  if (!f) {
+    // Between two frames of this layer on record: a frame no card heard any
+    // packet of. Lost for certain once the later frame's start is settled.
+    const Frame *prev = nullptr, *next = nullptr;
+    for (const auto& x : frames_) {
+      if (x.sid != sid) continue;
+      if (static_cast<int32_t>(seq - x.first_seq) >= x.n) prev = &x;
+      else if (static_cast<int32_t>(x.first_seq - seq) > 0 && !next) next = &x;
+    }
+    return prev && next && prev->id < next->id && cursor_.first >= static_cast<int64_t>(next->id) ? 1 : -1;
+  }
   if (!f->dead || f->got_n >= f->n) return 0;
   return f->lost[seq - f->first_seq] ? 1 : 0;
 }

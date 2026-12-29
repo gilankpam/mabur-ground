@@ -88,6 +88,18 @@ TEST(a_resend_fills_its_place_without_moving_the_card) {
   CHECK(L.verdict(0, 701) == 0);
 }
 
+TEST(a_frame_nobody_heard_is_lost_once_the_next_one_starts) {
+  FrameLedger L(1);
+  for (int k = 0; k < 6; ++k) L.on_packet(pk(0, 7, k));
+  CHECK(L.verdict(0, 900) == -1);       // nothing after it on record yet
+  for (int k = 0; k < 6; ++k) L.on_packet(pk(0, 8, k, 4, 2, 1));
+  L.on_packet(pk(0, 11, 0));            // base frame 9 (seqs 900..) never arrived
+  CHECK(L.verdict(0, 900) == 1);
+  CHECK(L.verdict(0, 903) == 1);
+  CHECK(L.verdict(0, 1100) == 0);
+  CHECK(L.verdict(0, 1200) == -1);
+}
+
 TEST(a_new_encoder_starts_the_record_over) {
   FrameLedger L(1);
   L.on_packet(pk(0, 5000, 0));
