@@ -135,13 +135,8 @@ TEST(trunc_base_counts_sid0_truncations) {
   };
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 0;
-  // A payload bigger than gen_layers()'s window (128 symbols) so most of the
-  // frame spends repair credit continuously (frame_hold_syms only holds the
-  // last few symbols to the frame end) -- a default-size AU fits the window
-  // whole, so every drop_every lands on either an all-source or an
-  // all-repair body, which a frame-end batch sized for exactly the frame it
-  // covers always survives alone.
-  for (auto& b : gen_bodies(/*aus=*/600, /*dt_ms=*/16.0, /*drop_every=*/3,
+  // Every second body gone: more than the frames' repairs make up for.
+  for (auto& b : gen_bodies(/*aus=*/600, /*dt_ms=*/16.0, /*drop_every=*/2,
                             /*payload_bytes=*/45000)) {
     t = b.mono_us;
     rx(g, b);
