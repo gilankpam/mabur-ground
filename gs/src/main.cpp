@@ -40,6 +40,7 @@
 #include "gs_host.h"
 #include "ladder_residual.h"
 #include "log_writer.h"
+#include "strf.h"
 #ifdef MABUR_LOSS_SIM
 #include "loss_control.h"
 #endif
@@ -395,6 +396,10 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // and every retired writer reaches the disk -- after they are gone.
   maburgs::LogWriterReaper log_reaper;
   std::unique_ptr<maburgs::LogWriter> log_writer;
+  maburgs::LogWriter::Stream events = maburgs::LogWriter::kBadStream;
+  host.event = [&](const std::string& s) {
+    if (log_writer && events != maburgs::LogWriter::kBadStream) log_writer->line(events, s.data(), s.size());
+  };
   // cal.log: the calibration run's raw record (runs, sweeps, walls,
   // capacity cells, applies). Unlike ctl.log/probe.log/au.log below, this
   // uses its own private LogWriter (cal_log.h) rather than the shared
@@ -635,6 +640,13 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     logs.probe = &*probe_log;
     fec_log.emplace(*log_writer, debug.dir());
     logs.fec = &*fec_log;
+    // SPIKE: the demote/NACK timeline, headed by the settings it ran with.
+    events = log_writer->open(
+        debug.dir(), "events.log",
+        maburgs::strf("eventlog 1 enh_skip_ms=%d enh_lost_demote=%d decide_on_loss=%d frame_end_ms=%d feedback_ms=%d",
+                      static_cast<int>(cfg.video.enh_skip_ms), cfg.link.enh_lost_demote ? 1 : 0,
+                      cfg.link.decide_on_loss ? 1 : 0, static_cast<int>(cfg.link.nack.frame_end_ms),
+                      cfg.link.feedback_ms));
     // Gated on ring.on() too (not just debug.ok()): with au_ring.enable=false
     // there are never any rows to write, and an emplace here would leave
     // au.log containing only its "# aulog 5" header -- reads as "the
@@ -654,7 +666,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     fec_log.reset();
     au_log.reset();
     scan_log.reset();
-    flight_jsonl = maburgs::LogWriter::kBadStream;
+    flight_jsonl = events = maburgs::LogWriter::kBadStream;
     log_reaper.retire(std::move(log_writer));
   };
   if (debug.ok()) open_debug_logs();
@@ -677,6 +689,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     if (ctl_log) ctl_log->rotate(debug.dir());
     if (probe_log) probe_log->rotate(debug.dir());
     if (fec_log) fec_log->rotate(debug.dir());
+    if (events != maburgs::LogWriter::kBadStream) log_writer->reopen(events, debug.dir());
     if (au_log) au_log->rotate(debug.dir());
     if (scan_log) scan_log->rotate(debug.dir());
     std::fprintf(stderr, "debug-log: new link session: session %s -> %s\n",

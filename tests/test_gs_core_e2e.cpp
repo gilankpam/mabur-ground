@@ -20,6 +20,7 @@
 #include <deque>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -270,10 +271,12 @@ struct Rig {
   // radio.channel auto.
   const int n_cards_arg;
   const bool pinned_arg;
+  bool fast_demote_arg = false;
   FakeClock clk;
   maburgs::Config cfg = [this] {
     maburgs::Config c = gs_config();
     if (!pinned_arg) c.radio.pin.reset();
+    c.link.enh_lost_demote = c.link.decide_on_loss = fast_demote_arg;
     return c;
   }();
   const uint8_t width = maburgs::derived_width(cfg.link);
@@ -289,6 +292,7 @@ struct Rig {
 
   // Host captures.
   std::vector<std::string> lines;
+  std::vector<std::string> events;  // events.log rows
   Rec rec;
   std::vector<std::vector<uint8_t>> to_peer;
   int msp_out = 0, link_sessions = 0;
@@ -297,8 +301,10 @@ struct Rig {
   maburgs::GsHost host = make_host();
   maburgs::GsLogs logs;
   uint32_t rz_nonce_arg;
-  explicit Rig(uint32_t rz_nonce = 0, int n_cards = 2, bool pinned = true)
-      : n_cards_arg(n_cards), pinned_arg(pinned), rz_nonce_arg(rz_nonce) {}
+  explicit Rig(uint32_t rz_nonce = 0, int n_cards = 2, bool pinned = true,
+               bool fast_demote = false)
+      : n_cards_arg(n_cards), pinned_arg(pinned), fast_demote_arg(fast_demote),
+        rz_nonce_arg(rz_nonce) {}
   maburgs::GsOpts opts = [this] {
     maburgs::GsOpts o;
     o.threaded = false;
@@ -352,6 +358,7 @@ struct Rig {
   maburgs::GsHost make_host() {
     maburgs::GsHost h;
     h.log = [this](const std::string& l) { lines.push_back(l); };
+    h.event = [this](const std::string& l) { events.push_back(l); };
     h.video.begin_frame = [this](const mabur::framewire::FrameHdr&, uint8_t, uint8_t) {
       ++rec.begins;
       rec.aus.emplace_back();
@@ -1306,6 +1313,35 @@ TEST(nack_forgets_the_old_seqs_on_a_block_switch) {
   CHECK(!asked.empty());
   for (uint32_t s : asked)
     CHECK(static_cast<int32_t>(s - old_seqs.front()) < -1000);
+}
+
+// events.log is what a flight is analysed from: the air's MCS, what each tick
+// did to base and enhance frames, and every NACK with its outcome.
+TEST(event_rows_cover_a_lossy_stretch) {
+  Rig r(0, 2, true, /*fast_demote=*/true);
+  r.link_up();
+  r.feed_video(120, /*drop_every=*/2);
+  // That only ever holes the base: now every other enhance body is lost.
+  int enh = 0;
+  for (auto m : gen_bodies(60, 10, 0)) {
+    if (mabur::sbi_peek_stream_id(m.body.data(), m.body.size()) == 1 && ++enh % 2) continue;
+    m.mono_us += r.clk.now_us();
+    m.rx_channel = r.card(0).channel();
+    r.video.push_back(std::move(m));
+  }
+  while (!r.video.empty()) r.step();
+  std::map<char, int> n;
+  int nack_sends = 0;
+  for (const auto& e : r.events) {
+    ++n[e[0]];
+    nack_sends += e[0] == 'C' && e.find(" nack ") != std::string::npos;
+  }
+  CHECK(n['D'] > 0);
+  CHECK(n['M'] > 0);
+  CHECK(n['F'] > 0);
+  CHECK(n['Y'] > 0);
+  CHECK(n['N'] == static_cast<int>(nacks_on(r).size()));
+  CHECK(nack_sends == n['N']);
 }
 
 TEST(nack_off_never_sends_one) {

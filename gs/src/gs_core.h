@@ -9,6 +9,7 @@
 // Members carry no trailing underscore, unlike the rest of the repo: the
 // methods' statements name them plainly, the way the daemon's loop names its
 // own locals.
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -216,9 +217,11 @@ class GsCore {
   mabur::NackTracker nack{cfg.link.nack};
   uint64_t enh_lost_seen = 0;   // fstream.enh_lost() at the last ladder step
   bool base_loss_seen = false;  // base residual loss was standing at that step
-#ifdef MABUR_LOSS_SIM
-  int rig_mcs = -1;             // MCS of the newest video body, for the rig's log
-#endif
+  // SPIKE: events.log (gs_host.h `event`)
+  void log_event_counters(uint64_t t_ms);
+  int air_mcs = -1;             // MCS of the newest video body
+  std::array<uint64_t, 5> ev_frames{};
+  std::array<uint64_t, 6> ev_nack{};
   bool nack_on = cfg.link.nack.enable;  // live: the link.nack.enable hook flips it
   // The vtx nonce the NACK counter belongs to. The drone accepts counter >
   // last under one vtx nonce and starts over only on a new one, so the GS
