@@ -80,7 +80,6 @@ class Spotter final : public Engine {
   int air_mcs_ = -1;                        // last base-stream RX mcs
   std::optional<mabur::rc::Telem> telem_;
   uint64_t aus_truncated_base_ = 0;
-  uint64_t blocks_log_next_ms_ = 0;         // the block-switch line: at most one a second
   uint64_t telem_rx_ms_ = 0;
   uint64_t resets_ = 0;
   std::string key_fp_;

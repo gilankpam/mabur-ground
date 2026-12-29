@@ -230,7 +230,7 @@ TEST(uplink_fade_past_failsafe_relinks_through_the_keepalive_disc) {
 TEST(drone_at_another_version_is_a_version_mismatch_until_updated) {
   Loop l(kDefaultLinkKey, kDefaultLinkKey);
   std::array<UepLayerCfg, 2> layers{};
-  for (auto& lc : layers) lc = UepLayerCfg{SwConfig{64, 128, 1.0}, 4};
+  for (auto& lc : layers) lc = UepLayerCfg{SwConfig{64, 128, 1.0}};
   maburgs::Aggregator agg(layers, 512, 1);
   agg.set_rc_sink([&](uint8_t, const std::vector<uint8_t>& f, uint64_t us) {
     l.vrx.on_rc_frame(f.data(), f.size(), static_cast<double>(us) / 1000.0);

@@ -161,9 +161,6 @@ struct LinkHealth {
   // streak's first Clean sample (ProbeCfg::clean_bodies).
   uint64_t probe_bodies_total = 0;
   int probe_rung = -1;           // rung the sample was commanded at
-  // FEC blocks per radio packet behind the *_syms counts above: the floors
-  // they are held against scale with it (block_limits.h).
-  int blocks_per_packet = 1;
   // SPIKE: a frame was just lost, do not sit out the rest of the feedback
   // period before deciding (VrxController::step).
   bool decide_now = false;

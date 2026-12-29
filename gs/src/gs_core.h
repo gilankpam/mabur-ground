@@ -106,7 +106,6 @@ class GsCore {
   uint64_t telem_rx_ms() const { return latest_telem.rx_ms; }
   struct TxCounts { uint64_t sends = 0, rcf = 0, nack = 0; };
   TxCounts tx_counts() const { return tx_; }  // control frames past the scout gate
-  int blocks_per_packet() const { return agg.blocks_per_packet(); }  // FEC blocks, as last heard
 
   // Live config: the link half of each GsApplyHooks entry.
   std::optional<std::string> set_pin(uint8_t ch);
@@ -158,7 +157,6 @@ class GsCore {
   void mav_cal_send(std::vector<uint8_t> frame);
   void rc_sink(uint8_t card, const std::vector<uint8_t>& f, uint64_t us);
   void probe_sink(uint8_t card, const mabur::node::RxBody& m);
-  void blocks_sink(int blocks);
 
   // `cfg` is the config the daemon booted with; everything built from it
   // below is built once. The keys an operator may change while this runs
@@ -231,7 +229,6 @@ class GsCore {
   // restarts its counter exactly there -- not on a frame_wire edge.
   uint32_t nack_vtx_seen = 0;
   uint64_t nack_interval_t0 = 0;
-  uint64_t blocks_log_next_ms = 0;  // the block-switch line: at most one a second
   // Declared ahead of the FrameStream below: ChannelCore needs it, and
   // the end-of-AU callback calls chan.note_au_end().
   maburgs::VrxController vrx;
@@ -280,7 +277,7 @@ class GsCore {
   // Ladder input: every window/tracker feeding
   // LinkHealth lives in LinkHealthAssembler (gs/src/link_health.h), shared
   // with the web spotter. The hop verdict's own s1 loss window is ChannelCore's.
-  maburgs::LinkHealthAssembler lha{maburgs::LinkHealthCfg{n_cards, 1, snr_ok}};
+  maburgs::LinkHealthAssembler lha{maburgs::LinkHealthCfg{n_cards, snr_ok}};
 
   // Video tail: FrameStream reassembles whole frames from the raw FRAG
   // fragments the decoder emits; whole access units leave through
@@ -341,7 +338,6 @@ class GsCore {
   // 0 sentinel: now_ms() is small but not guaranteed non-zero at startup.
   uint64_t last_foreign_rc_ms = 0;
   bool foreign_rc_logged = false;
-  bool video_stamped = false;  // a video body has carried its receive channel
   uint16_t other_seq = 0;
   uint64_t other_mono = 0;
 

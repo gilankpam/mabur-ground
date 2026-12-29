@@ -17,7 +17,7 @@
 #include "mabur/cal_mav.h"
 #include "mabur/cal_wire.h"
 #include "mabur/profile.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "probe_log.h"
 #include "rf_labels.h"
 #include "snr_units.h"
@@ -105,7 +105,6 @@ GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<Li
     rc_sink(card, f, us);
   });
   agg.set_probe_sink([this](uint8_t card, const mabur::node::RxBody& m) { probe_sink(card, m); });
-  rx.set_blocks_sink([this](int blocks) { blocks_sink(blocks); });
 }
 
 // The one place a control frame leaves the GS (direct or via the RCF
@@ -337,19 +336,6 @@ void GsCore::probe_sink(uint8_t card, const mabur::node::RxBody& m) {
   lha.on_probe_body(card, m);
 }
 
-// The drone changed its FEC blocks per packet, so the decoder is a new one:
-// everything here that counts its blocks or holds its seqs starts over.
-void GsCore::blocks_sink(int blocks) {
-  const uint64_t t = host.now_ms();
-  nack.clear();
-  lha.set_blocks(blocks, static_cast<double>(t));
-  if (logs.probe) logs.probe->set_bpb(blocks);
-  // Two drones in range with different counts switch it on nearly every packet.
-  if (t < blocks_log_next_ms) return;
-  blocks_log_next_ms = t + 1000;
-  host.log(maburgs::strf("fec: the drone sends %d block(s) per packet", blocks));
-}
-
 std::optional<std::string> GsCore::set_pin(uint8_t ch) { return chan.set_pin(ch); }
 
 void GsCore::set_auto() { chan.set_auto(); }
@@ -475,7 +461,7 @@ void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
                               cal_rssi_dbm, m.crc_ok, m.mono_us / 1000) != 0)
     return;
   if (const int sid = host.event && m.crc_ok && m.mcs != air_mcs
-                          ? mabur::sbi_peek_stream_id(m.body.data(), m.body.size()) : -1;
+                          ? mabur::sw::peek_sid(m.body.data(), m.body.size()) : -1;
       sid == 0 || sid == 1) {
     host.event(maburgs::strf("M %llu %d %d", static_cast<unsigned long long>(m.mono_us / 1000),
                              air_mcs, static_cast<int>(m.mcs)));
@@ -483,12 +469,7 @@ void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   }
   chan.on_rc_body(m.rx_channel);   // read by the rc sink inside on_rx_body()
   const bool video = m.crc_ok && maburgs::is_video_body(m.body.data(), m.body.size());
-  if (video && m.rx_channel != 0) video_stamped = true;
-  // The scout's visits bring in other drones' packets; only the link's own
-  // channel says how many blocks ours sends. 0 is also what a card stamps
-  // while it retunes, so the end of a visit is full of them: it counts only
-  // from a source that stamps nothing else (a replay).
-  rx.on_rx_body(m, m.rx_channel == 0 ? !video_stamped : chan.is_link_video(m.rx_channel));
+  rx.on_rx_body(m);
   // A frame of another RC_VERSION other than the frozen DISC_ACK (which
   // the rc sink reads: VERSION_MISMATCH, and T_MAV_UP, the update tunnel) reaches no RC path and is never
   // video. Log it, rate-limited to 1/5s: a mismatched peer transmits
@@ -602,7 +583,7 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       mabur::NackInputs ni;
       ni.missing = [&] {
         return agg.decoder().missing_sources(
-            0, maburgs::block_limits(agg.blocks_per_packet()).nack_lookback);
+            0, maburgs::block_limits().nack_lookback);
       };
       ni.state = [&](uint32_t s) { return agg.decoder().source_state(0, s); };
       // The tail trigger maps fragment k of the newest frame to wire seq

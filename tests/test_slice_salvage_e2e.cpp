@@ -21,7 +21,6 @@ std::array<UepLayerCfg, 2> layers() {
     c.fec.symbol_size = 332;
     c.fec.window = 32;
     c.fec.overhead = 0.1;   // little repair: a burst stays a hole
-    c.blocks_per_body = 4;
   }
   return l;
 }

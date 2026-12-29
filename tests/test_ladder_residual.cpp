@@ -10,7 +10,7 @@
 #include "mtest.h"
 #include "ladder_residual.h"
 #include "mabur/frame_wire.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "mabur/uep_decoder.h"
 #include "mabur/uep_encoder.h"
 using namespace mabur;
@@ -49,7 +49,6 @@ std::array<UepLayerCfg, 2> one_symbol_layers() {
   std::array<UepLayerCfg, 2> layers{};
   for (int s = 0; s < 2; ++s) {
     layers[static_cast<size_t>(s)].fec = SwConfig{512, 8, 0.5};
-    layers[static_cast<size_t>(s)].blocks_per_body = 1;
   }
   return layers;
 }
@@ -135,7 +134,7 @@ TEST(retx_filled_symbol_is_still_residual_loss) {
       // retransmit shows up right away, re-marked exactly as
       // uep_decoder_marks_retx_bodies_and_reports_sw_seq builds one.
       auto marked = bodies[0].body;
-      marked[3] |= mabur::kSbiRetxMark;
+      mabur::sw::mark_retx(marked.data(), marked.size());
       dec.add_body(marked.data(), marked.size(), now);
       continue;
     }

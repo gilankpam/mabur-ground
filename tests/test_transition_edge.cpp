@@ -23,7 +23,6 @@ mabur::UepDecoder make_dec() {
   std::array<mabur::UepLayerCfg, 2> layers{};
   for (auto& l : layers) {
     l.fec = mabur::SwConfig{512, 8, 0.5};
-    l.blocks_per_body = 1;
   }
   return mabur::UepDecoder(layers);
 }

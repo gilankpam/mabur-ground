@@ -72,8 +72,7 @@ struct Args {
 void usage(const char* argv0) {
   std::fprintf(stderr,
     "usage: %s --channel N [--bw 20|40] [--card 0] [--usb-vid 0x0bda] [--usb-pid 0]\n"
-    "  [--index 0] [--overhead 0.5] [--symbol-size 64] [--window 128] "
-    "[--bpb 16]\n"
+    "  [--index 0] [--overhead 0.5] [--symbol-size 64] [--window 128]\n"
     "  [--json FILE] [--time S] [--wall] [--energy-ms N] [--nhm-busy-ms N] [--nhm-reset] [--rate-hist] [--range FILE]\n"
     "  [--retune-bench ch,ch,.. [--retune-n 10]]\n", argv0);
 }
@@ -96,7 +95,6 @@ bool parse_args(int argc, char** argv, Args* a) {
       if (a->fec.overhead <= 0) return false;
     }
     else if (k == "--symbol-size") { if (!next(&a->fec.symbol_size)) return false; }
-    else if (k == "--bpb") { if (!next(&a->fec.bpb)) return false; }
     else if (k == "--window") { if (!next(&a->fec.window)) return false; }
     else if (k == "--json") {
       if (i + 1 >= argc) return false;
@@ -151,11 +149,11 @@ int main(int argc, char** argv) {
 
   std::fprintf(stderr,
                "linkbench-rx: ch %d bw %d card %d | fec window=%d overhead=%.2f "
-               "symbol=%d bpb=%d | gf256=%s\n"
+               "symbol=%d | gf256=%s\n"
                "  air bytes = dot11+body (radiotap/PLCP/FCS excluded); rssi "
                "dBm ~= pwdb-110, chains A/B\n",
                a.channel, a.bw, a.card, a.fec.window, a.fec.overhead,
-               a.fec.symbol_size, a.fec.bpb, mabur::gf::backend());
+               a.fec.symbol_size, mabur::gf::backend());
 
   FILE* jf = nullptr;
   if (!a.json_path.empty()) {
@@ -428,7 +426,7 @@ int main(int argc, char** argv) {
       "syms recovered %llu abandoned %llu | sub-blocks %llu crc-fail %llu | badcfg %llu\n"
       "pkts %llu / expected %llu (loss %.2f%%) pattern_bad %llu\n"
       "rssi %.1f/%.1f dBm  snr %.1f/%.1f dB (means over %llu frames)\n"
-      "config: window=%d overhead=%.2f symbol=%d bpb=%d channel=%d\n",
+      "config: window=%d overhead=%.2f symbol=%d channel=%d\n",
       dur,
       static_cast<unsigned long long>(s.frames),
       static_cast<unsigned long long>(s.crc_bad),
@@ -451,7 +449,7 @@ int main(int argc, char** argv) {
       s.rssi_sum[0] / n - 110.0, s.rssi_sum[1] / n - 110.0,
       s.snr_sum[0] / n, s.snr_sum[1] / n,
       static_cast<unsigned long long>(s.sig_frames),
-      a.fec.window, a.fec.overhead, a.fec.symbol_size, a.fec.bpb, a.channel);
+      a.fec.window, a.fec.overhead, a.fec.symbol_size, a.channel);
 
   if (rf) std::fclose(rf);  // the running (unfinished) cycle is dropped
   for (const auto& [k, n] : rate_hist)

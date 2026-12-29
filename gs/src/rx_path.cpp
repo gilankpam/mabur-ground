@@ -4,8 +4,7 @@
 #include <utility>
 
 #include "block_limits.h"
-#include "mabur/sbi.h"
-#include "mabur/video_blocks.h"
+#include "mabur/uep_encoder.h"
 
 namespace maburgs {
 
@@ -13,8 +12,9 @@ RxPath::RxPath(const Config& cfg, int n_cards, Opts opts, FrameStream::Callbacks
                Clock clock)
     : opts_(opts),
       clock_(std::move(clock)),
-      agg_(mabur::video_layers(1, 0.5), block_limits(1).seq_horizon, n_cards,
-           block_limits(1).arrival_guard),
+      // The decoder never reads the overhead.
+      agg_(mabur::video_layers(0.5), block_limits().seq_horizon, n_cards,
+           block_limits().arrival_guard),
       frames_({static_cast<uint64_t>(cfg.video.frame_gap_timeout_ms),
                cfg.video.frame_lookahead, FrameStreamCfg{}.stall_reset_ms,
                static_cast<uint64_t>(cfg.link.exact_loss ? std::max(1, cfg.video.enh_skip_ms)
@@ -35,27 +35,6 @@ RxPath::RxPath(const Config& cfg, int n_cards, Opts opts, FrameStream::Callbacks
       if (frame_wire_)
         frames_.push_fragment(f.stream_id, f.frag.data(), f.frag.size(), clock_.now_ms());
     });
-}
-
-void RxPath::follow_blocks(const mabur::node::RxBody& m) {
-  if (!m.crc_ok) return;  // the size sits outside the per-block CRCs
-  const int bp = mabur::sbi_peek_block_payload(m.body.data(), m.body.size());
-  int blocks = mabur::video_blocks_for(bp);
-  // A lone block of no known size is a packet of a frame cut evenly, which
-  // only a one-block sender makes (it never cuts to another count's size).
-  if (blocks == 0 && bp > 0 && m.body[6] == 1 &&
-      bp < static_cast<int>(mabur::sw::kSwHeaderLen) + mabur::video_symbol_size(1))
-    blocks = 1;
-  if (blocks == 0 || blocks == agg_.blocks_per_packet()) return;
-  const int sid = mabur::sbi_peek_stream_id(m.body.data(), m.body.size());
-  if (sid != 0 && sid != 1 && sid != mabur::kProbeStreamId) return;
-  agg_.set_blocks(blocks);
-  frames_.reset();
-  // The learned rate and window count blocks of the old size, and the new seqs
-  // start anywhere. The next update_gap puts the restarted policy in force.
-  gap_.reset();
-  gap_update_ms_ = 0;
-  if (blocks_sink_) blocks_sink_(blocks);
 }
 
 bool RxPath::set_frame_wire(bool on) {

@@ -14,17 +14,18 @@ using namespace maburgs;
 
 namespace {
 std::array<mabur::UepLayerCfg, 2> layers() { return gen_layers(); }
+// The Aggregators below take the GS limits (block_limits.h): horizon 128,
+// arrival guard 48 packets.
 
-// A probe body for the given profile/enh_fid/seq, first seen at t_ms, at the
-// video layers' geometry for `blocks` per packet.
+// A probe body for the given profile/enh_fid/seq, first seen at t_ms.
 mabur::node::RxBody make_probe_body(uint8_t profile, uint16_t enh_fid,
-                                    uint32_t seq, double t_ms, int blocks = 4) {
+                                    uint32_t seq, double t_ms) {
   mabur::probe::ProbeHdr h;
   h.seq = seq;
   h.profile = profile;
   h.enh_fid = enh_fid;
   mabur::node::RxBody m;
-  m.body = mabur::probe::build_probe_body(h, blocks, 14 + mabur::video_symbol_size(blocks));
+  m.body = mabur::probe::build_probe_body(h, mabur::kVideoSymbolSize);
   m.mono_us = static_cast<uint64_t>(t_ms * 1000.0);
   m.crc_ok = true;
   m.phy_valid = true;
@@ -35,12 +36,12 @@ mabur::node::RxBody make_probe_body(uint8_t profile, uint16_t enh_fid,
 // n AUs every 16 ms from t, each trailed by its delivered probe and followed
 // by a tick; returns the last tick's health and leaves t at its time.
 LinkHealth feed_probed_aus(LinkHealthAssembler& a, Aggregator& agg, const LinkHealthInputs& in,
-                           int n, double& t, int blocks) {
+                           int n, double& t) {
   LinkHealth h;
   for (uint16_t fid = 1; fid <= n; ++fid) {
     t += 16.0;
     a.on_au_begin(fid % 2, fid, t);
-    a.on_probe_body(0, make_probe_body(in.probe_profile, fid, fid, t, blocks));
+    a.on_probe_body(0, make_probe_body(in.probe_profile, fid, fid, t));
     h = a.tick(t, agg, in).health;
   }
   return h;
@@ -48,8 +49,8 @@ LinkHealth feed_probed_aus(LinkHealthAssembler& a, Aggregator& agg, const LinkHe
 }  // namespace
 
 TEST(clean_video_is_valid_zero_loss) {
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a({1});
   double t = feed_video(agg, 60, 0.0, 16.0);
   LinkHealthInputs in;  // default op, no probe
   auto k = a.tick(t, agg, in);
@@ -60,8 +61,8 @@ TEST(clean_video_is_valid_zero_loss) {
 }
 
 TEST(lossy_video_reads_pre_fec_loss) {
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a({1});
   LinkHealthInputs in;
   a.tick(0.0, agg, in);                 // first tick marks the edge (settle)
   double t = feed_video(agg, 120, 200.0, 16.0, /*drop_every=*/10);
@@ -71,8 +72,8 @@ TEST(lossy_video_reads_pre_fec_loss) {
 }
 
 TEST(starved_when_no_packets_since_last_step_but_video_seen) {
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a({1});
   LinkHealthInputs in;
   double t = feed_video(agg, 30, 0.0, 16.0);
   auto k1 = a.tick(t, agg, in);
@@ -83,16 +84,16 @@ TEST(starved_when_no_packets_since_last_step_but_video_seen) {
 }
 
 TEST(no_video_ever_is_not_starved) {
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a({1});
   auto k = a.tick(1000.0, agg, LinkHealthInputs{});
   CHECK(!k.health.video_starved);
   CHECK(!k.health.sample_valid);
 }
 
 TEST(probe_profile_edge_returns_tail_and_blanks) {
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a({1});
   LinkHealthInputs in;
   in.probe_profile = mabur::rc::encode_profile(mabur::rc::PhyMode::HT, 4, 20);
   in.probe_rung = 2;
@@ -132,8 +133,8 @@ TEST(probe_profile_edge_returns_tail_and_blanks) {
 TEST(probe_finalized_is_per_tick) {
   // Bodies finalize ~100 ms after first sight; the assembler drains
   // ProbeTrack every tick so an absent log never grows it without bound.
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a({1});
   LinkHealthInputs in;
   in.probe_profile = mabur::rc::encode_profile(mabur::rc::PhyMode::HT, 4, 20);
   a.tick(0.0, agg, in);
@@ -148,8 +149,8 @@ TEST(probe_finalized_is_per_tick) {
 }
 
 TEST(rf_labels_nan_without_fresh_frames) {
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a({1});
   LinkHealthInputs in;
   double t = feed_video(agg, 30, 0.0, 16.0);   // bodies with phy_valid + snr
   auto k1 = a.tick(t, agg, in);
@@ -164,14 +165,14 @@ TEST(residual_settle_blank_on_op_change) {
   // TransitionEdge is owned by the assembler: an op change must blank
   // s1_resid_cur for kResidSettleMs (test_transition_edge pins the edge
   // itself; this pins that the assembler routes its own windows into it).
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a({1});
   LinkHealthInputs in;
   in.op.mcs = 4;
   a.tick(0.0, agg, in);                 // first tick: the boot edge's settle
   // Clean first half (units complete, so the session-start stale booking
   // is behind us), then drop every other body: heavy enough to abandon.
-  // 400 AUs so the lossy half runs well past the 512-symbol horizon --
+  // 400 AUs so the lossy half runs well past the 128-symbol horizon --
   // abandonment only books when a seq falls off it. Built on gen_bodies
   // directly: feed_video's drop_every would lose from the first body.
   const auto bodies = gen_bodies(400, 16.0, 0);
@@ -190,8 +191,8 @@ TEST(residual_settle_blank_on_op_change) {
 }
 
 TEST(probe_row_snr_is_nan_for_a_card_without_real_snr) {
-  Aggregator agg(layers(), 512, 2, 192);
-  LinkHealthAssembler a({2, 4, {true, false}});   // card 1 = relay
+  Aggregator agg(layers(), 128, 2, 48);
+  LinkHealthAssembler a({2, {true, false}});   // card 1 = relay
   LinkHealthInputs in;
   in.probe_profile = mabur::rc::encode_profile(mabur::rc::PhyMode::HT, 4, 20);
   a.tick(0.0, agg, in);
@@ -205,80 +206,17 @@ TEST(probe_row_snr_is_nan_for_a_card_without_real_snr) {
   CHECK(std::isnan(row.snr_db[1]));
 }
 
-TEST(probes_read_no_loss_at_every_block_count) {
-  for (int n : {1, 2, 4}) {
-    Aggregator agg(gen_layers(n), 512, 1, 192);
-    LinkHealthAssembler a{LinkHealthCfg{}};
-    a.set_blocks(n, 0.0);
-    LinkHealthInputs in;
-    in.probe_profile = mabur::rc::encode_profile(mabur::rc::PhyMode::HT, 4, 20);
-    double t = 0.0;
-    const LinkHealth h = feed_probed_aus(a, agg, in, 60, t, n);
-    CHECK(h.probe_valid);
-    CHECK(h.probe_loss == 0.0);
-    CHECK(h.blocks_per_packet == n);
-    // Finalized 100 ms after they arrive: the last 6 are still pending.
-    CHECK(h.probe_bodies_total >= 45 && h.probe_bodies_total <= 60);
-  }
-}
-
-TEST(a_block_switch_restarts_the_probe_count_and_rearms_transitions) {
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
+TEST(probes_read_no_loss) {
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a{LinkHealthCfg{}};
   LinkHealthInputs in;
-  in.op.mcs = 4;
-  in.probe_profile = mabur::rc::encode_profile(mabur::rc::PhyMode::HT, 5, 20);
-  a.tick(0.0, agg, in);
+  in.probe_profile = mabur::rc::encode_profile(mabur::rc::PhyMode::HT, 4, 20);
   double t = 0.0;
-  REQUIRE(feed_probed_aus(a, agg, in, 60, t, 4).probe_bodies_total > 0);
-
-  agg.set_blocks(1);
-  a.set_blocks(1, t);
-  const LinkHealth h = a.tick(t += 10.0, agg, in).health;   // at the old op
-  CHECK(h.probe_bodies_total == 0);
-  CHECK(!h.probe_valid);
-  CHECK(h.blocks_per_packet == 1);
-  CHECK(a.probe_commanded() == in.probe_profile);
-
-  // The commanded profile survived: the same probes are scored, at 1 block.
-  const LinkHealth after = feed_probed_aus(a, agg, in, 60, t, 1);
-  CHECK(after.probe_valid && after.probe_loss == 0.0);
-  CHECK(after.probe_bodies_total >= 45 && after.probe_bodies_total <= 60);
-
-  // A demote right after another switch: the boundary closes on the first
-  // body at the new MCS, which needs the new decoder told of the old one.
-  agg.set_blocks(2);
-  a.set_blocks(2, t);
-  a.tick(t += 10.0, agg, in);
-  in.op.mcs = 3;
-  a.tick(t += 10.0, agg, in);
-  REQUIRE(agg.decoder().last_boundary_close_ms(0) < 0);
-  for (auto m : gen_bodies(1, 16.0, 0, 2400, 0, 2)) {
-    m.mono_us = static_cast<uint64_t>((t + 5.0) * 1000.0);
-    m.mcs = 3;
-    agg.on_rx_body(m);
-  }
-  CHECK(agg.decoder().last_boundary_close_ms(0) >= 0);
-}
-
-// The new decoder's packet total restarts, so it can land on the very number
-// the last step saw. That is not starvation.
-TEST(a_block_switch_never_reads_as_starved) {
-  Aggregator agg(layers(), 512, 1, 192);
-  LinkHealthAssembler a({1, 4});
-  LinkHealthInputs in;
-  double t = feed_video(agg, 30, 0.0, 16.0);
-  a.tick(t, agg, in);
-  a.on_step_sent(agg);
-  REQUIRE(a.tick(t + 1.0, agg, in).health.video_starved);
-
-  agg.set_blocks(4);
-  a.set_blocks(4, t + 2.0);
-  CHECK(!a.tick(t + 2.0, agg, in).health.video_starved);   // no packet yet
-  t = feed_video(agg, 30, t + 16.0, 16.0);                 // the same total again
-  CHECK(!a.tick(t, agg, in).health.video_starved);
-  a.on_step_sent(agg);
-  CHECK(a.tick(t + 100.0, agg, in).health.video_starved);  // a real one still reads
+  const LinkHealth h = feed_probed_aus(a, agg, in, 60, t);
+  CHECK(h.probe_valid);
+  CHECK(h.probe_loss == 0.0);
+  // Finalized 100 ms after they arrive: the last 6 are still pending.
+  CHECK(h.probe_bodies_total >= 45 && h.probe_bodies_total <= 60);
 }
 
 MTEST_MAIN

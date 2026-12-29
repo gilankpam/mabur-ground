@@ -43,7 +43,7 @@
 #include "mabur/link_key.h"
 #include "mabur/mav.h"
 #include "mabur/rc_proto.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "mabur/sw_wire.h"
 #include "mav_component.h"
 #include "mtest.h"
@@ -353,7 +353,6 @@ struct Rig {
   uint16_t mac_seq = 0;
   int sends_while_radio_silent = 0;
   int fed_aus = 0;  // AUs in the last feed_video
-  int blocks = 4;   // the drone's FEC blocks per radio packet
   // The next feed is a restarted drone's first video: maburd flags every
   // frame of its first second kFlagDiscont (FramePipeline::mark_discontinuity).
   bool video_discont = false;
@@ -625,7 +624,7 @@ struct Rig {
     const uint64_t t0 = clk.now_us();
     const uint8_t flags = video_discont ? mabur::framewire::kFlagDiscont : 0;
     video_discont = false;
-    for (auto m : gen_bodies(n, 10, drop_every, drop_every ? 4800 : 2400, flags, blocks)) {
+    for (auto m : gen_bodies(n, 10, drop_every, drop_every ? 4800 : 2400, flags)) {
       m.mono_us += t0;
       m.rx_channel = card(0).channel();
       video.push_back(std::move(m));
@@ -637,7 +636,7 @@ struct Rig {
   // (frame_id = its AU count), delivered now.
   void feed_half_an_au() {
     std::vector<mabur::node::RxBody> half;
-    for (auto& m : gen_bodies(fed_aus + 1, 10, 0, 2400, 0, blocks))
+    for (auto& m : gen_bodies(fed_aus + 1, 10, 0))
       if (m.mono_us == static_cast<uint64_t>(fed_aus) * 10000) half.push_back(std::move(m));
     half.resize(half.size() / 2);
     for (auto& m : half) {
@@ -673,59 +672,12 @@ TEST(no_video_before_the_session_then_every_au_leaves_complete) {
   CHECK(r.stats().frames_clean == 40);
 }
 
-TEST(video_flows_at_every_block_count) {
-  for (int n : {1, 2, 4}) {
-    Rig r;
-    r.blocks = n;
-    r.link_up();
-    r.feed_video(40);
-    CHECK(r.rec.aus.size() == 40);
-    CHECK(r.rec.n_complete() == 40);
-    CHECK(r.core.blocks_per_packet() == n);
-    CHECK(r.core.link_health().blocks_per_packet == n);
-    CHECK(r.count_lines("fec: the drone sends") == (n == 1 ? 0 : 1));  // 1 is the start
-  }
-}
-
-// The spare card's visits bring in another drone's packets: stamped with the
-// visited channel, or 0 for those still queued when the card retunes back.
-TEST(another_drone_on_a_visited_channel_never_switches) {
-  for (const auto& [own, other] : {std::pair{1, 4}, std::pair{4, 1}}) {
-    Rig r;
-    r.blocks = own;
-    r.link_up();
-    const uint64_t t0 = r.clk.now_us();
-    for (auto m : gen_bodies(40, 10, 0, 2400, 0, own)) {
-      m.mono_us += t0;
-      r.video.push_back(std::move(m));
-    }
-    auto foreign = gen_bodies(40, 10, 0, 2400, 0, other);
-    size_t f = 0;
-    r.step();  // our first AU: visits start once linked with video
-    while (!r.video.empty()) {
-      for (; f < foreign.size() && foreign[f].mono_us + t0 < r.clk.now_us(); ++f) {
-        auto m = r.rx_body(foreign[f].body, 1, foreign[f].mac_seq);
-        m.rx_channel = f % 2 ? 149 : 0;
-        r.core.on_rx(m, r.clk.now_us());
-      }
-      r.step();
-    }
-    r.run_ms(200);
-    CHECK(f > foreign.size() / 2);
-    CHECK(r.core.blocks_per_packet() == own);
-    CHECK(r.count_lines("fec: the drone sends") == (own == 1 ? 0 : 1));
-    CHECK(r.rec.aus.size() == 40);
-    CHECK(r.rec.n_complete() == 40);
-  }
-}
-
-// The link forms where the drone is found and hops to the pin: its count is
-// followed at both ends of the way.
-TEST(the_block_count_is_followed_where_the_link_goes) {
+// The link forms where the drone is found and hops to the pin: video is
+// decoded at both ends of the way.
+TEST(video_is_decoded_where_the_link_goes) {
   Rig r;
   r.agent = std::make_unique<RcAgent>(r.dcfg, r.act, nullptr, /*start_ch=*/149);
   r.act.ch = 149;
-  r.blocks = 4;
   r.link_up();  // the DISC finds it whatever the channel: an unthreaded scout sends none
   r.on_channels = true;
   REQUIRE(r.has_line("drone found on 149 (op 136)"));
@@ -733,29 +685,9 @@ TEST(the_block_count_is_followed_where_the_link_goes) {
   r.feed_video(300);
   CHECK(r.has_line("relocate 149 -> 136 placed"));
   REQUIRE(r.act.ch == 136 && r.card(0).channel() == 136 && r.card(1).channel() == 136);
-  CHECK(r.core.blocks_per_packet() == 4);
   REQUIRE(!r.rec.complete.empty() && r.rec.aus.front().size() == 2406);
   CHECK(r.rec.complete.front() && r.rec.aus.front()[4] == 19 << 1);  // the IDR, sent on 149
   CHECK(r.rec.n_complete() > 200);
-  const int complete = r.rec.n_complete();
-  r.blocks = 2;
-  r.video_discont = true;
-  r.feed_video(10);
-  CHECK(r.core.blocks_per_packet() == 2);
-  CHECK(r.rec.n_complete() == complete + 10);
-}
-
-// A source that never stamps a channel (a replay) is followed.
-TEST(video_without_a_channel_stamp_is_followed) {
-  Rig r;
-  r.link_up();
-  for (auto m : gen_bodies(10, 10, 0, 2400, 0, 2)) {
-    m.mono_us += r.clk.now_us();
-    m.rx_channel = 0;
-    r.core.on_rx(m, r.clk.now_us());
-  }
-  CHECK(r.core.blocks_per_packet() == 2);
-  CHECK(r.rec.n_complete() == 10);
 }
 
 TEST(record_wish_and_refresh_request_reach_the_drone) {
@@ -932,46 +864,10 @@ TEST(drone_restart_drops_the_half_frame_and_relinks) {
   CHECK(r.link_sessions == 2);  // link_up and the new drone
 }
 
-TEST(drone_restart_with_another_block_count_relinks_with_video) {
-  Rig r;
-  std::string probe_log;
-  {
-    ScratchLogs l(MABUR_TEST_SCRATCH_DIR, r.core.ctl_header());
-    r.logs = l.pointers();
-    probe_log = l.dir + "/probe.log";
-    r.link_up();
-    r.feed_video(10);
-    REQUIRE(r.rec.n_complete() == 10);
-    r.blocks = 1;
-    r.replace_drone();
-    r.run_ms(3000);  // the old session's failsafe
-    r.run_until([&] {
-      return r.agent->state() == RcAgent::State::LINKED && r.stats().in_session;
-    }, 30000);
-    REQUIRE(r.stats().in_session);
-    r.feed_video(10);
-    // This drone sends no probes, and the header waits for the next row.
-    r.logs.probe->row(1, 1, 0, 20, 0, 1, 1, 30, 30, -24, -24, 1);
-    r.logs = {};
-  }
-  CHECK(r.link_sessions == 2);
-  CHECK(r.rec.aus.size() == 20);
-  CHECK(r.rec.n_complete() == 20);
-  CHECK(r.core.blocks_per_packet() == 1);
-  CHECK(r.count_lines("fec: the drone sends 4 block(s) per packet") == 1);
-  CHECK(r.count_lines("fec: the drone sends 1 block(s) per packet") == 1);
-  std::ifstream f(probe_log);
-  std::string header;
-  for (std::string line; std::getline(f, line);)
-    if (line.rfind("probelog ", 0) == 0) header = line;
-  CHECK(header == "probelog 3 bpb=1");
-}
-
 // The hop verdict's recovered count (scan.log V rows) is in 332 B blocks: one
-// repaired packet of a 1-block drone counts as 4.
+// repaired packet counts as 4.
 TEST(hop_verdict_counts_recovered_in_small_blocks) {
   Rig r;
-  r.blocks = 1;
   std::string scan_log;
   {
     ScratchLogs l(MABUR_TEST_SCRATCH_DIR, r.core.ctl_header());
@@ -992,24 +888,6 @@ TEST(hop_verdict_counts_recovered_in_small_blocks) {
     with_repairs += recovered > 0 ? 1 : 0;
   }
   CHECK(with_repairs > 0);
-}
-
-// Two drones in range with different counts switch the decoder on nearly
-// every packet; the log line comes once a second.
-TEST(rapid_block_switches_log_once_a_second) {
-  Rig r;
-  r.link_up();
-  auto a = gen_bodies(150, 10, 0, 2400, 0, 4), b = gen_bodies(150, 10, 0, 2400, 0, 2);
-  const uint64_t t0 = r.clk.now_us();
-  for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
-    const uint64_t t = t0 + a[i].mono_us;
-    for (auto* m : {&a[i], &b[i]}) {
-      m->mono_us = t;
-      r.video.push_back(std::move(*m));
-    }
-  }
-  while (!r.video.empty()) r.step();
-  CHECK(r.count_lines("fec: the drone sends") == 2);  // 1.5 s of switches
 }
 
 // A drone silent for longer than link_lost_ms (a maburd restart): the link
@@ -1108,7 +986,7 @@ TEST(reads_follow_the_link) {
   // The ladder input is per tick window: NaN once a window holds no frames,
   // so look at it while the bodies (snr 40) are still arriving.
   const uint64_t t0 = r.clk.now_us();
-  for (auto m : gen_bodies(20, 10, 0, 2400, 0)) {
+  for (auto m : gen_bodies(20, 10, 0)) {
     m.mono_us += t0;
     m.rx_channel = r.card(0).channel();
     r.video.push_back(std::move(m));
@@ -1207,13 +1085,9 @@ std::vector<uint32_t> nacked_seqs(const Rig& r) {
 // The base-layer source seqs one body carries.
 std::vector<uint32_t> base_seqs(const mabur::node::RxBody& m) {
   std::vector<uint32_t> out;
-  if (mabur::sbi_peek_stream_id(m.body.data(), m.body.size()) != 0) return out;
-  const auto u = mabur::sbi_unpack(m.body.data(), m.body.size(),
-                                   mabur::sbi_peek_block_payload(m.body.data(), m.body.size()));
-  for (const auto& env : u.survivors) {
-    mabur::sw::SwHeader h;
-    if (mabur::sw::parse_header(env.data(), env.size(), &h) && !h.repair) out.push_back(h.seq);
-  }
+  mabur::sw::SwHeader h;
+  if (mabur::sw::verify(m.body.data(), m.body.size(), &h) && h.sid == 0 && !h.repair)
+    out.push_back(h.seq);
   return out;
 }
 // A pinned rung: the ladder's util stays 0, so the NACK's stop rule never
@@ -1226,9 +1100,8 @@ void pin_rung(Rig& r) {
 }
 }  // namespace
 
-static void check_nack_requests_unrepairable_base_loss(int blocks) {
+TEST(nack_requests_unrepairable_base_loss_with_a_tagged_counter_from_1) {
   Rig r;
-  r.blocks = blocks;
   REQUIRE(r.cfg.link.nack.enable);
   r.link_up();
   // Every 2nd body gone: 50 % loss against 0.5 overhead leaves holes no
@@ -1248,25 +1121,19 @@ static void check_nack_requests_unrepairable_base_loss(int blocks) {
   if (nacks.size() > 1) CHECK(nacks[1].counter == 2);
   CHECK(r.core.tx_counts().nack == nacks.size());
 }
-TEST(nack_requests_unrepairable_base_loss_with_a_tagged_counter_from_1) {
-  check_nack_requests_unrepairable_base_loss(4);
-}
-TEST(nack_requests_unrepairable_base_loss_at_one_block) {
-  check_nack_requests_unrepairable_base_loss(1);
-}
 
-// After a long base outage the NACK asks back 64 packets, whatever they hold.
-TEST(nack_looks_back_64_packets_at_every_block_count) {
-  for (int n : {1, 2, 4}) {
+// After a long base outage the NACK asks back 64 packets.
+TEST(nack_looks_back_64_packets) {
+  {
     Rig r;
     pin_rung(r);
     r.link_up();
     const uint64_t t0 = r.clk.now_us();
     constexpr uint64_t kLostFrom = 400'000, kLostTo = 1'000'000;  // 30 base AUs, 4 packets each
     uint32_t newest_after = 0;  // the newest seq once the first AU after the outage is in
-    for (auto m : gen_bodies(140, 10, 0, 4800, 0, n)) {
+    for (auto m : gen_bodies(140, 10, 0, 4800)) {
       const auto seqs = base_seqs(m);
-      const bool base = mabur::sbi_peek_stream_id(m.body.data(), m.body.size()) == 0;
+      const bool base = mabur::sw::peek_sid(m.body.data(), m.body.size()) == 0;
       if (base && m.mono_us >= kLostFrom && m.mono_us < kLostTo) continue;
       if (m.mono_us == kLostTo && !seqs.empty()) newest_after = seqs.back();
       m.mono_us += t0;
@@ -1275,47 +1142,8 @@ TEST(nack_looks_back_64_packets_at_every_block_count) {
     r.run_until([&] { return !nacks_on(r).empty(); }, 2000);
     const auto asked = nacked_seqs(r);
     REQUIRE(!asked.empty());
-    CHECK(newest_after - asked.front() == 64u * static_cast<uint32_t>(n));
+    CHECK(newest_after - asked.front() == 64u);
   }
-}
-
-// The tracker holds seqs of the decoder a switch replaces; the restarted
-// drone never sent those, so none is asked for.
-TEST(nack_forgets_the_old_seqs_on_a_block_switch) {
-  Rig r;
-  pin_rung(r);
-  r.link_up();
-  // Every 2nd body lost up to the last AU, a base one: its holes are waiting
-  // to be asked for when the other drone's first packet lands 10 ms later.
-  auto old_feed = gen_bodies(41, 10, 2, 4800, 0, 4);
-  std::vector<uint32_t> old_seqs;
-  for (const auto& m : old_feed)
-    for (uint32_t s : base_seqs(m)) old_seqs.push_back(s);
-  REQUIRE(!old_seqs.empty());
-  // An encoder starts at a random seq. One behind the old seqs is the case
-  // that asks: the new decoder takes them for packets yet to come.
-  std::vector<mabur::node::RxBody> new_feed;
-  do {
-    new_feed = gen_bodies(41, 10, 2, 4800, 0, 1);
-  } while (static_cast<int32_t>(old_seqs.front() - base_seqs(new_feed.front()).at(0)) < 10'000);
-  const uint64_t t0 = r.clk.now_us();
-  for (auto& m : old_feed) m.mono_us += t0;
-  for (auto& m : new_feed) m.mono_us += t0 + 410'000;
-  for (auto* feed : {&old_feed, &new_feed})
-    for (auto& m : *feed) r.video.push_back(std::move(m));
-
-  r.run_until([&] { return r.core.blocks_per_packet() == 4; }, 1000);
-  while (r.core.blocks_per_packet() == 4) {
-    REQUIRE(!r.video.empty());
-    clear_sent(r);
-    r.step();
-  }
-  REQUIRE(r.core.blocks_per_packet() == 1);
-  while (!r.video.empty()) r.step();
-  const auto asked = nacked_seqs(r);
-  CHECK(!asked.empty());
-  for (uint32_t s : asked)
-    CHECK(static_cast<int32_t>(s - old_seqs.front()) < -1000);
 }
 
 // events.log is what a flight is analysed from: the air's MCS, what each tick
@@ -1327,7 +1155,7 @@ TEST(event_rows_cover_a_lossy_stretch) {
   // That only ever holes the base: now every other enhance body is lost.
   int enh = 0;
   for (auto m : gen_bodies(60, 10, 0)) {
-    if (mabur::sbi_peek_stream_id(m.body.data(), m.body.size()) == 1 && ++enh % 2) continue;
+    if (mabur::sw::peek_sid(m.body.data(), m.body.size()) == 1 && ++enh % 2) continue;
     m.mono_us += r.clk.now_us();
     m.rx_channel = r.card(0).channel();
     r.video.push_back(std::move(m));
@@ -1351,7 +1179,6 @@ TEST(event_rows_cover_a_lossy_stretch) {
 // and a frame that cannot heal is asked for and logged as dead.
 TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
   Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
-  r.blocks = 1;   // the record reads one block per packet
   r.link_up();
   r.feed_video(120, /*drop_every=*/10);
   CHECK(nacks_on(r).empty());

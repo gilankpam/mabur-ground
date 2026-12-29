@@ -3,8 +3,7 @@
 
 namespace maburgs {
 
-// The receive path's limits that count FEC blocks. Each holds a fixed span of
-// radio packets, so it scales with the blocks one packet carries.
+// The receive path's limits, counted in packets (one FEC block each).
 struct BlockLimits {
   uint32_t seq_horizon;     // how far behind the newest a block can still be repaired
   // How far behind the newest a block counts as lost. Shorter reads reorder as
@@ -19,9 +18,6 @@ struct BlockLimits {
   uint64_t probe_min_syms;
 };
 
-constexpr BlockLimits block_limits(int blocks) {
-  const auto n = static_cast<uint32_t>(blocks);
-  return {128 * n, 48 * n, 64 * n, 13 * n, 4 * n};
-}
+constexpr BlockLimits block_limits() { return {128, 48, 64, 13, 4}; }
 
 }  // namespace maburgs

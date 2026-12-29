@@ -23,7 +23,6 @@ class MspSink {
   uint64_t snapshots_out() const { return snapshots_out_; }
 
  private:
-  int block_payload_;
   mabur::SwDecoder dec_;
   EmitFn emit_;
   uint64_t snapshots_out_ = 0;

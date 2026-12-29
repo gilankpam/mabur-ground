@@ -636,7 +636,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     }
     ctl_log.emplace(*log_writer, debug.dir(), core.ctl_header());
     logs.ctl = &*ctl_log;
-    probe_log.emplace(*log_writer, debug.dir(), core.blocks_per_packet());
+    probe_log.emplace(*log_writer, debug.dir(), 1);
     logs.probe = &*probe_log;
     fec_log.emplace(*log_writer, debug.dir());
     logs.fec = &*fec_log;
@@ -701,7 +701,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     const int bp = m.symbol_size + static_cast<int>(mabur::sw::kSwHeaderLen);
     msp_udp = std::make_unique<maburgs::UdpSink>(m.out_host, m.out_port);
     std::fprintf(stderr,
-                 "maburgs: MSP OSD -> udp %s:%d symbol_size=%d window=%d block_payload=%d\n",
+                 "maburgs: MSP OSD -> udp %s:%d symbol_size=%d window=%d packet=%d\n",
                  m.out_host.c_str(), m.out_port, m.symbol_size, m.window, bp);
     core.msp_start(m);
   };
@@ -823,7 +823,7 @@ void log_ignored_keys(const maburgs::Config& cfg) {
   if (cfg.ignored_keys.empty()) return;
   std::string names;
   for (const std::string& k : cfg.ignored_keys) names += (names.empty() ? "" : ", ") + k;
-  std::fprintf(stderr, "config: %zu old key(s) ignored, they follow the drone now: %s\n",
+  std::fprintf(stderr, "config: %zu old key(s) ignored, nothing reads them: %s\n",
                cfg.ignored_keys.size(), names.c_str());
 }
 

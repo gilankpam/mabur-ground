@@ -11,7 +11,7 @@
 #include "mabur/config_params.h"
 #include "mabur/msp_dp.h"
 #include "mabur/msp_source.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "mtest.h"
 #include "osd_source.h"
 #include "spotter.h"
@@ -26,9 +26,9 @@ maburgs::Config cfg() {
 }
 // Feed a fresh gen_bodies run (new drone encoder: new seqs, frame_ids from 0)
 // shifted to start at t0_us, ticking after every body. Returns the last stamp.
-uint64_t feed(Spotter& g, int n_aus, uint64_t t0_us, int drop_every = 0, int blocks = 4) {
+uint64_t feed(Spotter& g, int n_aus, uint64_t t0_us, int drop_every = 0) {
   uint64_t t = t0_us;
-  for (auto& b : gen_bodies(n_aus, 16.0, drop_every, 2400, 0, blocks)) {
+  for (auto& b : gen_bodies(n_aus, 16.0, drop_every)) {
     b.mono_us += t0_us;
     t = b.mono_us;
     rx(g, b);
@@ -64,7 +64,7 @@ std::vector<uint8_t> osd_blob(const std::string& text) {
   return s;
 }
 // The drone's MSP path for one screen: MspSource (defaults 1312/16 == the
-// bundle's [msp]) -> SBI/FEC bodies stamped at mono_us.
+// bundle's [msp]) -> FEC bodies stamped at mono_us.
 std::vector<mabur::node::RxBody> msp_bodies(const std::string& text, uint64_t mono_us) {
   std::vector<mabur::node::RxBody> out;
   mabur::MspSource src(mabur::MspSourceCfg{}, [&](const uint8_t* b, size_t n) {
@@ -231,7 +231,7 @@ TEST(spotter_mcs_is_base_stream_rx_mcs) {
   CHECK(g.stats().in.op.mcs == -1);                          // nothing heard yet
   uint64_t t = 1'000'000;
   for (auto b : gen_bodies(20, 16.0, 0)) {
-    const int sid = mabur::sbi_peek_stream_id(b.body.data(), b.body.size());
+    const int sid = mabur::sw::peek_sid(b.body.data(), b.body.size());
     b.mcs = sid == 0 ? 4 : 7;                          // enh at a different rate
     b.mono_us += t;
     rx(g, b);
@@ -240,7 +240,7 @@ TEST(spotter_mcs_is_base_stream_rx_mcs) {
   auto bodies = gen_bodies(2, 16.0, 0);
   mabur::node::RxBody base;
   for (auto& b : bodies)
-    if (mabur::sbi_peek_stream_id(b.body.data(), b.body.size()) == 0) base = b;
+    if (mabur::sw::peek_sid(b.body.data(), b.body.size()) == 0) base = b;
   base.mcs = 2; base.crc_ok = false;                   // corrupt: ignored
   rx(g, base);
   CHECK(g.stats().in.op.mcs == 4);
@@ -304,35 +304,6 @@ TEST(spotter_drone_restart_resets_and_flows) {
   feed(g, 60, t + 16'000);
   CHECK(n > 50);
   CHECK(g.stats().sends == 0);
-}
-
-TEST(spotter_follows_a_drone_restarted_with_another_block_count) {
-  int aus = 0, complete = 0;
-  std::vector<std::string> fec_lines;
-  EngineIo io;
-  io.on_au = [&](Au&& au) { ++aus; complete += au.complete ? 1 : 0; };
-  io.on_log = [&](const std::string& l) {
-    if (l.rfind("fec: ", 0) == 0) fec_lines.push_back(l);
-  };
-  Spotter g(cfg(), 136, 40, {}, io, {});
-  uint64_t t = 1'000'000;
-  rx(g, telem_body(5000, t));
-  t = feed(g, 80, t, 0, 4) + 100'000;
-  CHECK(g.health().last_health().blocks_per_packet == 4);
-  rx(g, telem_body(0, t));                           // maburd restarted
-  t = feed(g, 80, t + 16'000, 0, 1);
-  CHECK(aus == 160);
-  CHECK(complete == 160);
-  CHECK(g.health().last_health().blocks_per_packet == 1);
-  CHECK(fec_lines == std::vector<std::string>({"fec: the drone sends 4 block(s) per packet",
-                                               "fec: the drone sends 1 block(s) per packet"}));
-  // Switches inside one second share a line.
-  for (int n : {2, 4, 2, 4}) t = feed(g, 2, t + 16'000, 0, n);
-  CHECK(fec_lines.size() == 3);
-  // Without a log callback a switch is silent, not a crash.
-  io.on_log = nullptr;
-  Spotter quiet(cfg(), 136, 40, {}, io, {});
-  feed(quiet, 2, 1'000'000);
 }
 
 TEST(spotter_msp_bodies_reach_on_msp) {

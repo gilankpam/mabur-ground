@@ -16,30 +16,23 @@
 #include "mabur/node.h"
 #include "mabur/sw_wire.h"
 #include "mabur/uep_encoder.h"
-#include "mabur/video_blocks.h"
 
-// The drone's geometry at `blocks` FEC blocks per radio packet (1, 2 or 4).
-inline std::array<mabur::UepLayerCfg, 2> gen_layers(int blocks = 4) {
-  return mabur::video_layers(blocks, 0.5);
-}
+// The drone's geometry.
+inline std::array<mabur::UepLayerCfg, 2> gen_layers() { return mabur::video_layers(0.5); }
 
 // n_aus access units, one every dt_ms starting at mono 0 (AU i's bodies all
 // carry mono_us = i * dt_ms * 1000). crc_ok, phy_valid, snr {40,40}, rssi
 // {60,60}; mac_seq advances per body INCLUDING dropped ones, so a drop reads
 // as a per-card seq gap too. drop_every = k > 0 drops each k-th body.
-// payload_bytes sizes the Annex-B payload (default 2400, several bodies'
-// worth); a caller that wants every AU bigger than gen_layers()'s window
-// (128 symbols, so the frame's front still spends repair credit
-// continuously instead of holding it all to the frame end) raises it.
+// payload_bytes sizes the Annex-B payload (default 2400, two bodies and
+// their repair).
 // hdr_flags is OR-ed into every AU's FrameHdr flags (kFlagDiscont: a
-// restarted producer's first frames). blocks is the drone's FEC blocks per
-// radio packet.
+// restarted producer's first frames).
 inline std::vector<mabur::node::RxBody> gen_bodies(int n_aus, double dt_ms,
                                                    int drop_every,
                                                    int payload_bytes = 2400,
-                                                   uint8_t hdr_flags = 0,
-                                                   int blocks = 4) {
-  mabur::UepEncoder enc(gen_layers(blocks), 15);
+                                                   uint8_t hdr_flags = 0) {
+  mabur::UepEncoder enc(gen_layers(), 15);
   std::vector<mabur::node::RxBody> out;
   uint16_t mac_seq = 0;
   uint64_t body_idx = 0;

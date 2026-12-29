@@ -11,16 +11,7 @@ GSCFG=gs/bundle/maburgs.default.toml
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-# BLOCKS_PER_PACKET=2|4 runs the same checks against a drone set to that many
-# FEC blocks per packet (the GS has no setting for it: it follows the drone).
-# The recovery counts in the seed comments below are for 1 block; at 2 and 4
-# only the checks themselves hold.
 DRONE_CFG="${DRONE_CFG:-$MABUR_DIR/bundle/mabur.default.toml}"
-BLOCKS=${BLOCKS_PER_PACKET:-1}
-if [ "$BLOCKS" != 1 ]; then
-  { cat "$DRONE_CFG"; printf '\n[fec]\nblocks_per_packet = %s\n' "$BLOCKS"; } > "$TMP/drone.toml"
-  DRONE_CFG="$TMP/drone.toml"
-fi
 
 # RCF delivered after frame 1 (same trick as run_host_e2e.sh). 2-stream
 # space: the fixture alternates
@@ -40,7 +31,6 @@ with open(sys.argv[1], "wb") as f:
 EOF
 "$MABURD" -c "$DRONE_CFG" --dry-run --in "$FIX" \
   --out "$TMP/frames.bin" --rc-in "$TMP/rc.bin"
-python3 tests/integration/verify_blocks.py "$TMP/frames.bin" "$BLOCKS"
 
 # maburgs captures each reassembled AU via --out-aus (PR C: the RTP output
 # is gone), so verify_aus.py compares NAL lists against the fixture frames.
@@ -59,13 +49,13 @@ echo "== an old config with block-counted keys still starts and names them once 
 { printf '[fec]\nsymbol_size = 332\nseq_horizon = 512\n\n'; cat "$GSCFG"; } > "$TMP/old.toml"
 "$MABURGS" -c "$TMP/old.toml" --dry-run --in "$TMP/frames.bin" 2> "$TMP/old.err"
 [ "$(grep '^config: ' "$TMP/old.err")" = \
-  "config: 2 old key(s) ignored, they follow the drone now: fec.symbol_size, fec.seq_horizon" ] || {
+  "config: 2 old key(s) ignored, nothing reads them: fec.symbol_size, fec.seq_horizon" ] || {
   echo "old keys not named exactly once"; cat "$TMP/old.err"; exit 1; }
 ! grep -q 'ignored' "$TMP/clean.err" || { echo "the shipped config carries an old key"; exit 1; }
 
 echo "== 15% single-card loss: both streams must fully deliver =="
 # Seed pinned to 23: the fixture's P frames are one symbol plus one repair
-# (one body each at the drone's default of 1 FEC block per packet), so a bad
+# (one body each), so a bad
 # LCG roll that takes both loses the frame, and one that takes a stream's
 # very first body loses that frame too (a repair alone cannot anchor the
 # stream's seqs). Neither is a decoder bug. Verified against this exact

@@ -313,7 +313,7 @@ struct Config {
   MavlinkCfg mavlink;
 
   /// Settings the file still carries but nothing reads: they count FEC
-  /// blocks, and those limits follow the drone (block_limits.h). Dotted
+  /// blocks, and those limits are fixed (block_limits.h). Dotted
   /// names in file order; main() prints them once.
   std::vector<std::string> ignored_keys;
 };

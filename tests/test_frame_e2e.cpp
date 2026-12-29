@@ -29,7 +29,6 @@ std::array<UepLayerCfg, 2> layers() {
     l[i].fec.symbol_size = 164;
     l[i].fec.window = 128;
     l[i].fec.overhead = ov[i];
-    l[i].blocks_per_body = 4;
   }
   return l;
 }

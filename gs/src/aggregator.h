@@ -132,12 +132,6 @@ class Aggregator {
 
   void on_rx_body(const mabur::node::RxBody& m);
 
-  // FEC blocks per radio packet the decoder is built for (1, 2 or 4).
-  // set_blocks starts a new decoder, whose totals and seqs begin again; the
-  // cards' counts are of radio packets and run on. Never call it from a sink.
-  void set_blocks(int blocks);
-  int blocks_per_packet() const { return blocks_; }
-
   const CardTrack& card(int id) const { return cards_[static_cast<size_t>(id)]; }
   int n_cards() const { return static_cast<int>(cards_.size()); }
   FrameLedger& ledger() { return ledger_; }
@@ -158,7 +152,6 @@ class Aggregator {
   std::function<void(const std::string&)> gaplog_;
   mabur::UepDecoder dec_;
   FrameLedger ledger_;
-  int blocks_;
   uint64_t last_base_us_ = 0, last_enh_us_ = 0;
 #ifdef MABUR_LOSS_SIM
   LossSim loss_sim_;

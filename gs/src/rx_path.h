@@ -40,16 +40,7 @@ class RxPath {
   RxPath(const RxPath&) = delete;
   RxPath& operator=(const RxPath&) = delete;
 
-  // may_switch: false for a packet heard away from the link's channel. It may
-  // be another drone's, so it never changes the count; at another count than
-  // the current one it is not decoded.
-  void on_rx_body(const mabur::node::RxBody& m, bool may_switch = true) {
-    if (may_switch) follow_blocks(m);
-    agg_.on_rx_body(m);
-  }
-  // Called with the new blocks per packet on a switch, before the packet that
-  // caused it is processed: the decoder is already the new, empty one.
-  void set_blocks_sink(std::function<void(int blocks)> s) { blocks_sink_ = std::move(s); }
+  void on_rx_body(const mabur::node::RxBody& m) { agg_.on_rx_body(m); }
   // When the batch being processed left the RX queue (au.log t_drain): the
   // drain stamp of every fragment until the next call.
   void set_batch_drain_us(uint64_t us) { batch_drain_us_ = us; }
@@ -79,15 +70,12 @@ class RxPath {
   const GapTimeoutPolicy& gap_policy() const { return gap_; }
 
  private:
-  void follow_blocks(const mabur::node::RxBody& m);
-
   Opts opts_;
   Clock clock_;
   Aggregator agg_;
   FrameStream frames_;
   GapTimeoutPolicy gap_;
   bool frame_wire_;
-  std::function<void(int)> blocks_sink_;
   uint64_t batch_drain_us_ = 0;
   uint64_t gap_update_ms_ = 0;
 };

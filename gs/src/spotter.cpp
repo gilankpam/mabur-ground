@@ -4,7 +4,7 @@
 #include <utility>
 
 #include "card_rows.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "strf.h"
 
 namespace maburgs {
@@ -71,14 +71,6 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
   });
   rx_.agg().set_probe_sink(
       [this](uint8_t card, const mabur::node::RxBody& m) { lha_.on_probe_body(card, m); });
-  // As GsCore::blocks_sink.
-  rx_.set_blocks_sink([this](int blocks) {
-    const uint64_t now_ms = now_us_ / 1000;
-    lha_.set_blocks(blocks, static_cast<double>(now_ms));
-    if (now_ms < blocks_log_next_ms_) return;
-    blocks_log_next_ms_ = now_ms + 1000;
-    if (io_.on_log) io_.on_log(maburgs::strf("fec: the drone sends %d block(s) per packet", blocks));
-  });
   // MSP OSD (maburgs main.cpp's msp sink): receive-only.
   if (cfg.msp.enable) {
     msp_ = std::make_unique<maburgs::MspSink>(
@@ -135,7 +127,7 @@ void Spotter::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   // MCS readout, off the air: base-stream bodies only (enh can differ, the
   // probe rides the next rung's candidate MCS); 255 = no rate on this body
   // (legacy/VHT, or a relay frame without one), keep the last.
-  if (mabur::sbi_peek_stream_id(m.body.data(), m.body.size()) == 0 && m.mcs != 255)
+  if (mabur::sw::peek_sid(m.body.data(), m.body.size()) == 0 && m.mcs != 255)
     air_mcs_ = m.mcs;
 }
 

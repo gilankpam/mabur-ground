@@ -157,7 +157,7 @@ struct Rig {
   maburgs::VrxController vrx{gs_cfg()};
   std::array<UepLayerCfg, 2> layers = [] {
     std::array<UepLayerCfg, 2> l{};
-    for (auto& lc : l) lc = UepLayerCfg{SwConfig{64, 128, 1.0}, 4};
+    for (auto& lc : l) lc = UepLayerCfg{SwConfig{64, 128, 1.0}};
     return l;
   }();
   maburgs::Aggregator agg{layers, 512, 1};

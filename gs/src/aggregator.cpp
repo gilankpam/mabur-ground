@@ -5,9 +5,7 @@
 
 #include "block_limits.h"
 #include "mabur/rc_proto.h"
-#include "mabur/sbi.h"
 #include "mabur/sw_wire.h"
-#include "mabur/video_blocks.h"
 #include "strf.h"
 
 
@@ -74,7 +72,7 @@ static void fold_rf(Track& t, double rssi, double snr, const uint8_t* rssi_ab,
 bool is_video_body(const uint8_t* body, size_t len) {
   if (mabur::rc::frame_type(body, len) >= 0 || mabur::rc::is_foreign_rc_version(body, len))
     return false;
-  const int sid = mabur::sbi_peek_stream_id(body, len);
+  const int sid = mabur::sw::peek_sid(body, len);
   return sid != mabur::kMspStreamId && sid != mabur::kProbeStreamId;
 }
 
@@ -82,16 +80,7 @@ Aggregator::Aggregator(const std::array<mabur::UepLayerCfg, 2>& layers,
                        uint32_t seq_horizon, int n_cards, uint32_t arrival_guard)
     : dec_(layers, seq_horizon, arrival_guard),
       ledger_(n_cards),
-      blocks_(layers[0].blocks_per_body),
       cards_(static_cast<size_t>(n_cards)) {}
-
-void Aggregator::set_blocks(int blocks) {
-  const BlockLimits lim = block_limits(blocks);
-  // The decoder never reads the overhead.
-  dec_ = mabur::UepDecoder(mabur::video_layers(blocks, 0.5), lim.seq_horizon,
-                           lim.arrival_guard);
-  blocks_ = blocks;
-}
 
 void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   if (m.card_id >= cards_.size()) {
@@ -139,7 +128,7 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
     return;
   }
 
-  const int stream_id = mabur::sbi_peek_stream_id(m.body.data(), m.body.size());
+  const int stream_id = mabur::sw::peek_sid(m.body.data(), m.body.size());
 
   // SPIKE: MABUR_PKTLOG=<file>, one line per drone body, for the offline
   // order analysis. sid is the raw byte (bit 7 = retransmit).
@@ -151,15 +140,13 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   }();
   if (pktlog) {
     mabur::sw::SwHeader h;
-    const size_t off = mabur::SBI_HDR_LEN + 2;
-    const bool sw = m.body.size() > off &&
-                    mabur::sw::parse_header(m.body.data() + off, m.body.size() - off, &h);
+    const bool sw = mabur::sw::parse_header(m.body.data(), m.body.size(), &h);
     std::fprintf(pktlog, "%u %llu %u %u %d %u %d %zu %d %u %u %u\n",
                  static_cast<unsigned>(m.card_id),
                  static_cast<unsigned long long>(m.mono_us), m.tsfl,
                  static_cast<unsigned>(m.mac_seq), m.crc_ok ? 1 : 0,
                  static_cast<unsigned>(m.mcs),
-                 m.body.size() > 3 ? m.body[3] : -1, m.body.size(),
+                 m.body.size() > 10 ? m.body[10] : -1, m.body.size(),
                  sw ? (h.repair ? 1 : 0) : -1, sw ? h.seq : 0,
                  sw ? h.window_len : 0, sw ? h.repair_key : 0);
   }
@@ -352,16 +339,14 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   last_video_us_ = m.mono_us;
   // SPIKE: the send-order record, fed before the decoder so a fragment the
   // decoder hands out already sees this packet's consequences.
-  if (m.crc_ok && blocks_ == 1 && (stream_id == 0 || stream_id == 1)) {
+  if (m.crc_ok && (stream_id == 0 || stream_id == 1)) {
     mabur::sw::SwHeader h;
-    const size_t off = mabur::SBI_HDR_LEN + 2;
-    if (m.body.size() > off &&
-        mabur::sw::parse_header(m.body.data() + off, m.body.size() - off, &h) && h.frame) {
+    if (mabur::sw::verify(m.body.data(), m.body.size(), &h) && h.frame) {
       FrameLedger::Pkt p;
       p.card = m.card_id;
       p.sid = static_cast<uint8_t>(stream_id);
       p.repair = h.repair;
-      p.retx = (m.body[3] & mabur::kSbiRetxMark) != 0;
+      p.retx = h.retx;
       p.frame_no = static_cast<uint16_t>(h.repair_key >> 16);
       p.idx = static_cast<uint8_t>(h.repair_key >> 8);
       p.r = static_cast<uint8_t>(h.repair_key);

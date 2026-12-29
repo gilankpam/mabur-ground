@@ -93,7 +93,7 @@ std::vector<uint8_t> osd_blob(const std::string& text, int hd_option = -1, bool 
   return s;
 }
 // The drone's MSP path for one screen: MspSource (defaults 1312/16 == the
-// bundle's [msp]) -> SBI/FEC bodies stamped at mono_us.
+// bundle's [msp]) -> FEC bodies stamped at mono_us.
 std::vector<mabur::node::RxBody> msp_bodies(const std::string& text, uint64_t mono_us) {
   std::vector<mabur::node::RxBody> out;
   mabur::MspSource src(mabur::MspSourceCfg{}, [&](const uint8_t* b, size_t n) {

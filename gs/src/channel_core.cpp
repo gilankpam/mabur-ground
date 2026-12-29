@@ -763,7 +763,7 @@ void ChannelCore::step_hop_edge_and_window_(const ChannelTickIn& in) {
                                               in.agg->decoder().stats(1).syms_recovered
                                         : 0;
   vl.recovered = in.agg ? hop_recovered(recovered_now, recovered_prev_window_,
-                                        in.agg->blocks_per_packet())
+                                        1)
                         : 0;
   recovered_prev_window_ = recovered_now;
   const auto vo = verdict_.window(now_ms, vc, vl, vrx_.ctl().rung());

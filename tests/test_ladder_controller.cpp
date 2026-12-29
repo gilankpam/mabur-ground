@@ -626,16 +626,15 @@ TEST(noinfo_holds_while_a_probe_is_commanded) {
 // code-default low_power.fps 15 (the bundle ships 30): the per-AU probe books
 // 15 AU/s, 7 packets in the gate's 500 ms window. A floor above that holds
 // every promote as NoInfo for the whole disarmed period, so the floor must sit
-// under it at every block count; 3 packets are too few to judge.
-TEST(low_power_probes_pass_the_floor_at_every_block_count) {
+// under it; 3 packets are too few to judge.
+TEST(low_power_probes_pass_the_floor) {
   // Bodies at 15/s (3 per 200 ms), so clean_bodies = 90 takes 6 s instead of
   // 1.5 s. Stops at the first promote (or at `until`).
-  auto feed = [](LadderController& c, double& t, double until, int blocks, int packets) {
+  auto feed = [](LadderController& c, double& t, double until, int packets) {
     uint64_t bodies = g_probe_bodies;
     for (int i = 0; t < until; t += 50, ++i) {
       LinkHealth h = okp(0.0, c.probe_rung(), 0.0);
-      h.blocks_per_packet = blocks;
-      h.probe_expected_syms = static_cast<uint64_t>(packets * blocks);
+      h.probe_expected_syms = static_cast<uint64_t>(packets);
       if (i % 4 == 0) bodies += 3;
       h.probe_bodies_total = bodies;
       c.update(h, t);
@@ -646,12 +645,12 @@ TEST(low_power_probes_pass_the_floor_at_every_block_count) {
     }
     g_probe_bodies = bodies;
   };
-  for (int n : {1, 2, 4}) {
+  {
     LadderCfg cfg = make_cfg();
     {
       LadderController c(cfg);
       double t = 0;
-      feed(c, t, cfg.clean_ms + 10000, n, 3);
+      feed(c, t, cfg.clean_ms + 10000, 3);
       CHECK(c.rung() == 0);
       CHECK(c.probe_gate(t).state == ProbeGateState::NoInfo);
       CHECK(c.counters().probe_holds == 1);
@@ -659,7 +658,7 @@ TEST(low_power_probes_pass_the_floor_at_every_block_count) {
     {
       LadderController c(cfg);
       double t = 0;
-      feed(c, t, cfg.clean_ms + 10000, n, 7);
+      feed(c, t, cfg.clean_ms + 10000, 7);
       CHECK(c.rung() == 1);
       CHECK(c.counters().promotes_probed == 1);
       CHECK(c.counters().probe_holds == 0);
@@ -672,8 +671,8 @@ TEST(low_power_probes_pass_the_floor_at_every_block_count) {
 
 // Under the floor an enh window says nothing: even a real enh loss does not
 // demote.
-TEST(enh_floor_is_13_per_block) {
-  for (int n : {1, 2, 4}) {
+TEST(enh_floor_is_13_packets) {
+  {
     for (int short_by : {0, 1}) {
       LadderCfg cfg = make_cfg_noprobe();
       LadderController c(cfg);
@@ -681,8 +680,7 @@ TEST(enh_floor_is_13_per_block) {
       promote_to(c, t, 2);
       t += cfg.probation_ms + cfg.s3_settle_ms + 200;
       LinkHealth h = ok3(0.0, 0.0, /*s3_resid=*/0.1);
-      h.blocks_per_packet = n;
-      h.s3_expected_syms = static_cast<uint64_t>(13 * n - short_by);
+      h.s3_expected_syms = static_cast<uint64_t>(13 - short_by);
       c.update(h, t);
       CHECK(c.rung() == (short_by ? 2 : 1));
     }
