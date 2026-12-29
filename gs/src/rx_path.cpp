@@ -39,8 +39,13 @@ RxPath::RxPath(const Config& cfg, int n_cards, Opts opts, FrameStream::Callbacks
 
 void RxPath::follow_blocks(const mabur::node::RxBody& m) {
   if (!m.crc_ok) return;  // the size sits outside the per-block CRCs
-  const int blocks =
-      mabur::video_blocks_for(mabur::sbi_peek_block_payload(m.body.data(), m.body.size()));
+  const int bp = mabur::sbi_peek_block_payload(m.body.data(), m.body.size());
+  int blocks = mabur::video_blocks_for(bp);
+  // A lone block of no known size is a packet of a frame cut evenly, which
+  // only a one-block sender makes (it never cuts to another count's size).
+  if (blocks == 0 && bp > 0 && m.body[6] == 1 &&
+      bp < static_cast<int>(mabur::sw::kSwHeaderLen) + mabur::video_symbol_size(1))
+    blocks = 1;
   if (blocks == 0 || blocks == agg_.blocks_per_packet()) return;
   const int sid = mabur::sbi_peek_stream_id(m.body.data(), m.body.size());
   if (sid != 0 && sid != 1 && sid != mabur::kProbeStreamId) return;
