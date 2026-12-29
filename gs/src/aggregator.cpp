@@ -1,8 +1,12 @@
 #include "aggregator.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 #include "block_limits.h"
 #include "mabur/rc_proto.h"
 #include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "mabur/video_blocks.h"
 #include "strf.h"
 
@@ -135,6 +139,29 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   }
 
   const int stream_id = mabur::sbi_peek_stream_id(m.body.data(), m.body.size());
+
+  // SPIKE: MABUR_PKTLOG=<file>, one line per drone body, for the offline
+  // order analysis. sid is the raw byte (bit 7 = retransmit).
+  static FILE* pktlog = [] {
+    const char* p = std::getenv("MABUR_PKTLOG");
+    FILE* f = p ? std::fopen(p, "w") : nullptr;
+    if (f) std::setvbuf(f, nullptr, _IOFBF, 1 << 20);
+    return f;
+  }();
+  if (pktlog) {
+    mabur::sw::SwHeader h;
+    const size_t off = mabur::SBI_HDR_LEN + 2;
+    const bool sw = m.body.size() > off &&
+                    mabur::sw::parse_header(m.body.data() + off, m.body.size() - off, &h);
+    std::fprintf(pktlog, "%u %llu %u %u %d %u %d %zu %d %u %u %u\n",
+                 static_cast<unsigned>(m.card_id),
+                 static_cast<unsigned long long>(m.mono_us), m.tsfl,
+                 static_cast<unsigned>(m.mac_seq), m.crc_ok ? 1 : 0,
+                 static_cast<unsigned>(m.mcs),
+                 m.body.size() > 3 ? m.body[3] : -1, m.body.size(),
+                 sw ? (h.repair ? 1 : 0) : -1, sw ? h.seq : 0,
+                 sw ? h.window_len : 0, sw ? h.repair_key : 0);
+  }
 
 #ifdef MABUR_LOSS_SIM
   // BENCH RIG (MABUR_LOSS_SIM): injected loss, --loss-sim.
