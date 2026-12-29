@@ -327,6 +327,7 @@ class GsCore {
   // 0 sentinel: now_ms() is small but not guaranteed non-zero at startup.
   uint64_t last_foreign_rc_ms = 0;
   bool foreign_rc_logged = false;
+  bool video_stamped = false;  // a video body has carried its receive channel
   uint16_t other_seq = 0;
   uint64_t other_mono = 0;
 

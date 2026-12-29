@@ -467,7 +467,13 @@ void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
                               cal_rssi_dbm, m.crc_ok, m.mono_us / 1000) != 0)
     return;
   chan.on_rc_body(m.rx_channel);   // read by the rc sink inside on_rx_body()
-  rx.on_rx_body(m);
+  const bool video = m.crc_ok && maburgs::is_video_body(m.body.data(), m.body.size());
+  if (video && m.rx_channel != 0) video_stamped = true;
+  // The scout's visits bring in other drones' packets; only the link's own
+  // channel says how many blocks ours sends. 0 is also what a card stamps
+  // while it retunes, so the end of a visit is full of them: it counts only
+  // from a source that stamps nothing else (a replay).
+  rx.on_rx_body(m, m.rx_channel == 0 ? !video_stamped : chan.is_link_video(m.rx_channel));
   // A frame of another RC_VERSION other than the frozen DISC_ACK (which
   // the rc sink reads: VERSION_MISMATCH, and T_MAV_UP, the update tunnel) reaches no RC path and is never
   // video. Log it, rate-limited to 1/5s: a mismatched peer transmits
@@ -489,7 +495,7 @@ void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
                            static_cast<unsigned>(m.body[2]),
                            static_cast<unsigned>(mabur::rc::RC_VERSION)));
   }
-  if (m.crc_ok && maburgs::is_video_body(m.body.data(), m.body.size())) {
+  if (video) {
     // Only video heard where the link lives refreshes the silence timer
     // (ChannelPlan::is_link_video): a scout dwell catching the drone on
     // another member must not hold the GS in SESSION (bench: 60 s).

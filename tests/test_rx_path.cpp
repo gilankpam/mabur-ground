@@ -3,6 +3,7 @@
 // and the switch to the drone's blocks per packet, all against the real
 // Aggregator and FrameStream.
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "block_limits.h"
@@ -340,6 +341,37 @@ TEST(own_video_returns_after_another_drone_is_heard) {
     const size_t i = r.aus.size() - 12 + static_cast<size_t>(au);
     CHECK(r.complete[i]);
     CHECK(r.aus[i] == au_bytes(au));
+  }
+}
+
+// Two drones, each at its own count, the other one heard only where the link
+// does not live: every frame of ours comes out as if we were alone.
+TEST(bodies_that_may_not_switch_leave_the_own_stream_whole) {
+  const auto c = cfg();
+  for (const auto& [own_n, other_n] : {std::pair{1, 4}, std::pair{4, 1}}) {
+    Rec r;
+    Clk clk;
+    maburgs::RxPath rx(c, 2, {.session_gate = false}, callbacks(r), clk.clock());
+    std::vector<int> calls;
+    rx.set_blocks_sink([&](int blocks) { calls.push_back(blocks); });
+    const auto own = gen_bodies(12, 16.0, 0, 2400, 0, own_n);
+    auto other = gen_bodies(12, 16.0, 0, 2400, 0, other_n);
+    size_t o = 0;
+    for (const auto& m : own) {
+      clk.us = m.mono_us;
+      rx.on_rx_body(m);
+      for (; o < other.size() && other[o].mono_us <= clk.us; ++o) {
+        other[o].card_id = 1;
+        rx.on_rx_body(other[o], /*may_switch=*/false);
+      }
+      rx.poll(clk.us / 1000);
+    }
+    REQUIRE(o == other.size());
+    CHECK(calls == (own_n == 1 ? std::vector<int>{} : std::vector<int>{own_n}));
+    CHECK(rx.agg().blocks_per_packet() == own_n);
+    REQUIRE(r.aus.size() == 12);
+    CHECK(r.n_complete() == 12);
+    for (int au = 0; au < 12; ++au) CHECK(r.aus[static_cast<size_t>(au)] == au_bytes(au));
   }
 }
 

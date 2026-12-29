@@ -69,7 +69,8 @@ struct LoopActuator : mabur::Actuator {
   bool set_roi_qp(int) override { return true; }
   bool set_fps(int) override { return true; }
   void request_idr() override {}
-  void retune(uint8_t, const char*) override {}
+  uint8_t ch = 0;  // the last channel the agent moved to
+  void retune(uint8_t c, const char*) override { ch = c; }
   bool set_record(bool on) override {
     record_calls.push_back(on);
     return true;
@@ -332,6 +333,9 @@ struct Rig {
   int mute_card = -1;          // the air reaches the GS on the other card only
   bool gs_deaf = false;        // nothing reaches the GS; the drone still hears it
   bool dump_next = false;      // the next tick runs with dump_now
+  // The air has channels: a card and the drone (at act.ch) hear each other
+  // only on the same one.
+  bool on_channels = false;
 
   // The air.
   std::deque<std::vector<uint8_t>> to_gs;      // drone frames, delivered next pass
@@ -513,10 +517,11 @@ struct Rig {
     m.body = std::move(body);
     return m;
   }
+  bool in_range(int c) { return !on_channels || card(c).channel() == act.ch; }
   void deliver(const mabur::node::RxBody& m) {
     if (gs_deaf) return;
     for (int c = 0; c < n_cards_arg; ++c) {
-      if (c == mute_card) continue;
+      if (c == mute_card || !in_range(c)) continue;
       mabur::node::RxBody copy = m;
       copy.card_id = static_cast<uint8_t>(c);
       copy.rx_channel = card(c).channel();
@@ -558,7 +563,7 @@ struct Rig {
     for (int c = 0; c < n_cards_arg; ++c) {
       auto& sent = card(c).sent;
       for (; forwarded[static_cast<size_t>(c)] < sent.size(); ++forwarded[static_cast<size_t>(c)])
-        if (c != mute_card) to_drone(sent[forwarded[static_cast<size_t>(c)]], clk.now_ms());
+        if (c != mute_card && in_range(c)) to_drone(sent[forwarded[static_cast<size_t>(c)]], clk.now_ms());
     }
     drone_step(clk.now_ms());
     if (silent) sends_while_radio_silent += static_cast<int>(sent_total() - sent_before);
@@ -670,6 +675,77 @@ TEST(video_flows_at_every_block_count) {
     CHECK(r.core.link_health().blocks_per_packet == n);
     CHECK(r.count_lines("fec: the drone sends") == (n == 1 ? 0 : 1));  // 1 is the start
   }
+}
+
+// The spare card's visits bring in another drone's packets: stamped with the
+// visited channel, or 0 for those still queued when the card retunes back.
+TEST(another_drone_on_a_visited_channel_never_switches) {
+  for (const auto& [own, other] : {std::pair{1, 4}, std::pair{4, 1}}) {
+    Rig r;
+    r.blocks = own;
+    r.link_up();
+    const uint64_t t0 = r.clk.now_us();
+    for (auto m : gen_bodies(40, 10, 0, 2400, 0, own)) {
+      m.mono_us += t0;
+      r.video.push_back(std::move(m));
+    }
+    auto foreign = gen_bodies(40, 10, 0, 2400, 0, other);
+    size_t f = 0;
+    r.step();  // our first AU: visits start once linked with video
+    while (!r.video.empty()) {
+      for (; f < foreign.size() && foreign[f].mono_us + t0 < r.clk.now_us(); ++f) {
+        auto m = r.rx_body(foreign[f].body, 1, foreign[f].mac_seq);
+        m.rx_channel = f % 2 ? 149 : 0;
+        r.core.on_rx(m, r.clk.now_us());
+      }
+      r.step();
+    }
+    r.run_ms(200);
+    CHECK(f > foreign.size() / 2);
+    CHECK(r.core.blocks_per_packet() == own);
+    CHECK(r.count_lines("fec: the drone sends") == (own == 1 ? 0 : 1));
+    CHECK(r.rec.aus.size() == 40);
+    CHECK(r.rec.n_complete() == 40);
+  }
+}
+
+// The link forms where the drone is found and hops to the pin: its count is
+// followed at both ends of the way.
+TEST(the_block_count_is_followed_where_the_link_goes) {
+  Rig r;
+  r.agent = std::make_unique<RcAgent>(r.dcfg, r.act, nullptr, /*start_ch=*/149);
+  r.act.ch = 149;
+  r.blocks = 4;
+  r.link_up();  // the DISC finds it whatever the channel: an unthreaded scout sends none
+  r.on_channels = true;
+  REQUIRE(r.has_line("drone found on 149 (op 136)"));
+  // The relocation is an ordinary hop: video on the pin confirms it.
+  r.feed_video(300);
+  CHECK(r.has_line("relocate 149 -> 136 placed"));
+  REQUIRE(r.act.ch == 136 && r.card(0).channel() == 136 && r.card(1).channel() == 136);
+  CHECK(r.core.blocks_per_packet() == 4);
+  REQUIRE(!r.rec.complete.empty() && r.rec.aus.front().size() == 2406);
+  CHECK(r.rec.complete.front() && r.rec.aus.front()[4] == 19 << 1);  // the IDR, sent on 149
+  CHECK(r.rec.n_complete() > 200);
+  const int complete = r.rec.n_complete();
+  r.blocks = 2;
+  r.video_discont = true;
+  r.feed_video(10);
+  CHECK(r.core.blocks_per_packet() == 2);
+  CHECK(r.rec.n_complete() == complete + 10);
+}
+
+// A source that never stamps a channel (a replay) is followed.
+TEST(video_without_a_channel_stamp_is_followed) {
+  Rig r;
+  r.link_up();
+  for (auto m : gen_bodies(10, 10, 0, 2400, 0, 2)) {
+    m.mono_us += r.clk.now_us();
+    m.rx_channel = 0;
+    r.core.on_rx(m, r.clk.now_us());
+  }
+  CHECK(r.core.blocks_per_packet() == 2);
+  CHECK(r.rec.n_complete() == 10);
 }
 
 TEST(record_wish_and_refresh_request_reach_the_drone) {
