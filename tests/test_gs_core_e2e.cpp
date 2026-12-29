@@ -599,13 +599,14 @@ struct Rig {
   }
 
   // gen_bodies(n, 10, drop_every) from now on, both cards; the last AU's
-  // timeout has run when it returns.
+  // timeout has run when it returns. A lossy feed's AUs are twice the size, 6
+  // bodies: at 3, every 2nd body lost leaves each base AU all it needs.
   void feed_video(int n, int drop_every = 0) {
     fed_aus = n;
     const uint64_t t0 = clk.now_us();
     const uint8_t flags = video_discont ? mabur::framewire::kFlagDiscont : 0;
     video_discont = false;
-    for (auto m : gen_bodies(n, 10, drop_every, 2400, flags)) {
+    for (auto m : gen_bodies(n, 10, drop_every, drop_every ? 4800 : 2400, flags)) {
       m.mono_us += t0;
       m.rx_channel = card(0).channel();
       video.push_back(std::move(m));
@@ -1016,8 +1017,8 @@ TEST(nack_requests_unrepairable_base_loss_with_a_tagged_counter_from_1) {
   Rig r;
   REQUIRE(r.cfg.link.nack.enable);
   r.link_up();
-  // Every 2nd body gone: 50 % loss against 0.5 overhead leaves holes the
-  // sliding window never fills, so they age past settle and get requested.
+  // Every 2nd body gone: 50 % loss against 0.5 overhead leaves holes no
+  // repair fills, so they age past settle and get requested.
   r.feed_video(120, /*drop_every=*/2);
   const auto nacks = nacks_on(r);
   REQUIRE(!nacks.empty());

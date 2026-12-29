@@ -313,16 +313,16 @@ TEST(out_entry_missing_a_port_is_rejected) {
 }
 
 // Software NACK: [link.nack] is optional and absent = off; the spike's
-// settle_ms knob is gone (settle is adaptive), and lookback must stay inside
-// the decoder's seq horizon.
+// settle_ms knob is gone (settle is adaptive), and lookback is range-checked
+// but sets nothing.
 TEST(link_nack_section_parses_and_defaults_off) {
   auto off = maburgs::load_config(write_tmp(""));
-  CHECK(!off.link.nack.enable && off.link.nack.lookback == 256 &&
+  CHECK(!off.link.nack.enable &&
         off.link.nack.repeat_ms == 16 && off.link.nack.max_tries == 2);
   CHECK(off.link.nack.min_lead_ms == 12);
   auto on = maburgs::load_config(write_tmp(
       "[link.nack]\nenable = true\nlookback = 128\nrepeat_ms = 20\nmax_tries = 1\nmin_lead_ms = 8\n"));
-  CHECK(on.link.nack.enable && on.link.nack.lookback == 128 &&
+  CHECK(on.link.nack.enable &&
         on.link.nack.repeat_ms == 20 && on.link.nack.max_tries == 1);
   CHECK(on.link.nack.min_lead_ms == 8);
   bool lead_threw = false;
@@ -332,12 +332,10 @@ TEST(link_nack_section_parses_and_defaults_off) {
   try { maburgs::load_config(write_tmp("[link.nack]\nsettle_ms = 5\n")); } catch (const std::exception&) { threw = true; }
   CHECK(threw);   // the spike's knob is gone; settle is adaptive
   threw = false;
-  try { maburgs::load_config(write_tmp("[link.nack]\nlookback = 600\n")); } catch (const std::exception&) { threw = true; }
-  CHECK(threw);   // must stay below fec.seq_horizon (512 default)
-  // ...and the bound follows fec.seq_horizon rather than a fixed number.
-  auto wide = maburgs::load_config(write_tmp(
-      "[fec]\nseq_horizon = 1024\n[link.nack]\nlookback = 600\n"));
-  CHECK(wide.link.nack.lookback == 600);
+  try { maburgs::load_config(write_tmp("[link.nack]\nlookback = 7\n")); } catch (const std::exception&) { threw = true; }
+  CHECK(threw);
+  // Past fec.seq_horizon (512 default) is fine: neither key sizes the lookback.
+  maburgs::load_config(write_tmp("[link.nack]\nlookback = 600\n"));
 }
 
 TEST(nack_disabled_sends_nothing) {

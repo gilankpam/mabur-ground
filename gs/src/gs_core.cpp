@@ -7,6 +7,7 @@
 #include <utility>
 #include <variant>
 
+#include "block_limits.h"
 #include "cal_log.h"
 #include "card_rows.h"
 #include "ctl_log.h"
@@ -555,7 +556,7 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       mabur::NackInputs ni;
       ni.missing = [&] {
         return agg.decoder().missing_sources(
-            0, static_cast<uint32_t>(cfg.link.nack.lookback));
+            0, maburgs::block_limits(agg.blocks_per_packet()).nack_lookback);
       };
       ni.state = [&](uint32_t s) { return agg.decoder().source_state(0, s); };
       ni.tail = [&]() -> std::optional<mabur::NackTailView> {

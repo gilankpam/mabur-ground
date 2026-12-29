@@ -572,17 +572,11 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
       check_keys(nj, "link.nack", {"enable", "lookback", "repeat_ms", "max_tries", "min_lead_ms"});
       auto& nc = c.link.nack;
       nc.enable = get_bool(nj, "enable", nc.enable, "link.nack");
-      nc.lookback = static_cast<int>(get_int(nj, "lookback", 256, 8, 4096, "link.nack"));
+      get_int(nj, "lookback", 256, 8, 4096, "link.nack");  // checked, not used: block_limits.h owns it
       nc.repeat_ms = static_cast<int>(get_int(nj, "repeat_ms", 16, 1, 1000, "link.nack"));
       nc.max_tries = static_cast<int>(get_int(nj, "max_tries", 2, 0, 16, "link.nack"));  // 0 = observe only
       nc.min_lead_ms = static_cast<int>(get_int(nj, "min_lead_ms", 12, 1, 100, "link.nack"));
     }  // absent = off; not a defaulted key (bench knob)
-    // Cross-section: [fec] is parsed above. A lookback at or past the
-    // decoder's seq horizon would ask about seqs the decoder has already
-    // forgotten (source_state reads them as unknown forever).
-    if (c.link.nack.lookback >= c.fec.seq_horizon)
-      fail("link.nack.lookback", "must be < fec.seq_horizon (" +
-                                     std::to_string(c.fec.seq_horizon) + ")");
 
     if (r.contains("rung_stats")) {
       const Value& rs = r["rung_stats"];

@@ -799,7 +799,8 @@ TEST(gs_nack_stats_block_tracker_counters_and_drone_telem_once_per_tlm_seq) {
   r.rebuild();
   r.link_up();
   r.telem = false;
-  r.feed(gen_bodies(120, 16.0, 2));
+  // 6 bodies an AU: every 2nd one lost is more than its repairs can fill.
+  r.feed(gen_bodies(120, 16.0, 2, 4800));
   const auto st = r.g->stats();
   REQUIRE(st.in.nack.enabled);
   CHECK(st.in.nack.cum.requests >= 1);
@@ -970,7 +971,6 @@ TEST(web_overlay_link_nack_switch_loads_over_the_bundle) {
   { FILE* f = std::fopen(path.c_str(), "w"); REQUIRE(f); std::fputs(overlay.c_str(), f); std::fclose(f); }
   const auto c = maburgs::load_config(MABUR_SOURCE_DIR "/gs/bundle/maburgs.default.toml", nullptr, path);
   CHECK(c.link.nack.enable);
-  CHECK(c.link.nack.lookback == 256);
   CHECK(c.link.nack.max_tries == 2);
   CHECK(c.link.static_mcs == 3);
   std::string off = overlay;

@@ -16,16 +16,11 @@
 #include "mabur/node.h"
 #include "mabur/sw_wire.h"
 #include "mabur/uep_encoder.h"
+#include "mabur/video_blocks.h"
 
-// The production GS geometry: both layers SwConfig{332, 128, 0.5}, bpb 4
-// (Config::uep_layers(), spike/wasm/gsweb_core.cpp).
-inline std::array<mabur::UepLayerCfg, 2> gen_layers() {
-  std::array<mabur::UepLayerCfg, 2> l{};
-  for (auto& x : l) {
-    x.fec = mabur::SwConfig{332, 128, 0.5};
-    x.blocks_per_body = 4;
-  }
-  return l;
+// The drone's geometry at `blocks` FEC blocks per radio packet (1, 2 or 4).
+inline std::array<mabur::UepLayerCfg, 2> gen_layers(int blocks = 4) {
+  return mabur::video_layers(blocks, 0.5);
 }
 
 // n_aus access units, one every dt_ms starting at mono 0 (AU i's bodies all
@@ -37,12 +32,14 @@ inline std::array<mabur::UepLayerCfg, 2> gen_layers() {
 // (128 symbols, so the frame's front still spends repair credit
 // continuously instead of holding it all to the frame end) raises it.
 // hdr_flags is OR-ed into every AU's FrameHdr flags (kFlagDiscont: a
-// restarted producer's first frames).
+// restarted producer's first frames). blocks is the drone's FEC blocks per
+// radio packet.
 inline std::vector<mabur::node::RxBody> gen_bodies(int n_aus, double dt_ms,
                                                    int drop_every,
                                                    int payload_bytes = 2400,
-                                                   uint8_t hdr_flags = 0) {
-  mabur::UepEncoder enc(gen_layers(), 15);
+                                                   uint8_t hdr_flags = 0,
+                                                   int blocks = 4) {
+  mabur::UepEncoder enc(gen_layers(blocks), 15);
   std::vector<mabur::node::RxBody> out;
   uint16_t mac_seq = 0;
   uint64_t body_idx = 0;

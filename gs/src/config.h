@@ -182,7 +182,7 @@ struct LinkCfg {
   // both under the feedback period + probation.
   int arrival_guard_syms = 192;
   // Software NACK, base layer (docs/fec-nack.md). Optional
-  // [link.nack]: absent = off. lookback < fec.seq_horizon (checked).
+  // [link.nack]: absent = off.
   mabur::NackCfg nack;
   // Static-link mode: when static_mcs >= 0 the adaptive controller is
   // bypassed entirely and every RCF commands exactly this MCS/FEC overhead

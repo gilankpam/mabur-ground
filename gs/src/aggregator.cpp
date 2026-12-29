@@ -1,7 +1,9 @@
 #include "aggregator.h"
 
+#include "block_limits.h"
 #include "mabur/rc_proto.h"
 #include "mabur/sbi.h"
+#include "mabur/video_blocks.h"
 #include "strf.h"
 
 
@@ -74,7 +76,17 @@ bool is_video_body(const uint8_t* body, size_t len) {
 
 Aggregator::Aggregator(const std::array<mabur::UepLayerCfg, 2>& layers,
                        uint32_t seq_horizon, int n_cards, uint32_t arrival_guard)
-    : dec_(layers, seq_horizon, arrival_guard), cards_(static_cast<size_t>(n_cards)) {}
+    : dec_(layers, seq_horizon, arrival_guard),
+      blocks_(layers[0].blocks_per_body),
+      cards_(static_cast<size_t>(n_cards)) {}
+
+void Aggregator::set_blocks(int blocks) {
+  const BlockLimits lim = block_limits(blocks);
+  // The decoder never reads the overhead.
+  dec_ = mabur::UepDecoder(mabur::video_layers(blocks, 0.5), lim.seq_horizon,
+                           lim.arrival_guard);
+  blocks_ = blocks;
+}
 
 void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   if (m.card_id >= cards_.size()) {

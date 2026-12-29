@@ -103,7 +103,7 @@ legacy_wall_rel   = 63
 wall_margin_db    = 1.0
 
 [fec]
-symbol_size = 332
+blocks_per_packet = 4
 
 [air_clock]
 shed_ms       = 25
@@ -339,8 +339,8 @@ struct Kit {
   static mabur::CalSweepCfg make_cal_cfg(const mabur::Config& c) {
     mabur::CalSweepCfg s;
     s.ldpc = true;  // radio.ldpc as the link flies it
-    s.capacity_frame_len = 13 + static_cast<size_t>(c.fec.blocks_per_body[1]) *
-                                    (16 + static_cast<size_t>(c.fec.symbol_size[1]));
+    s.capacity_frame_len = 13 + static_cast<size_t>(c.fec.blocks_per_packet) *
+                                    (16 + static_cast<size_t>(c.fec.symbol_size()));
     return s;
   }
 
