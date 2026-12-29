@@ -352,7 +352,7 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   last_video_us_ = m.mono_us;
   // SPIKE: the send-order record, fed before the decoder so a fragment the
   // decoder hands out already sees this packet's consequences.
-  if (m.crc_ok && (stream_id == 0 || stream_id == 1)) {
+  if (m.crc_ok && blocks_ == 1 && (stream_id == 0 || stream_id == 1)) {
     mabur::sw::SwHeader h;
     const size_t off = mabur::SBI_HDR_LEN + 2;
     if (m.body.size() > off &&

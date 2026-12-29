@@ -272,11 +272,13 @@ struct Rig {
   const int n_cards_arg;
   const bool pinned_arg;
   bool fast_demote_arg = false;
+  bool exact_arg = false;
   FakeClock clk;
   maburgs::Config cfg = [this] {
     maburgs::Config c = gs_config();
     if (!pinned_arg) c.radio.pin.reset();
     c.link.enh_lost_demote = c.link.decide_on_loss = fast_demote_arg;
+    c.link.exact_loss = exact_arg;
     return c;
   }();
   const uint8_t width = maburgs::derived_width(cfg.link);
@@ -302,8 +304,9 @@ struct Rig {
   maburgs::GsLogs logs;
   uint32_t rz_nonce_arg;
   explicit Rig(uint32_t rz_nonce = 0, int n_cards = 2, bool pinned = true,
-               bool fast_demote = false)
+               bool fast_demote = false, bool exact = false)
       : n_cards_arg(n_cards), pinned_arg(pinned), fast_demote_arg(fast_demote),
+        exact_arg(exact),
         rz_nonce_arg(rz_nonce) {}
   maburgs::GsOpts opts = [this] {
     maburgs::GsOpts o;
@@ -1342,6 +1345,25 @@ TEST(event_rows_cover_a_lossy_stretch) {
   CHECK(n['Y'] > 0);
   CHECK(n['N'] == static_cast<int>(nacks_on(r).size()));
   CHECK(nack_sends == n['N']);
+}
+
+// SPIKE exact loss: a hole the frame's own repairs cover is never asked for,
+// and a frame that cannot heal is asked for and logged as dead.
+TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
+  Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
+  r.blocks = 1;   // the record reads one block per packet
+  r.link_up();
+  r.feed_video(120, /*drop_every=*/10);
+  CHECK(nacks_on(r).empty());
+  int dead = 0;
+  for (const auto& e : r.events) dead += e[0] == 'X';
+  CHECK(dead == 0);
+  r.feed_video(120, /*drop_every=*/2);
+  CHECK(!nacks_on(r).empty());
+  for (const auto& e : r.events) dead += e[0] == 'X';
+  CHECK(dead > 0);
+  CHECK(r.core.ledger().late_packets() == 0);
+  CHECK(r.core.ledger().lost_packets() > 0);
 }
 
 TEST(nack_off_never_sends_one) {

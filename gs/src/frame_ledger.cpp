@@ -28,19 +28,22 @@ const FrameLedger::Frame* FrameLedger::find_seq(uint8_t sid, uint32_t seq) const
 
 void FrameLedger::on_packet(const Pkt& p) {
   if (p.n == 0 || p.card >= pos_.size()) return;
-  // Unwrap the 16-bit frame number around the newest frame seen. A jump no
-  // reordering explains is a new encoder: start over.
-  uint64_t id;
-  if (!have_) {
-    id = p.frame_no;
-  } else {
+  const uint32_t first_seq = p.repair ? p.seq : p.seq - p.idx;
+  // Unwrap the 16-bit frame number around the newest frame seen.
+  uint64_t id = p.frame_no;
+  if (have_) {
     const int16_t d = static_cast<int16_t>(p.frame_no - static_cast<uint16_t>(newest_));
-    if (d > 512 || d < -512 || static_cast<int64_t>(newest_) + d < 0) {
+    const int64_t v = static_cast<int64_t>(newest_) + d;
+    const Frame* known = v >= 0 ? find(static_cast<uint64_t>(v)) : nullptr;
+    // The send order is strict, so only a re-send can reach behind the
+    // record. Anything else from there, a jump far ahead, or a frame number
+    // already on record as another frame, is a new encoder: start over.
+    const bool behind = v < 0 || (!frames_.empty() && static_cast<uint64_t>(v) < frames_.front().id);
+    if (behind && p.retx) return;
+    if (behind || d > 512 || (known && (known->sid != p.sid || known->first_seq != first_seq)))
       reset();
-      id = p.frame_no;
-    } else {
-      id = static_cast<uint64_t>(static_cast<int64_t>(newest_) + d);
-    }
+    else
+      id = static_cast<uint64_t>(v);
   }
   if (!have_) {
     have_ = true;
@@ -51,17 +54,16 @@ void FrameLedger::on_packet(const Pkt& p) {
 
   Frame* f = find(id);
   if (!f) {
-    if (!frames_.empty() && id < frames_.front().id) return;   // older than the record
     Frame nf;
     nf.id = id;
     nf.sid = p.sid;
     nf.n = p.n;
     nf.r = p.r;
     nf.mcs = p.mcs;
-    nf.first_seq = p.repair ? p.seq : p.seq - p.idx;
+    nf.first_seq = first_seq;
     auto at = std::upper_bound(frames_.begin(), frames_.end(), id,
                                [](uint64_t v, const Frame& x) { return v < x.id; });
-    f = &*frames_.insert(at, nf);
+    frames_.insert(at, nf);
     while (frames_.size() > kKeep) frames_.pop_front();
     f = find(id);
     if (!f) return;

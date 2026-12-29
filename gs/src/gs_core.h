@@ -74,6 +74,7 @@ class GsCore {
   // A base frame has a hole and its NACK is timed from the silence behind it:
   // the caller must not sleep through that moment.
   bool base_hole_open() const;
+  const FrameLedger& ledger() const { return agg.ledger(); }   // SPIKE
   // Only when the exporter will emit: it takes the NACK and latency windows.
   void fill_stats(StatsInput& sin, uint64_t drained_ms);
   void shutdown();  // before the cards are stopped
