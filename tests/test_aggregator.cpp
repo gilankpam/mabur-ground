@@ -241,13 +241,30 @@ TEST(probe_body_routes_to_probe_sink_not_video) {
   CHECK(agg.card(1).rf_pool.frames == 0);  // probe stays out of the RF label pool
 }
 
-TEST(crc_failed_probe_body_is_delivered_for_salvage) {
+// Minimal packet carrying a chosen stream_id.
+static std::vector<uint8_t> packet_body(uint8_t stream_id) {
+  mabur::sw::SwHeader h;
+  h.sid = stream_id;
+  h.symbol_size = 18;
+  std::vector<uint8_t> out;
+  mabur::sw::pack_header(out, h);
+  out.resize(out.size() + h.symbol_size, 0xAB);
+  return out;
+}
+
+TEST(crc_failed_probe_and_msp_bodies_are_counted_not_delivered) {
+  // A packet has no checksum of its own, so nothing reads a damaged one.
   Aggregator agg(vec_layers(), 512, 2);
-  int probes = 0;
+  int probes = 0, msps = 0;
   agg.set_probe_sink([&](uint8_t, const mabur::node::RxBody&) { ++probes; });
+  agg.set_msp_sink([&](const uint8_t*, size_t, uint64_t) { ++msps; });
   agg.on_rx_body(msg(0, 10, false, probe_body_fixture(5)));
-  CHECK(probes == 1);
-  CHECK(agg.card(0).crc_fail == 1);
+  agg.on_rx_body(msg(0, 11, false, packet_body(mabur::kMspStreamId)));
+  CHECK(probes == 0);
+  CHECK(msps == 0);
+  CHECK(agg.card(0).crc_fail == 2);
+  agg.on_rx_body(msg(0, 12, true, packet_body(mabur::kMspStreamId)));
+  CHECK(msps == 1);
 }
 
 // The drone's chip numbers every injected frame from ONE hardware seq
@@ -600,17 +617,6 @@ TEST(msp_body_classified_into_msp_class) {
 // statistically homogeneous and pooling both beats either stream alone,
 // while msp/ctrl are excluded (their mix ratio drifts with rung/shed state).
 
-// Minimal packet carrying a chosen stream_id.
-static std::vector<uint8_t> packet_body(uint8_t stream_id) {
-  mabur::sw::SwHeader h;
-  h.sid = stream_id;
-  h.symbol_size = 18;
-  std::vector<uint8_t> out;
-  mabur::sw::pack_header(out, h);
-  out.resize(out.size() + h.symbol_size, 0xAB);
-  mabur::sw::seal(out.data(), out.size());
-  return out;
-}
 
 TEST(rf_pool_folds_base_and_enh) {
   Aggregator agg(vec_layers(), 4096, 1);

@@ -141,14 +141,14 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   if (pktlog) {
     mabur::sw::SwHeader h;
     const bool sw = mabur::sw::parse_header(m.body.data(), m.body.size(), &h);
-    mabur::sw::SwHeader hv;  // last column: our own checksum's verdict
+    mabur::sw::SwHeader hv;  // last column: the packet parses and is whole
     const bool whole = mabur::sw::verify(m.body.data(), m.body.size(), &hv);
     std::fprintf(pktlog, "%u %llu %u %u %d %u %d %zu %d %u %u %u %d\n",
                  static_cast<unsigned>(m.card_id),
                  static_cast<unsigned long long>(m.mono_us), m.tsfl,
                  static_cast<unsigned>(m.mac_seq), m.crc_ok ? 1 : 0,
                  static_cast<unsigned>(m.mcs),
-                 m.body.size() > 10 ? m.body[10] : -1, m.body.size(),
+                 m.body.size() > 8 ? m.body[8] : -1, m.body.size(),
                  sw ? (h.repair ? 1 : 0) : -1, sw ? h.seq : 0,
                  sw ? h.window_len : 0, sw ? h.repair_key : 0, whole ? 1 : 0);
   }
@@ -325,16 +325,16 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   // path reads it, and it is never video. crc_ok: the two-byte magic alone
   // matches about one corrupt video body in 65536.
   if (m.crc_ok && mabur::rc::is_foreign_rc_version(m.body.data(), m.body.size())) return;
+  // A packet has no checksum of its own: one the radio flagged as damaged
+  // was counted above (crc_fail) and goes no further than the decoder's
+  // own per-stream count.
   if (stream_id == mabur::kMspStreamId) {
-    if (msp_sink_) msp_sink_(m.body.data(), m.body.size(), m.mono_us);
+    if (m.crc_ok && msp_sink_) msp_sink_(m.body.data(), m.body.size(), m.mono_us);
     return;
   }
   if (stream_id == mabur::kProbeStreamId) {
     // Probe stream: scored by ProbeTrack, never decoded.
-    // FCS-failed bodies still reach the sink — parse_probe_body salvages
-    // CRC-clean sub-blocks exactly as the video decoder does, so probe loss
-    // stays comparable to video loss.
-    if (probe_sink_) probe_sink_(m.card_id, m);
+    if (m.crc_ok && probe_sink_) probe_sink_(m.card_id, m);
     return;
   }
   ++c.video_bodies;
