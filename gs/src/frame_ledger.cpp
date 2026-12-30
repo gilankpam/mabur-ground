@@ -7,6 +7,8 @@ namespace maburgs {
 void FrameLedger::reset() {
   frames_.clear();
   std::fill(pos_.begin(), pos_.end(), kNone);
+  passed_.clear();
+  aged_ = kNone;
   have_ = false;
   new_dead_.clear();
   ++resets_;
@@ -77,8 +79,18 @@ void FrameLedger::on_packet(const Pkt& p) {
   }
   if (!p.retx) {
     const Pos here{static_cast<int64_t>(id), place};
+    if (here > *std::max_element(pos_.begin(), pos_.end())) {
+      passed_.emplace_back(p.us, here);
+      if (passed_.size() > 1024) passed_.pop_front();   // a clock that stands still
+    }
     if (here > pos_[p.card]) pos_[p.card] = here;
   }
+  now_us_ = std::max(now_us_, p.us);
+  scan();
+}
+
+void FrameLedger::settle(uint64_t now_us) {
+  now_us_ = std::max(now_us_, now_us);
   scan();
 }
 
@@ -89,8 +101,11 @@ void FrameLedger::scan() {
     lag = std::min(lag, c);
   }
   if (lead == kNone) return;
-  // A card a whole frame behind the leader is not waited for.
-  const Pos limit = std::min(lead, std::max(lag, Pos{lead.first - 1, 0}));
+  for (; !passed_.empty() && passed_.front().first + hand_over_us_ <= now_us_; passed_.pop_front())
+    aged_ = std::max(aged_, passed_.front().second);
+  // A card is waited for one hand-over time, and not at all once it is a
+  // whole frame behind the leader.
+  const Pos limit = std::min(lead, std::max({lag, aged_, Pos{lead.first - 1, 0}}));
   while (cursor_ < limit) {
     Frame* f = find(static_cast<uint64_t>(cursor_.first));
     if (!f) {
@@ -131,7 +146,16 @@ int FrameLedger::verdict(uint8_t sid, uint32_t seq) const {
     return prev && next && prev->id < next->id && cursor_.first >= static_cast<int64_t>(next->id) ? 1 : -1;
   }
   if (!f->dead || f->got_n >= f->n) return 0;
-  return f->lost[seq - f->first_seq] ? 1 : 0;
+  const size_t place = seq - f->first_seq;
+  if (!f->lost[place] || f->got[place]) return 0;
+  // Any n of the frame's packets rebuild it, and its repairs make up for as
+  // many lost ones: it is short by the packets lost beyond that. The rest of
+  // the frame may still be on its way and counts as coming. Ask for that
+  // many lost sources, the earliest ones.
+  const auto gone = f->lost & ~f->got;
+  int before = 0;
+  for (size_t k = 0; k < place; ++k) before += gone[k];
+  return before < static_cast<int>(gone.count()) - f->r ? 1 : 0;
 }
 
 bool FrameLedger::dead(uint8_t sid, uint32_t seq) const {

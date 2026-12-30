@@ -36,7 +36,7 @@ TEST(one_card_dead_the_moment_losses_exceed_the_repairs) {
   L.on_packet(pk(0, 7, 5));   // repair 0 lost too: three lost, two repairs
   CHECK(L.dead(0, 700));
   CHECK(L.verdict(0, 701) == 1);
-  CHECK(L.verdict(0, 702) == 1);
+  CHECK(L.verdict(0, 702) == 0);   // lost too, but the frame is one packet short, not two
   CHECK(L.verdict(0, 700) == 0);   // delivered
   CHECK(L.verdict(0, 999) == -1);  // no such frame on record
   const auto d = L.take_dead();
@@ -50,6 +50,71 @@ TEST(a_tail_loss_is_known_when_the_next_frame_starts) {
   L.on_packet(pk(0, 8, 0, 4, 2, 1));    // the next frame: all of frame 7's rest is lost
   CHECK(L.dead_count(0) == 1);
   CHECK(L.settled_before(1, 800));
+}
+
+TEST(a_dead_frame_asks_for_what_it_is_short_of_not_every_lost_source) {
+  FrameLedger L(1);
+  // 6 sources, 2 repairs: sources 1, 2, 3 and repair 0 lost, 4 of 8 delivered.
+  for (int k : {0, 4, 5, 7}) L.on_packet(pk(0, 7, k, 6, 2));
+  CHECK(L.dead(0, 700));
+  // Two packets short of six: the first two lost sources, not the third.
+  CHECK(L.verdict(0, 701) == 1);
+  CHECK(L.verdict(0, 702) == 1);
+  CHECK(L.verdict(0, 703) == 0);
+  // One re-send lands: one short, and it is still the earliest one missing.
+  FrameLedger::Pkt re = pk(0, 7, 1, 6, 2);
+  re.retx = true;
+  L.on_packet(re);
+  CHECK(L.verdict(0, 701) == 0);
+  CHECK(L.verdict(0, 702) == 1);
+  CHECK(L.verdict(0, 703) == 0);
+  re = pk(0, 7, 2, 6, 2);
+  re.retx = true;
+  L.on_packet(re);
+  CHECK(L.verdict(0, 703) == 0);   // whole: six of eight
+  CHECK(!L.dead(0, 700));
+}
+
+TEST(a_frame_that_dies_while_still_arriving_asks_for_its_losses_beyond_the_repairs) {
+  FrameLedger L(1);
+  // 6 sources, 2 repairs. Sources 1, 2, 3 lost: dead with half the frame still to come.
+  L.on_packet(pk(0, 7, 0, 6, 2));
+  L.on_packet(pk(0, 7, 4, 6, 2));
+  CHECK(L.dead(0, 700));
+  CHECK(L.verdict(0, 701) == 1);   // three lost, two repairs: one packet short
+  CHECK(L.verdict(0, 702) == 0);
+  CHECK(L.verdict(0, 703) == 0);
+  L.on_packet(pk(0, 7, 6, 6, 2));  // source 5 lost as well: two short now
+  CHECK(L.verdict(0, 702) == 1);
+  CHECK(L.verdict(0, 703) == 0);
+  CHECK(L.verdict(0, 705) == 0);
+}
+
+TEST(a_card_is_waited_for_one_hand_over_time_and_no_longer) {
+  auto at = [](FrameLedger::Pkt p, uint64_t us) { p.us = us; return p; };
+  FrameLedger L(2);
+  L.on_packet(at(pk(0, 7, 0), 10000));
+  L.on_packet(at(pk(1, 7, 0), 10010));
+  L.on_packet(at(pk(0, 7, 2), 10300));   // card 0 missed place 1
+  L.settle(10300 + FrameLedger::kHandOverUs - 1);
+  CHECK(L.lost_packets() == 0);          // card 1 may still hand it over
+  L.settle(10300 + FrameLedger::kHandOverUs);
+  CHECK(L.lost_packets() == 1);          // it did not: lost, with card 1 still at place 0
+  L.on_packet(at(pk(1, 7, 1), 12000));   // handed over after all: counted as late
+  CHECK(L.late_packets() == 1);
+}
+
+TEST(a_packet_the_other_card_hands_over_in_time_is_not_lost) {
+  auto at = [](FrameLedger::Pkt p, uint64_t us) { p.us = us; return p; };
+  FrameLedger L(2);
+  L.on_packet(at(pk(0, 7, 0), 10000));
+  L.on_packet(at(pk(1, 7, 0), 10010));
+  L.on_packet(at(pk(0, 7, 2), 10300));
+  L.on_packet(at(pk(1, 7, 1), 10900));
+  L.on_packet(at(pk(1, 7, 2), 10900));
+  L.settle(20000);
+  CHECK(L.lost_packets() == 0);
+  CHECK(L.late_packets() == 0);
 }
 
 TEST(two_cards_a_packet_is_not_lost_until_both_have_passed_it) {

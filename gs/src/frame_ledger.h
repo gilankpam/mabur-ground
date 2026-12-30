@@ -8,11 +8,17 @@
 // will.
 //
 // The rule: a packet is lost once every card has passed it and none delivered
-// it. A card that has delivered nothing of the leading card's current frame
-// or the one before is not waited for (it is deaf or off the channel).
+// it. A card is not waited for longer than the hand-over time: the cards
+// give the host the same packet within a fraction of a millisecond of each
+// other (the radio's receive hold time plus the reader's wake-up), so what
+// the leading card passed that long ago and no card delivered, no card
+// will. A card that has delivered nothing of the leading card's current
+// frame or the one before is not waited for either (it is deaf or off the
+// channel).
 //
 // A frame is dead (it cannot heal on its own) once more of its packets are
-// lost than it has repairs.
+// lost than it has repairs. It then needs one packet for each loss beyond
+// its repair count, not every lost source: verdict() names that many.
 #pragma once
 #include <bitset>
 #include <cstdint>
@@ -33,6 +39,7 @@ class FrameLedger {
     uint8_t n = 0, r = 0;
     uint32_t seq = 0;       // a source's own seq, a repair's first-source seq
     uint8_t mcs = 255;      // rate the packet was heard at, 255 = unknown
+    uint64_t us = 0;        // when its card handed it over (the host's clock)
   };
   struct Dead {
     uint8_t sid;
@@ -44,11 +51,19 @@ class FrameLedger {
 
   explicit FrameLedger(int n_cards) : pos_(static_cast<size_t>(n_cards), kNone) {}
 
-  void on_packet(const Pkt& p);
+  // The longest one card hands a packet over after another.
+  static constexpr uint64_t kHandOverUs = 1000;
+  void set_hand_over_us(uint64_t us) { hand_over_us_ = us; }   // bench rig
 
-  // For a source seq of layer sid: 1 = lost and its frame is dead (ask for
-  // it), 0 = its frame is whole or can still heal, or the packet is not
-  // proven lost, -1 = no record of that frame.
+  void on_packet(const Pkt& p);
+  // Time passed with no packet: now_us on the clock of Pkt::us, read when
+  // every packet stamped before it has been given to on_packet().
+  void settle(uint64_t now_us);
+
+  // For a source seq of layer sid: 1 = lost, its frame is dead and it is one
+  // of the packets the frame is short of (ask for it), 0 = its frame is
+  // whole, can still heal or gets what it needs from the sources before
+  // this one, or the packet is not proven lost, -1 = no record of that frame.
   int verdict(uint8_t sid, uint32_t seq) const;
   // True when the frame holding this source seq is dead.
   bool dead(uint8_t sid, uint32_t seq) const;
@@ -85,6 +100,10 @@ class FrameLedger {
 
   std::deque<Frame> frames_;   // ascending id, gaps allowed
   std::vector<Pos> pos_;       // per card: the furthest place it delivered
+  std::deque<std::pair<uint64_t, Pos>> passed_;   // when the leading card reached each place
+  Pos aged_ = kNone;           // the leading card's place one hand-over time ago
+  uint64_t now_us_ = 0;
+  uint64_t hand_over_us_ = kHandOverUs;
   Pos cursor_{0, 0};           // everything before it is settled
   bool have_ = false;
   uint64_t newest_ = 0;        // unwrapped id of the newest frame seen

@@ -443,6 +443,7 @@ void GsCore::begin_pass(uint64_t pass_ms) {
 
 void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   rx.set_batch_drain_us(batch_drain_us);
+  batch_us_ = batch_drain_us;
   // Link logic that runs before the drain's clock re-read: per body.
   // Calibration sweep frames (cal_wire.h) are a distinct body type, not
   // video, and must be recognized BEFORE agg.on_rx_body() routes the
@@ -565,6 +566,10 @@ bool GsCore::base_hole_open() const {
 
 void GsCore::tick(uint64_t drained_ms, bool dump_now) {
   // ---- link tick: reaches the process only through host and logs ----
+  // Let the hand-over time pass in the loss record: up to the clock read that
+  // followed this turn's drain, or now when the drain came back empty.
+  agg.ledger().settle(batch_us_ ? batch_us_ : host.now_us());
+  batch_us_ = 0;
   rx.update_gap(drained_ms);
   // Software NACK: base-layer selective repeat. Direct send, mid-burst --
   // never the RcfSlotter (bench: slotted

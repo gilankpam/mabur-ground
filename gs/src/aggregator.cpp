@@ -163,8 +163,18 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   // crc_ok gate: a corrupt body's peeked stream_id is untrustworthy, and
   // injecting on it would drop a randomly-misidentified stream.
   if (m.crc_ok && loss_sim_.should_drop(m.card_id, stream_id)) return;
-  if (m.crc_ok && loss_sim_.fade_drop(m.body.data(), m.body.size(), stream_id,
-                                      static_cast<int>(m.mcs), m.mono_us)) return;
+  // MABUR_FADE_CARD=<n>: the fade hits that card alone (one card fading
+  // while the other hears). MABUR_HANDOVER_US=<us>: the loss record's
+  // hand-over time, for an A/B against waiting for every card.
+  static const int fade_card = [] { const char* e = std::getenv("MABUR_FADE_CARD"); return e ? std::atoi(e) : -1; }();
+  static const bool ho_set = [this] {
+    if (const char* e = std::getenv("MABUR_HANDOVER_US")) ledger_.set_hand_over_us(std::strtoull(e, nullptr, 10));
+    return true;
+  }();
+  (void)ho_set;
+  if (m.crc_ok && (fade_card < 0 || fade_card == m.card_id) &&
+      loss_sim_.fade_drop(m.body.data(), m.body.size(), stream_id,
+                          static_cast<int>(m.mcs), m.mono_us)) return;
 #endif
 
   ++c.frames;
@@ -355,6 +365,7 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
       p.n = h.window_len;
       p.seq = h.seq;
       p.mcs = m.mcs;
+      p.us = m.mono_us;
       ledger_.on_packet(p);
     }
   }
