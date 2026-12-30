@@ -3,10 +3,13 @@
 #include <functional>
 
 #include <libusb.h>
+#include <pthread.h>
+#include <sched.h>
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <ios>
 #include <memory>
@@ -137,6 +140,13 @@ bool RadioFrontend::open_and_start() {
   // and RX stays on the heap path, not zerocopy.
   dev_cfg.tx.no_cancel_multipkt = true;
   dev_cfg.usb.rx_zerocopy = false;
+  // The card hands a received packet over at once and does not hold it for
+  // about 1 ms to batch it: the loss record (frame_ledger.h) waits for the
+  // other card only as long as two cards can differ in handing one packet
+  // over. This needs a host that wakes fast (the receive thread's priority
+  // below, the CPU settings in the start script): on a slow-waking host the
+  // many small transfers spread the cards further apart, not closer.
+  dev_cfg.rx.agg_timeout = 1;
   // (The 0x41e8 protect_pathb_agc knob was chased here too — exonerated:
   // the real path-B killer was the DPDT pin-mux, fixed by devourer's eFEM
   // pinmux port; see DEVOURER_DPDT_MODE in RtlJaguar3Device.)
@@ -208,6 +218,14 @@ bool RadioFrontend::open_and_start() {
   ready_.store(true, std::memory_order_release);
   alive_.store(true, std::memory_order_release);
   rx_thread_ = std::thread([this] {
+    // Real-time, so a packet is stamped and queued when its card hands it
+    // over, not when the scheduler gets to this thread. Refused without the
+    // right to (a test host): the thread then runs at normal priority.
+    sched_param sp{};
+    sp.sched_priority = 5;
+    if (const int rc = ::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &sp))
+      std::fprintf(stderr, "maburgs radio card %d: real-time receive thread refused (%s)\n",
+                   static_cast<int>(cfg_.card_id), std::strerror(rc));
     device_->StartRxLoop([this](const Packet& pkt) { on_packet(pkt); });
     alive_.store(false, std::memory_order_release);
   });
