@@ -55,8 +55,15 @@ class S1LossWindow {
     uint64_t d_arrived = arrived_total - prev_arrived_;
 
     // Only add entries with positive deltas.
+    // One entry per timestamp: the core loop turns several times within one
+    // tick of its millisecond clock, and sample() walks every entry.
     if (d_expected > 0 || d_arrived > 0) {
-      window_.push_back({now_ms, d_expected, d_arrived});
+      if (!window_.empty() && window_.back().t == now_ms) {
+        window_.back().d_expected += d_expected;
+        window_.back().d_arrived += d_arrived;
+      } else {
+        window_.push_back({now_ms, d_expected, d_arrived});
+      }
     }
 
     // Prune entries older than window_ms to keep deque bounded.
