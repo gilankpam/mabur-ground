@@ -103,9 +103,8 @@ void FrameLedger::scan() {
   if (lead == kNone) return;
   for (; !passed_.empty() && passed_.front().first + hand_over_us_ <= now_us_; passed_.pop_front())
     aged_ = std::max(aged_, passed_.front().second);
-  // A card is waited for one hand-over time, and not at all once it is a
-  // whole frame behind the leader.
-  const Pos limit = std::min(lead, std::max({lag, aged_, Pos{lead.first - 1, 0}}));
+  // A card is waited for one hand-over time, a deaf one too.
+  const Pos limit = std::min(lead, std::max(lag, aged_));
   while (cursor_ < limit) {
     Frame* f = find(static_cast<uint64_t>(cursor_.first));
     if (!f) {
@@ -119,13 +118,14 @@ void FrameLedger::scan() {
     for (int k = cursor_.second; k < end; ++k) {
       if (f->got[static_cast<size_t>(k)]) continue;
       f->lost[static_cast<size_t>(k)] = true;
-      ++f->lost_n;
       ++lost_n_;
     }
-    if (!f->dead && f->got_n < f->n && f->lost_n > f->r) {
+    // Still missing, not ever called lost: a packet that came late is no loss.
+    if (!f->dead && f->got_n < f->n && (f->lost & ~f->got).count() > f->r) {
       f->dead = true;
       ++dead_n_[f->sid & 1];
-      new_dead_.push_back({f->sid, f->first_seq, f->n, f->id, f->mcs});
+      // Only a host that runs the exact-loss rule takes these.
+      if (new_dead_.size() < kMaxNewDead) new_dead_.push_back({f->sid, f->first_seq, f->n, f->id, f->mcs});
     }
     if (cursor_.first < limit.first) cursor_ = {cursor_.first + 1, 0};
     else { cursor_.second = std::max(cursor_.second, end); break; }

@@ -30,7 +30,7 @@ TEST(salvaged_aus_are_gapfree_pictures_with_exact_kept_slices) {
   const auto aus = mtest::load_slice_fixture();
   hevc::ParamTracker pt;
   pt.feed(aus[3].data(), aus[3].size());
-  UepEncoder enc(layers(), 15);
+  UepEncoder enc(layers());
   UepDecoder dec(layers());
   struct Ev { std::vector<uint8_t> b; bool complete; maburgs::SliceSalvage s; };
   std::vector<Ev> evs;

@@ -38,10 +38,6 @@ TEST(the_first_rate_sample_is_taken_as_is) {
   p.update(0, 1'000'470, 32, 1000);
   CHECK(p.us_per_symbol(0) == 2127);   // 1e6 / 470
   CHECK(p.timeout_ms(0) == 83);        // 32 symbols at 470/s + 15 ms
-  p.reset();
-  p.update(0, 7'000, 32, 2000);
-  p.update(0, 8'880, 32, 3000);
-  CHECK(p.us_per_symbol(0) == 531);    // 1e6 / 1880, nothing of the old rate
 }
 
 TEST(high_rate_clamps_to_floor) {

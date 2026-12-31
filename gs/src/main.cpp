@@ -786,8 +786,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
 
     // Drain (blocks <=10 ms: this IS the control tick cadence).
     batch.clear();
-    // A base frame with a hole: its NACK is timed from the silence behind it.
-    queue.drain(batch, core.base_hole_open() ? 1 : 10);
+    queue.drain(batch, 10);
     const uint64_t drain_us = mono_us();
     for (const auto& m : batch) core.on_rx(m, drain_us);
 #ifdef MABUR_LOSS_SIM

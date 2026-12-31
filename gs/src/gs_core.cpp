@@ -560,10 +560,6 @@ void GsCore::log_event_counters(uint64_t t_ms) {
                                             n.suppressed, n.lead_skipped});
 }
 
-bool GsCore::base_hole_open() const {
-  return false;
-}
-
 void GsCore::tick(uint64_t drained_ms, bool dump_now) {
   // ---- link tick: reaches the process only through host and logs ----
   // Let the hand-over time pass in the loss record: up to the clock read that

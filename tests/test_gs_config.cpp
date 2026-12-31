@@ -1609,6 +1609,14 @@ TEST(radio_relays_entries_are_validated) {
   CHECK(w.find("radio.relays[0]") != std::string::npos);
 }
 
+TEST(exact_loss_is_refused_with_a_relay) {
+  const auto w = what_of([] {
+    maburgs::load_config(write_tmp("[radio]\nrelays = [\"10.83.11.1:8310\"]\n[link]\nexact_loss = true\n"));
+  });
+  CHECK(w.find("link.exact_loss") != std::string::npos && w.find("radio.relays") != std::string::npos);
+  CHECK(maburgs::load_config(write_tmp("[link]\nexact_loss = true\n")).link.exact_loss);
+}
+
 TEST(tx_card_may_name_a_relay_after_the_explicit_cards) {
   auto cfg = maburgs::load_config(write_tmp(
       "[radio]\ntx_card = 1\nrelays = [\"10.83.11.1:8310\"]\n[[radio.cards]]\nusb_pid = 34842\n"));

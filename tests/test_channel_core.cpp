@@ -3817,7 +3817,7 @@ TEST(lease_one_card_feeds_no_hop_ranker_visit) {
 // 10 ms tick, so the decoder's arrival counters -- the hop verdict's own
 // loss windows -- see what the air delivered.
 struct VideoAir {
-  mabur::UepEncoder enc{mabur::video_layers(0.5), 1'000'000'000};
+  mabur::UepEncoder enc{mabur::video_layers(0.5)};
   std::vector<uint8_t> unit = std::vector<uint8_t>(3000, 0x5A);
   uint64_t t = 0;
   // One frame; its bodies reach card 0 when `deliver`, else the air lost them.

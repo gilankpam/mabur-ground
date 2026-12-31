@@ -61,7 +61,7 @@ std::array<UepLayerCfg, 2> one_symbol_layers() {
 // 2 all arrive here; nothing is dropped; the demote input must read clean.
 TEST(reorder_completion_is_not_residual_loss) {
   auto layers = one_symbol_layers();
-  UepEncoder enc(layers, /*flush_ms=*/15);
+  UepEncoder enc(layers);
   UepDecoder dec(layers);
   std::mt19937 rng(7);
   uint64_t now = 1000;
@@ -94,7 +94,7 @@ TEST(reorder_completion_is_not_residual_loss) {
 // being immune to arrival order.
 TEST(dropped_unit_is_residual_loss) {
   auto layers = one_symbol_layers();
-  UepEncoder enc(layers, /*flush_ms=*/15);
+  UepEncoder enc(layers);
   UepDecoder dec(layers);
   std::mt19937 rng(7);
   uint64_t now = 1000;
@@ -119,7 +119,7 @@ TEST(dropped_unit_is_residual_loss) {
 // the video only.
 TEST(retx_filled_symbol_is_still_residual_loss) {
   auto layers = one_symbol_layers();
-  UepEncoder enc(layers, /*flush_ms=*/15);
+  UepEncoder enc(layers);
   UepDecoder dec(layers);
   std::mt19937 rng(7);
   uint64_t now = 1000;
@@ -153,7 +153,7 @@ TEST(retx_filled_symbol_is_still_residual_loss) {
 // sideport/OSD number must not silently be base-only, nor double-count.
 TEST(pooled_residual_counts_sum_both_layers) {
   auto layers = one_symbol_layers();
-  UepEncoder enc(layers, /*flush_ms=*/15);
+  UepEncoder enc(layers);
   UepDecoder dec(layers);
   std::mt19937 rng(11);
   uint64_t now = 1000;

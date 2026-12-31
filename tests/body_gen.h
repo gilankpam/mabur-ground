@@ -32,7 +32,7 @@ inline std::vector<mabur::node::RxBody> gen_bodies(int n_aus, double dt_ms,
                                                    int drop_every,
                                                    int payload_bytes = 2400,
                                                    uint8_t hdr_flags = 0) {
-  mabur::UepEncoder enc(gen_layers(), 15);
+  mabur::UepEncoder enc(gen_layers());
   std::vector<mabur::node::RxBody> out;
   uint16_t mac_seq = 0;
   uint64_t body_idx = 0;

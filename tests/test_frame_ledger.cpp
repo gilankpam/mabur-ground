@@ -147,14 +147,58 @@ TEST(two_cards_a_packet_is_not_lost_until_both_have_passed_it) {
   CHECK(L.lost_packets() == 1);
 }
 
-TEST(a_card_a_frame_behind_is_not_waited_for) {
+TEST(a_deaf_card_is_waited_for_one_hand_over_time_only) {
+  auto at = [](FrameLedger::Pkt p, uint64_t us) { p.us = us; return p; };
   FrameLedger L(2);
-  L.on_packet(pk(1, 6, 0, 4, 2, 1));              // card 1 goes deaf after this (an enhance frame)
-  for (int k : {0, 3}) L.on_packet(pk(0, 7, k));  // card 0: two holes in frame 7
-  L.on_packet(pk(0, 8, 0, 4, 2, 1));              // the next frame starts
-  CHECK(L.dead_count(0) == 0);                    // still inside the one-frame wait
-  L.on_packet(pk(0, 9, 0));                       // one more frame: frame 7 is settled
+  L.on_packet(at(pk(1, 6, 0, 4, 2, 1), 9000));               // card 1 goes deaf after this (an enhance frame)
+  for (int k : {0, 3}) L.on_packet(at(pk(0, 7, k), 10000));  // card 0: two holes in frame 7
+  L.on_packet(at(pk(0, 8, 0, 4, 2, 1), 10100));              // the next frame starts
+  CHECK(L.dead_count(0) == 0);                               // card 1 still has its hand-over time
+  L.settle(10100 + FrameLedger::kHandOverUs);
   CHECK(L.dead_count(0) == 1);
+}
+
+TEST(frames_sent_back_to_back_still_wait_for_the_other_card) {
+  auto at = [](FrameLedger::Pkt p, uint64_t us) { p.us = us; return p; };
+  FrameLedger L(2);
+  // Three small frames reach card 0 within 0.2 ms; it hears only the first
+  // packet of frame 7. Card 1 hands all of frame 7 over 0.5 ms later.
+  L.on_packet(at(pk(0, 7, 0, 4, 0), 10000));
+  L.on_packet(at(pk(0, 8, 0, 1, 0, 1), 10100));
+  L.on_packet(at(pk(0, 9, 0, 1, 0), 10200));
+  CHECK(L.lost_packets() == 0);
+  for (int k = 0; k < 4; ++k) L.on_packet(at(pk(1, 7, k, 4, 0), 10600));
+  L.settle(20000);
+  CHECK(L.late_packets() == 0);
+  CHECK(L.dead_count(0) == 0);
+}
+
+TEST(a_late_packet_no_longer_counts_against_the_frames_repairs) {
+  auto at = [](FrameLedger::Pkt p, uint64_t us) { p.us = us; return p; };
+  FrameLedger L(2);
+  // 8 sources, 2 repairs. Card 0 misses sources 1 and 2; card 1 hands them
+  // over after they were called lost.
+  L.on_packet(at(pk(0, 7, 0, 8, 2), 10000));
+  L.on_packet(at(pk(1, 7, 0, 8, 2), 10000));
+  L.on_packet(at(pk(0, 7, 3, 8, 2), 10100));
+  L.settle(10100 + FrameLedger::kHandOverUs);
+  CHECK(L.lost_packets() == 2);
+  L.on_packet(at(pk(1, 7, 1, 8, 2), 12000));
+  L.on_packet(at(pk(1, 7, 2, 8, 2), 12000));
+  CHECK(L.late_packets() == 2);
+  // One real loss, source 4, with both repairs still to come: the frame heals.
+  L.on_packet(at(pk(0, 7, 5, 8, 2), 13000));
+  L.settle(13000 + FrameLedger::kHandOverUs);
+  CHECK(L.lost_packets() == 3);
+  CHECK(!L.dead(0, 700));
+  CHECK(L.dead_count(0) == 0);
+}
+
+TEST(dead_frames_nobody_takes_do_not_pile_up) {
+  FrameLedger L(1);
+  for (int f = 0; f < 1000; ++f) L.on_packet(pk(0, f, 0, 4, 0));   // every frame loses three of four
+  CHECK(L.dead_count(0) == 999);
+  CHECK(L.take_dead().size() == 256);
 }
 
 TEST(a_resend_fills_its_place_without_moving_the_card) {

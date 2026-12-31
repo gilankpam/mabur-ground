@@ -16,9 +16,8 @@ namespace maburgs {
 // caller sets the Aggregator's rc, msp and probe sinks through agg(); the
 // frag sink is RxPath's own.
 //
-// The drone sends 1, 2 or 4 FEC blocks per radio packet and may restart with
-// another count; every packet's header names its block size, and the path
-// follows it. It starts at 1.
+// A radio packet is one header and one FEC symbol (mabur/sw_wire.h); the
+// header names the symbol's size, so the path has no block geometry to set.
 class RxPath {
  public:
   struct Opts {

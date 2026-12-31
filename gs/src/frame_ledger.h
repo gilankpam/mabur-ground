@@ -12,14 +12,13 @@
 // give the host the same packet within a fraction of a millisecond of each
 // other (the radio's receive hold time plus the reader's wake-up), so what
 // the leading card passed that long ago and no card delivered, no card
-// will. A card that has delivered nothing of the leading card's current
-// frame or the one before is not waited for either (it is deaf or off the
-// channel).
+// will. A card that is deaf or off the channel is waited for the same time.
 //
 // A frame is dead (it cannot heal on its own) once more of its packets are
-// lost than it has repairs. It then needs one packet for each loss beyond
-// its repair count, not every lost source: verdict() names that many plus
-// the frame's own share of repairs, since re-sent packets get lost too.
+// lost and still missing than it has repairs. It then needs one packet for
+// each loss beyond its repair count, not every lost source: verdict() names
+// that many plus the frame's own share of repairs, since re-sent packets get
+// lost too.
 #pragma once
 #include <bitset>
 #include <cstdint>
@@ -72,7 +71,8 @@ class FrameLedger {
   // this seq is settled: nothing of them is still to come but a re-send.
   bool settled_before(uint8_t sid, uint32_t seq) const;
 
-  // Frames that died since the last call, oldest first.
+  // Frames that died since the last call, oldest first; at most kMaxNewDead
+  // are kept between two calls.
   std::vector<Dead> take_dead() { std::vector<Dead> d; d.swap(new_dead_); return d; }
   uint64_t dead_count(int sid) const { return dead_n_[sid & 1]; }
   uint64_t lost_packets() const { return lost_n_; }
@@ -83,12 +83,13 @@ class FrameLedger {
  private:
   static constexpr int kMaxPkts = 128 + 255;
   static constexpr size_t kKeep = 64;       // frames remembered
+  static constexpr size_t kMaxNewDead = 256;
   struct Frame {
     uint64_t id = 0;
     uint8_t sid = 0, n = 0, r = 0, mcs = 255;
     uint32_t first_seq = 0;
     std::bitset<kMaxPkts> got, lost;
-    int got_n = 0, lost_n = 0;
+    int got_n = 0;
     bool dead = false;
   };
   using Pos = std::pair<int64_t, int>;   // (unwrapped frame, place in frame)

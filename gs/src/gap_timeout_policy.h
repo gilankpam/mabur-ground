@@ -56,10 +56,6 @@ class GapTimeoutPolicy {
     s.last_ms = now_ms;
   }
 
-  // Forgets both streams: the symbol size changed, so no rate or window
-  // learned before means anything now.
-  void reset() { s_[0] = s_[1] = S{}; }
-
   // Microseconds one symbol takes at the estimated send rate; 0 while the
   // rate is unknown or near silence, or with the stretch disabled, where
   // timeout_ms() already decides alone.

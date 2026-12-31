@@ -515,6 +515,11 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     c.link.enh_lost_demote = get_bool(r, "enh_lost_demote", false, "link");
     c.link.decide_on_loss = get_bool(r, "decide_on_loss", false, "link");
     c.link.exact_loss = get_bool(r, "exact_loss", false, "link");
+    // A relay hands a packet over later than the loss record waits for a
+    // card, and stamps it in whole milliseconds: every packet only the relay
+    // heard would be called lost.
+    if (c.link.exact_loss && !c.radio.relays.empty())
+      fail("link.exact_loss", "not supported with radio.relays");
     if (r.contains("s3_down_util"))
       lc.s3_down_util = get_num(r, "s3_down_util", 0.35, 0.01, 2.0, "link");
     else

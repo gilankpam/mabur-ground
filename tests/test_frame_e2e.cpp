@@ -52,7 +52,7 @@ std::vector<uint8_t> mk_annexb_frame(std::mt19937& rng, bool idr, uint8_t tid,
 
 TEST(frame_e2e_clean_and_lossy) {
   std::mt19937 rng(1234);
-  UepEncoder enc(layers(), 15);
+  UepEncoder enc(layers());
   UepDecoder dec(layers());
 
   std::vector<std::vector<uint8_t>> emitted_frames;
@@ -117,7 +117,7 @@ TEST(frame_e2e_clean_and_lossy) {
 // GS-only configs (the aarch64 GS build, GROUND_BUILD_MABURD=OFF), which don't expose drone/src.
 TEST(frame_e2e_sustained_shed_no_gaps_no_stalls) {
   std::mt19937 rng(99);
-  UepEncoder enc(layers(), 15);
+  UepEncoder enc(layers());
   enc.set_shed(1, true);                  // congestion: enhance layer shed
   UepDecoder dec(layers());
   FramePipeline pipe;

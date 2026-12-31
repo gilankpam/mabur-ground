@@ -165,7 +165,8 @@ struct LinkCfg {
   bool decide_on_loss = false;
   // SPIKE: loss is read from the send order (FrameLedger): quick skip of a
   // dead enhance frame, a re-send request the moment a base frame is dead,
-  // and dead frames as the ladder's loss, each without a wait.
+  // and dead frames as the ladder's loss, each without a wait. Refused with
+  // radio.relays.
   bool exact_loss = false;
   // Static-link mode: when static_mcs >= 0 the adaptive controller is
   // bypassed entirely and every RCF commands exactly this MCS/FEC overhead

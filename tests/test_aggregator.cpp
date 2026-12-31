@@ -55,7 +55,7 @@ static std::vector<uint8_t> disc_ack_fixture_wire() {
 // (see test_uep.cpp), so the aggregator is exercised against its paired
 // encoder's output, same as the drone/GS pairing on air.
 static std::vector<std::vector<uint8_t>> encode_fixture_bodies() {
-  mabur::UepEncoder enc(vec_layers(), /*flush_ms=*/1'000'000'000ULL);
+  mabur::UepEncoder enc(vec_layers());
   std::vector<std::vector<uint8_t>> bodies;
   auto frames = mtest::load_frame_fixture(std::string(MABUR_FIXTURE_DIR) +
                                           "/frame_stream.bin");
@@ -64,7 +64,6 @@ static std::vector<std::vector<uint8_t>> encode_fixture_bodies() {
     for (auto& b : enc.add_frame(frames[i].stream_id(), unit.data(), unit.size(), 0))
       bodies.push_back(std::move(b.body));
   }
-  for (auto& b : enc.flush_all()) bodies.push_back(std::move(b.body));
   return bodies;
 }
 
@@ -722,7 +721,7 @@ TEST(rx_mcs_reaches_decoder_boundary) {
   agg.decoder().mark_transition(1, 4, 1000);
   CHECK(agg.decoder().last_boundary_close_ms(1) < 0);
 
-  mabur::UepEncoder enc(vec_layers(), /*flush_ms=*/1'000'000'000ULL);
+  mabur::UepEncoder enc(vec_layers());
   std::vector<uint8_t> unit(10, 0xAB);  // payload content is irrelevant here
   auto bodies = enc.add_frame(/*stream_id=*/1, unit.data(), unit.size(), 1000);
   REQUIRE(!bodies.empty());
