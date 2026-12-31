@@ -8,7 +8,7 @@ if(NOT MABUR_DIR)
 endif()
 include(${CMAKE_CURRENT_LIST_DIR}/core_sources.cmake)
 set(_mabur_engine_common
-  crc16 gf256 frag nal uep_decoder sw_wire sw_decoder frame_wire rc_proto
+  crc16 gf256 rs_fft frag nal uep_decoder sw_wire sw_decoder frame_wire rc_proto
   profile node hevc_params hevc_bits hevc_ps hevc_slice hevc_cabac
   hevc_skip_slice toml dvr_mux raw_dvr probe_wire msp_dp siphash link_key
   nack_tracker ota_mav cal_mav)
