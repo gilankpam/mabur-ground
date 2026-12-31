@@ -45,9 +45,8 @@ slot is inside the GPT), so on the card in a reader:
 
 ### Bootloader via Maskrom (RK3566)
 
-Flash `<board>_emmc_bootloader.img` to the eMMC with RKDevTool or
-rkdeveloptool; this erases the eMMC. See
-[recovering a RunCam VRX from a bad flash](https://docs.openipc.org/hardware/runcam/vrx/recoverbadflash/).
+Follow these instructions to use RKDevTool: 
+[recovering a RunCam VRX from a bad flash](https://docs.openipc.org/hardware/runcam/vrx/recoverbadflash/), flashing the LOADER rk356x file as instructed and `<board>_sdcard.img` to the eMMC.  The sdcard image contains the bootloader already.
 
 ## Upgrading
 
