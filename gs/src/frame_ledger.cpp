@@ -150,12 +150,18 @@ int FrameLedger::verdict(uint8_t sid, uint32_t seq) const {
   if (!f->lost[place] || f->got[place]) return 0;
   // Any n of the frame's packets rebuild it, and its repairs make up for as
   // many lost ones: it is short by the packets lost beyond that. The rest of
-  // the frame may still be on its way and counts as coming. Ask for that
-  // many lost sources, the earliest ones.
+  // the frame may still be on its way and counts as coming.
+  //
+  // A re-send crosses the same link at the same rate, so the ask carries the
+  // frame's own protection: (n + r) / n packets for each one it is short of,
+  // the earliest lost sources. Asking for the bare shortfall needs every
+  // re-sent packet to arrive.
   const auto gone = f->lost & ~f->got;
+  const int short_by = static_cast<int>(gone.count()) - f->r;
+  const int want = (short_by * (f->n + f->r) + f->n - 1) / f->n;
   int before = 0;
   for (size_t k = 0; k < place; ++k) before += gone[k];
-  return before < static_cast<int>(gone.count()) - f->r ? 1 : 0;
+  return before < want ? 1 : 0;
 }
 
 bool FrameLedger::dead(uint8_t sid, uint32_t seq) const {

@@ -18,7 +18,8 @@
 //
 // A frame is dead (it cannot heal on its own) once more of its packets are
 // lost than it has repairs. It then needs one packet for each loss beyond
-// its repair count, not every lost source: verdict() names that many.
+// its repair count, not every lost source: verdict() names that many plus
+// the frame's own share of repairs, since re-sent packets get lost too.
 #pragma once
 #include <bitset>
 #include <cstdint>

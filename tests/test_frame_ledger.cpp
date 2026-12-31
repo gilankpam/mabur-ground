@@ -35,8 +35,10 @@ TEST(one_card_dead_the_moment_losses_exceed_the_repairs) {
   CHECK(!L.dead(0, 700));
   L.on_packet(pk(0, 7, 5));   // repair 0 lost too: three lost, two repairs
   CHECK(L.dead(0, 700));
+  // One packet short. The ask carries the frame's own protection, 6 packets
+  // for every 4 it is short of: two here.
   CHECK(L.verdict(0, 701) == 1);
-  CHECK(L.verdict(0, 702) == 0);   // lost too, but the frame is one packet short, not two
+  CHECK(L.verdict(0, 702) == 1);
   CHECK(L.verdict(0, 700) == 0);   // delivered
   CHECK(L.verdict(0, 999) == -1);  // no such frame on record
   const auto d = L.take_dead();
@@ -52,41 +54,54 @@ TEST(a_tail_loss_is_known_when_the_next_frame_starts) {
   CHECK(L.settled_before(1, 800));
 }
 
-TEST(a_dead_frame_asks_for_what_it_is_short_of_not_every_lost_source) {
+TEST(a_dead_frame_asks_for_its_shortfall_with_the_frames_own_margin_not_every_lost_source) {
   FrameLedger L(1);
-  // 6 sources, 2 repairs: sources 1, 2, 3 and repair 0 lost, 4 of 8 delivered.
-  for (int k : {0, 4, 5, 7}) L.on_packet(pk(0, 7, k, 6, 2));
+  // 12 sources, 6 repairs: sources 1 to 8 lost, 10 of 18 delivered.
+  for (int k : {0, 9, 10, 11, 12, 13, 14, 15, 16, 17}) L.on_packet(pk(0, 7, k, 12, 6));
   CHECK(L.dead(0, 700));
-  // Two packets short of six: the first two lost sources, not the third.
+  // Two packets short of twelve, asked at 18 for every 12: the first three
+  // lost sources, not all eight.
   CHECK(L.verdict(0, 701) == 1);
   CHECK(L.verdict(0, 702) == 1);
-  CHECK(L.verdict(0, 703) == 0);
-  // One re-send lands: one short, and it is still the earliest one missing.
-  FrameLedger::Pkt re = pk(0, 7, 1, 6, 2);
+  CHECK(L.verdict(0, 703) == 1);
+  CHECK(L.verdict(0, 704) == 0);
+  CHECK(L.verdict(0, 708) == 0);
+  // One re-send lands: one short, two asked, the earliest still missing.
+  FrameLedger::Pkt re = pk(0, 7, 1, 12, 6);
   re.retx = true;
   L.on_packet(re);
   CHECK(L.verdict(0, 701) == 0);
   CHECK(L.verdict(0, 702) == 1);
-  CHECK(L.verdict(0, 703) == 0);
-  re = pk(0, 7, 2, 6, 2);
+  CHECK(L.verdict(0, 703) == 1);
+  CHECK(L.verdict(0, 704) == 0);
+  // A second one, any of them, makes the frame whole: twelve of eighteen.
+  re = pk(0, 7, 3, 12, 6);
   re.retx = true;
   L.on_packet(re);
-  CHECK(L.verdict(0, 703) == 0);   // whole: six of eight
+  CHECK(L.verdict(0, 702) == 0);
   CHECK(!L.dead(0, 700));
 }
 
-TEST(a_frame_that_dies_while_still_arriving_asks_for_its_losses_beyond_the_repairs) {
+TEST(a_frame_without_repairs_asks_for_exactly_what_it_lost) {
+  FrameLedger L(1);
+  for (int k : {0, 3}) L.on_packet(pk(0, 7, k, 4, 0));
+  L.on_packet(pk(0, 8, 0, 4, 0, 1));
+  CHECK(L.dead(0, 700));
+  CHECK(L.verdict(0, 701) == 1);
+  CHECK(L.verdict(0, 702) == 1);
+}
+
+TEST(a_frame_that_dies_while_still_arriving_asks_as_its_losses_grow) {
   FrameLedger L(1);
   // 6 sources, 2 repairs. Sources 1, 2, 3 lost: dead with half the frame still to come.
   L.on_packet(pk(0, 7, 0, 6, 2));
   L.on_packet(pk(0, 7, 4, 6, 2));
   CHECK(L.dead(0, 700));
-  CHECK(L.verdict(0, 701) == 1);   // three lost, two repairs: one packet short
-  CHECK(L.verdict(0, 702) == 0);
-  CHECK(L.verdict(0, 703) == 0);
-  L.on_packet(pk(0, 7, 6, 6, 2));  // source 5 lost as well: two short now
+  CHECK(L.verdict(0, 701) == 1);   // three lost, two repairs: one short, two asked (8 for every 6)
   CHECK(L.verdict(0, 702) == 1);
   CHECK(L.verdict(0, 703) == 0);
+  L.on_packet(pk(0, 7, 6, 6, 2));  // source 5 lost as well: two short, three asked
+  CHECK(L.verdict(0, 703) == 1);
   CHECK(L.verdict(0, 705) == 0);
 }
 
