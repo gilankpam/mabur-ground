@@ -13,6 +13,17 @@ TEST(hd_50x18_on_1080p_is_one_to_one) {
   CHECK(l.rows == 18);
 }
 
+// Betaflight default HD canvas (53x20) fits 1080p at 1:1 (1908x1080).
+TEST(hd_53x20_on_1080p_is_one_to_one) {
+  const OsdLayout l = compute_layout(1920, 1080, 53, 20, 36, 54, ScaleMode::kSharp);
+  CHECK(l.draw_w == 36);
+  CHECK(l.draw_h == 54);
+  CHECK(l.origin_x == (1920 - 36 * 53) / 2);  // 6
+  CHECK(l.origin_y == 0);
+  CHECK(l.cols == 53);
+  CHECK(l.rows == 20);
+}
+
 // SD canvas: 2x would be 2160x1728 (too tall), so it stays 1:1 and centred.
 TEST(sd_30x16_on_1080p_stays_one_to_one) {
   const OsdLayout l = compute_layout(1920, 1080, 30, 16, 36, 54, ScaleMode::kSharp);

@@ -1350,7 +1350,10 @@ one is read from the screen when it is released, not copied at completion.
 The glue posts it as `Module.onOsd(rows, cols, Uint16Array)`.
 
 The page (`web/ui/src/lib/osd.js`) spreads the grid over the video box,
-which is 16:9 in every layout. Immersive (fullscreen, phones) letterboxes
+which is 16:9 in every layout. `maburd` polls `MSP_OSD_CANVAS` (cmd `189`) on
+the FC UART and carries the reported HD canvas size (for example, `53×20` on
+Betaflight HD) in DisplayPort snapshots so `MspScreen` and the GS renderers
+match the FC canvas without clipping. Immersive (fullscreen, phones) letterboxes
 the video instead of cropping it, so the OSD sits exactly on the picture and
 an HD grid's (53x20) cells keep the font's 2:3 shape. An SD grid is widened
 to 16:9 as on `maburplay`. The OSD paints on a second canvas over the video,

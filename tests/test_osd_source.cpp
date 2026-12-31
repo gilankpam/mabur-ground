@@ -147,4 +147,25 @@ TEST(a_held_screen_is_released_by_poll_without_new_input) {
 // Revert: gate_ clearing complete_ when it refuses -> poll(1030) is false,
 // the CHECK(s.poll(1030)) line fires.
 
+TEST(osd_canvas_snapshot_resizes_screen_to_53x20) {
+  OsdSource src;
+  REQUIRE(src.feed_open());
+  std::vector<uint8_t> s;
+  const std::vector<uint8_t> clr = {2};
+  mabur::msp_append_message(s, 182, clr.data(), clr.size());
+  const std::vector<uint8_t> opt = {5, 0, 1};
+  mabur::msp_append_message(s, 182, opt.data(), opt.size());
+  const std::vector<uint8_t> cv = {53, 20};
+  mabur::msp_append_message(s, mabur::MSP_CMD_OSD_CANVAS, cv.data(), cv.size());
+  const std::vector<uint8_t> ds = {3, 19, 51, 0, 'H', 'I'};
+  mabur::msp_append_message(s, 182, ds.data(), ds.size());
+  const std::vector<uint8_t> scr = {4};
+  mabur::msp_append_message(s, 182, scr.data(), scr.size());
+  REQUIRE(src.feed(s.data(), s.size(), 1000));
+  CHECK(src.screen().cols() == 53);
+  CHECK(src.screen().rows() == 20);
+  CHECK(src.screen().cell(19, 51) == (uint16_t)'H');
+  CHECK(src.screen().cell(19, 52) == (uint16_t)'I');
+}
+
 MTEST_MAIN

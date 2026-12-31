@@ -31,6 +31,15 @@ test('cellRect: HD 50x18 on a 16:9 box spans it exactly', () => {
   assert.deepEqual(tiles(1920, 1080, 18, 50), { rowW: 1920, colH: 1080, right: 1920, bottom: 1080 });
 });
 
+test('cellRect + drawList: HD 53x20 on a 16:9 box spans it cleanly', () => {
+  assert.deepEqual(tiles(1920, 1080, 20, 53), { rowW: 1920, colH: 1080, right: 1920, bottom: 1080 });
+  const l = new OsdLayer();
+  l.onScreen(20, 53, grid(20, 53, { [19 * 53 + 52]: 0x41 }), 1000);
+  const d = l.drawList(1920, 1080);
+  assert.equal(d.length, 1);
+  assert.deepEqual([d[0].dx + d[0].dw, d[0].dy + d[0].dh], [1920, 1080]);
+});
+
 test('cellRect: SD 30x16, a 20:9 cover box, and DPR 2 all reach the edges', () => {
   assert.deepEqual(cellRect(1280, 720, 16, 30, 15, 29), { x: 1237, y: 675, w: 43, h: 45 });
   assert.deepEqual(tiles(1280, 720, 16, 30), { rowW: 1280, colH: 720, right: 1280, bottom: 720 });
