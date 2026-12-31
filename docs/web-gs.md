@@ -1037,7 +1037,8 @@ downloaded or listed.
 
 **Recordings list** (Config tab, `Recordings.svelte`): every `.mp4` left in
 OPFS, newest first, with Download/Delete per row and a running storage-used
-line. Nothing is ever auto-deleted. A recording survives a page reload or a
+line. A `DVR Render ↗` link in the card header opens `render.html` in a new
+tab (omitted in Quest builds). Nothing is ever auto-deleted. A recording survives a page reload or a
 crashed tab and reappears in the list next time the page opens; `Config →
 Recordings` is how you get a file whose download the crash itself
 interrupted. The first local recording of a session calls
@@ -1059,6 +1060,47 @@ says so and local recording is off; VTX recording is unaffected.
 
 The Debug tab's Client group has a `local rec` row (state · size · Mb/s,
 from `lrec_state`/`lrec_bytes` deltas).
+
+## DVR render
+
+`web/ui/render.html` is a standalone client-side page for burning `.osd`
+(Walksnail/`msposd` format) and `.srt` link telemetry sidecars into raw `.mp4`
+DVR recordings. Open it via the `DVR Render ↗` link in the Recordings header
+of the web GS (or directly at `render.html`).
+
+- **Inputs**: Drop or select a `.mp4` (fragmented or standard container) with
+  optional companion `.osd` and `.srt` files. Opening a new video clears any
+  loaded `.osd`/`.srt` whose base filename does not match (videos in a multi-file
+  drop load before sidecars). Trailing samples truncated by power loss are
+  dropped when demuxing.
+- **Preview & overlays**: Renders live with optional WebGL `colortrans`
+  reversal, OSD font selection and grid override (`30×16`, `50×18`, `53×20`,
+  `60×22`, where `60×22` maps the 53×20 stored cells onto a 60×22 canvas),
+  and the two-row `GsCompactBar`-matched link stats overlay (bottom or top).
+  When `<video>` cannot decode the file, a single-flight WebCodecs fallback
+  preview steps frames.
+- **Trim & transcode**: Supports dual-handle timeline trimming, configurable
+  target bitrate, optional 1440p upscale, and WebCodecs export preferring
+  hardware H.265 with H.264 fallback. The decoder omits `hardwareAcceleration`
+  so software decoding works when hardware decode is unavailable. On a decoder
+  error from lost radio frames, export recreates the decoder at the next
+  keyframe and reports how many frames were skipped. If no keyframe remains,
+  the video ends at the error and the rest counts as skipped; export fails
+  only if no frame was exported before it. `colortrans` export requires WebGL
+  and fails with an error if WebGL is unavailable. Queue backpressure waits on codec `dequeue` events
+  so exports keep moving in background tabs, and `Mp4Muxer` writes
+  length-prefixed samples verbatim into chunked `Blob`s (4 MiB per chunk) to
+  bound memory during long exports.
+- **Controls during export**: File drops, font switching, overlay/transcode
+  controls, and timeline actions are disabled while an export runs; only
+  `Cancel Export` stays active. `Export` is also disabled while a video is
+  still loading.
+- **Quest exclusion**: `web/ui/vite.config.js` builds `render.html` for web
+  deployments only and omits it in `--mode quest` builds.
+- **Files**: `web/ui/render.html`, `web/ui/src/render_main.js`,
+  `web/ui/src/components/DvrStudio.svelte`, and `web/ui/src/lib/`
+  (`dvr_osd_parse.js`, `dvr_srt_parse.js`, `gs_compact_draw.js`,
+  `dvr_render.js`, `dvr_transcode.js`, `mp4_demux.js`, `mp4_mux.js`).
 
 ## Stats panel
 

@@ -400,7 +400,7 @@
       <Sidebar tab={ui.tab} onTab={(t) => (ui.tab = t)} v={view} {spark} {groups} onCopy={copyStats} {copyMsg}>
         {#snippet config()}
           <ConfigPanel cfg={ui.cfg} onChange={applyCfg} locked={live || busy} spotter={ui.mode === 'spotter'}
-            onDisconnect={live ? disconnect : null} variant="rule" applied={ui.applied} recordings={recList}
+            onDisconnect={live ? disconnect : null} variant="rule" applied={ui.applied} recordings={recList} renderHref="./render.html"
             keyFp={keyFingerprint(ui.key)} onLoadKey={loadKeyFile} onClearKey={clearKey} fonts={ui.osdFonts} />
         {/snippet}
         {#snippet vtx()}
@@ -423,7 +423,7 @@
       <ConfigSide onClose={() => (ui.cfgOpen = false)} tab={ui.sideTab} onTab={(t) => (ui.sideTab = t)}>
         {#snippet config()}
           <ConfigPanel cfg={ui.cfg} onChange={applyCfg} locked={live || busy} spotter={ui.mode === 'spotter'}
-            onDisconnect={live ? disconnect : null} variant="card" applied={ui.applied} recordings={recList}
+            onDisconnect={live ? disconnect : null} variant="card" applied={ui.applied} recordings={recList} renderHref="./render.html"
             keyFp={keyFingerprint(ui.key)} onLoadKey={loadKeyFile} onClearKey={clearKey} fonts={ui.osdFonts} />
         {/snippet}
         {#snippet vtx()}

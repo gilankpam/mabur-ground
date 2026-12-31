@@ -1,7 +1,7 @@
 <script>
   import Icon from './Icon.svelte';
   import { chipChannels, MAX_RUNGS, applyEdit, applyRungEdit, rungWarnings, checkChannelSet, toggleChannel, describeEdit, describeRungEdit } from '../lib/config.js';
-  let { cfg, onChange, locked = false, spotter = false, onDisconnect = null, variant = 'rule', applied = '', recordings = null,
+  let { cfg, onChange, locked = false, spotter = false, onDisconnect = null, variant = 'rule', applied = '', recordings = null, renderHref = '',
     keyFp = 'default', onLoadKey = null, onClearKey = null, fonts = [] } = $props();
   const uid = $props.id();   // unique per mounted instance -- two panels (sidebar + immersive side panel) never share a radio group.
 
@@ -228,7 +228,10 @@
 
   {#if recordings}
     <div class={groupClass}>
-      <span class="card-kicker">Recordings</span>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <span class="card-kicker">Recordings</span>
+        {#if renderHref}<a class="btn btn-ghost" href={renderHref} target="_blank" rel="noopener" style="font-size:12px;padding:2px 8px">DVR Render ↗</a>{/if}
+      </div>
       {@render recordings()}
     </div>
   {/if}
