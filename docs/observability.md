@@ -472,6 +472,10 @@ fields once per `drone.tlm_seq` (`flightreport.py` does).
   Telem period.
 - `rcf.{age_ms, rx_pps}`, `enc.cmd_kbps`, `txq_wait_ms` (per-period max
   TxQueue wait), `txq.{drops, drop_pps}`, `radio.usb_fail`.
+- `radio.igi_floor` — the 40 MHz IGI floor the drone's radio holds now
+  (Telem `igi_floor`, raw register value, 34 = 0x22). It starts at the
+  image's base and moves only when the drone's IGI floor watchdog raises
+  it; a higher floor makes the drone hear a weak uplink less well.
 - `rcf.delivery_pct`, `rcf.uplink` — uplink delivery
   (`gs/src/uplink_delivery.h`):
   - **`delivery_pct`:** the drone's accepted RCFs (Δ`Telem.rcf_rx`) over the GS's sent RCFs, across a trailing ~10 s window. It's an integer 0–100, or `null` until a window spans 9 s or after a maburd restart. The denominator is RCFs only, never DISC: dividing by all control sends reads a healthy uplink as ~30 % once video stops and the GS falls back to DISC. Recorded flights sit at 94–95 %.

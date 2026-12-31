@@ -772,6 +772,7 @@ bool StatsExporter::poll(uint64_t now_ms, const StatsInput& in) {
     radio["rx"] = {{"own", t.rx_own}, {"foreign", t.rx_foreign},
                    {"crcfail", t.rx_crcfail}};
     radio["usb_fail"] = t.usb_fail;
+    radio["igi_floor"] = t.igi_floor;
     // Raw rssi 0 on both chains is never a legitimate live reading — it is
     // the wire's all-zero default for "no RC frame ever heard" (deaf radio /
     // pre-DISC). Rendering it as -110.0 dBm would read as plausible signal,

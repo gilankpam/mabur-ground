@@ -607,6 +607,7 @@ TEST(drone_section_null_then_rates) {
   t.rx_own = 13; t.rx_foreign = 14; t.rx_crcfail = 15;
   t.flags = 0x90;  // congestion_shed + low_power
   t.rec_status = 0x0E;  // state 2 (error), err 3 (no card)
+  t.igi_floor = 0x28;
   in.telem = t; in.telem_rx_ms = 1400;
   ex.poll(1500, in);
   json j = cap.last();
@@ -625,6 +626,7 @@ TEST(drone_section_null_then_rates) {
   CHECK(j["drone"]["radio"]["rx"]["own"] == 13);
   CHECK(j["drone"]["radio"]["rx"]["foreign"] == 14);
   CHECK(j["drone"]["radio"]["rx"]["crcfail"] == 15);
+  CHECK(j["drone"]["radio"]["igi_floor"] == 0x28);
   t.tlm_seq = 2; t.rcf_rx = 120; t.txq_drops = 10;
   t.flags = 0;  // shed lifted -- bits clear
   in.telem = t; in.telem_rx_ms = 2400;               // 1000 ms later
