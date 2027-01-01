@@ -1,4 +1,4 @@
-// SPIKE: FrameLedger, exact loss from the send order.
+// FrameLedger, exact loss from the send order.
 #include "mtest.h"
 #include "frame_ledger.h"
 using maburgs::FrameLedger;

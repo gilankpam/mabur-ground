@@ -112,7 +112,7 @@ are in FEC blocks, so at the default of 1 block per packet they are 4x lower
 than in recordings made before the block size followed the drone
 ([`docs/data-provenance.md`](https://github.com/gilankpam/mabur/blob/master/docs/data-provenance.md)).
 
-### `link.streams[]` — per-layer FEC, arrival accounting, salvage
+### `link.streams[]` — per-layer FEC, arrival accounting, damaged packets
 
 One entry per video layer (`stream` 0 base, 1 enh) once that layer has
 been seen: the commanded `ov`, FEC `recovered`/`abandoned` (and their
@@ -125,20 +125,15 @@ been seen: the commanded `ov`, FEC `recovered`/`abandoned` (and their
   old rung, `late` symbols heard after their seq was already booked missing
   (healthy = 0; a rising `late` means reorder deeper than the guard).
   Current-only loss = `1 − Δ(arrived−arrived_stale)/Δ(expected−expected_stale)`.
-- `corrupt`, `salvaged`, `sub_fail`, `salvage_only` — corrupt-frame
-  salvage. The GS asks devourer to keep FCS-failed frames
-  (`rx.keep_corrupted`, set unconditionally in `gs/src/radio_frontend.cpp`),
-  so a corrupt frame reaches the aggregator, bumps that card's `crc_fail`,
-  stays out of the seq walk, and hands its body to the UEP decoder, which
-  keeps the SBI sub-blocks whose own CRC16 still passes. `corrupt` =
-  FCS-corrupt bodies delivered, `salvaged` = CRC16-clean sub-blocks taken
-  out of them, `sub_fail` = sub-blocks that failed (from any body),
-  `salvage_only` = seqs whose ONLY arrival inside the arrival guard was a
-  salvaged sub-block. `salvaged` is the upper bound and `salvage_only` the
-  value: the other card's clean copy of the same body shadows most salvaged
-  sub-blocks, and a salvaged repair symbol never counts because it carries
-  no seq of its own (flights: [`docs/findings/2026-09-09-sbi-salvage-flights.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-09-09-sbi-salvage-flights.md)).
-  `flightreport.py` prints these as its SALVAGE section.
+- `corrupt`, `sub_fail` — damaged packets. The GS asks devourer to keep
+  FCS-failed frames (`rx.keep_corrupted`, set unconditionally in
+  `gs/src/radio_frontend.cpp`), so a corrupt frame reaches the aggregator,
+  bumps that card's `crc_fail` and stays out of the seq walk. `corrupt`
+  counts the ones that looked like this layer's; nothing is decoded from
+  them. `sub_fail` counts packets that passed the FCS and still do not parse
+  as a video packet. `flightreport.py` prints both as its SALVAGE section,
+  which also reads the `salvaged` and `salvage_only` keys older recordings
+  carry.
 
 ### `link.video` — delivery, latency, slices
 
@@ -592,8 +587,8 @@ adaptive from a live static pin is a re-entry too, reason `unpin` (its
 - `S` — dwell sample every `debug_log.ctl_period_ms`: rung, util `u`/`u3`
   (arrival-booked pre-FEC loss), residuals, RF labels, fade deltas, and three
   trailing probe columns `probe_rung probe_u probe_n` (`-1 nan 0` when
-  nothing is commanded). `probe_n` counts FEC blocks, as many to a probe as
-  the drone puts in a packet (1, 2 or 4).
+  nothing is commanded). `probe_n` counts probe packets (FEC
+  blocks in older files, up to 4 to a packet).
 - `E` — rung transition with reason.
 - `P` — probe gate STATE EDGE (`clean|lossy|noinfo`) — a gate edge, not a
   probe outcome.
@@ -623,10 +618,10 @@ an "s3-settle-refire canary" (demotes landing 300–360 ms after an
 
 One row per finalized received probe body — roughly one per AU, far denser
 than the ctl log's `S` lines (`gs/src/probe_log.h`). Header
-`probelog 3 bpb=<bpb>` — the drone's FEC blocks per packet (1, 2 or 4),
-which a drone restart can change, so the line is written again before the
-first row at a new count and a row's `blocks_ok` is out of the `bpb` of the
-last header above it — then
+`probelog 3 bpb=1` — a probe packet is one FEC block, so `blocks_ok` is 0
+or 1. Older files carry other counts, and may repeat the header with a new
+one mid-file: there a row's `blocks_ok` is out of the `bpb` of the last
+header above it. Then
 `<t_ms> <seq> <mcs> <bw> <enh_fid> <blocks_ok> <card_mask> <snr_c0> <snr_c1> <evm_c0> <evm_c1> <first_ms>`.
 `t_ms` is the finalize tick (~10 ms coarse), `first_ms` the radio's arrival
 stamp of the body's first sight on any card (mono ms to 3 decimals, same
@@ -1453,16 +1448,10 @@ trim's own rate); `rc: low_power ENTER/EXIT` lines mark transitions,
 the phase lock's first offset, clamps and refusals) and the 5 s
 `frame_ring:` line (below).
 
-Also on that 5 s cadence, one `fec_worker sid=<n>:` line per UEP stream
-when its counters moved: `jobs=`/`build_us/job=` and `joins=`/
-`join_wait_us mean=/max=` cover the async repair worker,
-`qdepth_max=`/`backlog_drops=` its queue depth and drops, and `inline=`
-counts only queue-full inline fallbacks (the async path building a repair
-on the hot thread because the worker queue was full) — never the
-frame-end batch. `frame_end=` is the repairs a declared video frame's
-flush() built and sank inline at the frame's end (held tail credit spent
-as its own small batch, [`docs/airtime-model.md`](https://github.com/gilankpam/mabur/blob/master/docs/airtime-model.md) "Repairs at the frame
-end"), and `frame_end_us/rep=` their mean build-plus-sink µs.
+Also on that 5 s cadence, one `maburd fec sid=<n>:` line per UEP stream that
+built repairs: `frame_end=` is how many, `frame_end_us/rep=` the mean µs to
+build one and hand it to the sender. Repairs are built on the hot thread when
+their frame ends ([`docs/airtime-model.md`](https://github.com/gilankpam/mabur/blob/master/docs/airtime-model.md)).
 
 The MAVLink parameter component (T_MAV, `drone/src/mav_component.h`) logs
 to the same stderr. At boot: `maburd mav: component sys 1 comp 191,

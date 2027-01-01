@@ -167,7 +167,7 @@ TEST(skipped_aus_ride_on_the_next_emitted_au) {
   CHECK(cap.evs.size() == 6);            // evicted, never emitted, never re-booked
 }
 
-// SPIKE quick skip (enh_skip_ms). sid 0 = base, sid 1 = enhance.
+// Quick skip (enh_skip_ms). sid 0 = base, sid 1 = enhance.
 namespace {
 FrameStreamCfg skip_cfg(uint64_t ms) { FrameStreamCfg c; c.enh_skip_ms = ms; return c; }
 }  // namespace

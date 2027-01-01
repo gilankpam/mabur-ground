@@ -284,17 +284,18 @@ def build_rows(outdir, sessroot, block_bytes=1376):
 
 
 _DLOG_RE = re.compile(
-    r"maburd fec_worker sid=\d+: .*backlog_drops=(\d+) frame_end=(\d+) "
-    r"frame_end_us/rep=(\d+)")
+    r"maburd fec(?:_worker)? sid=\d+: (?:.*backlog_drops=(\d+) )?"
+    r"frame_end=(\d+) frame_end_us/rep=(\d+)")
 
 
 def parse_dlog(path):
     """One arm's drone log (run.sh's OUTDIR/<name>.dlog, /tmp/mabur.log
     read at the end of the arm): sums `backlog_drops=` across every
-    `fec_worker sid=` line (both sids, every 5 s cadence tick) and the
+    `fec_worker sid=` line (both sids, every 5 s cadence tick; a drone that
+    logs `fec sid=` has no worker queue and counts 0) and the
     frame_end-weighted mean of `frame_end_us/rep=` -- each line's own
     mean is already an average over that line's `frame_end=` repairs
-    (docs/observability.md "fec_worker"), so the overall mean weights by
+    (docs/observability.md "maburd fec"), so the overall mean weights by
     that count rather than treating every line as equal-sized.
     (0, nan) if the log has no matching line."""
     backlog_drops = 0
@@ -304,7 +305,7 @@ def parse_dlog(path):
             m = _DLOG_RE.search(line)
             if not m:
                 continue
-            backlog_drops += int(m.group(1))
+            backlog_drops += int(m.group(1) or 0)
             frame_end = int(m.group(2))
             us_per_rep = int(m.group(3))
             weighted_us += frame_end * us_per_rep

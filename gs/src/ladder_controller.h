@@ -156,12 +156,12 @@ struct LinkHealth {
   bool probe_valid = false;      // probe window had a sample
   double probe_loss = 0.0;       // union block loss over the window
   uint64_t probe_expected_syms = 0;
-  // Cumulative expected probe bodies (ProbeTrack union expected_blocks /
-  // bpb), monotonic: the Clean streak is counted as bodies since the
+  // Cumulative expected probe bodies (ProbeTrack union
+  // expected_blocks), monotonic: the Clean streak is counted as bodies since the
   // streak's first Clean sample (ProbeCfg::clean_bodies).
   uint64_t probe_bodies_total = 0;
   int probe_rung = -1;           // rung the sample was commanded at
-  // SPIKE: a frame was just lost, do not sit out the rest of the feedback
+  // A frame was just lost, do not sit out the rest of the feedback
   // period before deciding (VrxController::step).
   bool decide_now = false;
 };

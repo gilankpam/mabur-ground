@@ -1040,7 +1040,7 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       if (st.bodies == 0) continue;  // idle streams: keep the line short
       stats_line += maburgs::strf(
                                   " s%d[p=%llu abn=%llu rec=%llu ra=%llu si=%llu st=%llu"
-                                  " bc=%llu sbf=%llu cor=%llu sal=%llu fl=%zu]",
+                                  " bc=%llu sbf=%llu cor=%llu fl=%zu]",
                                   s, static_cast<unsigned long long>(st.packets_out),
                                   static_cast<unsigned long long>(st.syms_abandoned),
                                   static_cast<unsigned long long>(st.syms_recovered),
@@ -1050,7 +1050,6 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                                   static_cast<unsigned long long>(st.symbols_bad_cfg),
                                   static_cast<unsigned long long>(st.subblocks_failed),
                                   static_cast<unsigned long long>(st.bodies_corrupt),
-                                  static_cast<unsigned long long>(st.subblocks_salvaged),
                                   st.rows_in_flight);
     }
     stats_line += maburgs::strf(" mis=%llu",

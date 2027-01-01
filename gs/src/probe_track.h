@@ -74,7 +74,7 @@
 namespace maburgs {
 
 struct ProbeTrackCfg {
-  int bpb = 4;            // blocks per probe body (ENH layer geometry)
+  int bpb = 1;            // blocks per probe body
   int finalize_ms = 100;  // kProbeFinalizeMs
   int max_cards = 2;
 };

@@ -229,7 +229,7 @@ struct ScratchLogs {
   ScratchLogs(const char* root, const std::string& ctl_header)
       : dir(fresh_dir(root)),
         ctl(writer, dir, ctl_header),
-        probe(writer, dir, 4),
+        probe(writer, dir),
         fec(writer, dir),
         scan(writer, dir, "channels=136,149,161 mode=pinned") {}
   maburgs::GsLogs pointers() {

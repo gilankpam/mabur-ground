@@ -58,7 +58,7 @@ struct GsHost {
   // on_rx. The host decides whether to rotate its log session.
   std::function<void()> link_session_started;
   std::function<void(const std::string& line)> log;  // one line, no trailing newline
-  // SPIKE: a row for the session's events.log; unset = not kept. Rows, all
+  // A row for the session's events.log; unset = not kept. Rows, all
   // starting with a letter and the mono ms:
   //   D <t> <enh|base|both> <from> <to>       ladder step brought forward by a lost frame
   //   C <t> <rcf|nack|other> <held_ms> <card> <ok> <seq>    control frame sent

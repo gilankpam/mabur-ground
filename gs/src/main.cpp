@@ -587,7 +587,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // min(probe.rung_offset, top), i.e. 1 on a normal multi-rung ladder, NOT
   // -1. `u` is nan because the gate never leaves Off. `probe_n` is the real
   // count of expected blocks in the window: with link.probe.pin_mcs >= 0
-  // the RCF carries a probe profile, so ProbeTrack books bpb per enh AU and
+  // the RCF carries a probe profile, so ProbeTrack books one packet per enh AU and
   // this is nonzero -- exactly the number the pinned bench runs want. It is
   // 0 only when pin_mcs < 0, where nothing commands a probe profile.
   // au_log (AuLog) is forward-declared above, next to probe_log, so the
@@ -636,7 +636,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     }
     ctl_log.emplace(*log_writer, debug.dir(), core.ctl_header());
     logs.ctl = &*ctl_log;
-    probe_log.emplace(*log_writer, debug.dir(), 1);
+    probe_log.emplace(*log_writer, debug.dir());
     logs.probe = &*probe_log;
     fec_log.emplace(*log_writer, debug.dir());
     logs.fec = &*fec_log;
@@ -1005,13 +1005,11 @@ int main(int argc, char** argv) {
     const auto st = rx.agg().decoder().stats(s);
     std::fprintf(stderr,
                  "stream %d: bodies=%llu corrupt=%llu sub_fail=%llu "
-                 "salvaged=%llu salvage_only=%llu rec=%llu abn=%llu pkts=%llu "
+                 "rec=%llu abn=%llu pkts=%llu "
                  "delivery=%d%%\n",
                  s, static_cast<unsigned long long>(st.bodies),
                  static_cast<unsigned long long>(st.bodies_corrupt),
                  static_cast<unsigned long long>(st.subblocks_failed),
-                 static_cast<unsigned long long>(st.subblocks_salvaged),
-                 static_cast<unsigned long long>(st.arr_salvage_only),
                  static_cast<unsigned long long>(st.syms_recovered),
                  static_cast<unsigned long long>(st.syms_abandoned),
                  static_cast<unsigned long long>(st.packets_out),

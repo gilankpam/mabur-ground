@@ -101,7 +101,7 @@ void FrameLedger::scan() {
     lag = std::min(lag, c);
   }
   if (lead == kNone) return;
-  for (; !passed_.empty() && passed_.front().first + hand_over_us_ <= now_us_; passed_.pop_front())
+  for (; !passed_.empty() && passed_.front().first + kHandOverUs <= now_us_; passed_.pop_front())
     aged_ = std::max(aged_, passed_.front().second);
   // A card is waited for one hand-over time, a deaf one too.
   const Pos limit = std::min(lead, std::max(lag, aged_));

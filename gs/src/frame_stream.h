@@ -53,7 +53,7 @@ struct FrameStreamCfg {
                                  // long => self-reset (0 disables). Backstop
                                  // for a wedged emit cursor, e.g. a producer
                                  // restart whose discont signal was lost.
-  uint64_t enh_skip_ms = 0;      // SPIKE quick skip: an enhance frame (sid 1)
+  uint64_t enh_skip_ms = 0;      // quick skip: an enhance frame (sid 1)
                                  // with a hole is given up this long after a
                                  // later frame starts arriving, and the rest
                                  // of its group with it. 0 = off.
@@ -125,7 +125,7 @@ class FrameStream {
   uint64_t stall_resets() const { return stall_resets_; }
   // Quick skip: holed or missing enhance frames given up early, and enhance
   // frames dropped behind one because their reference is gone.
-  // SPIKE: quick skip reads the send-order record instead of a wait.
+  // Quick skip reads the send-order record instead of a wait.
   void set_ledger(const FrameLedger* l) { ledger_ = l; }
   uint64_t enh_skipped() const { return enh_skipped_; }
   uint64_t enh_group_dropped() const { return enh_group_dropped_; }

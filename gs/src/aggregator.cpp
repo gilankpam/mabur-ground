@@ -130,8 +130,8 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
 
   const int stream_id = mabur::sw::peek_sid(m.body.data(), m.body.size());
 
-  // SPIKE: MABUR_PKTLOG=<file>, one line per drone body, for the offline
-  // order analysis. sid is the raw byte (bit 7 = retransmit).
+  // MABUR_PKTLOG=<file>: one line per drone body, for offline analysis
+  // (docs/observability.md). sid is the raw byte (bit 7 = retransmit).
   static FILE* pktlog = [] {
     const char* p = std::getenv("MABUR_PKTLOG");
     FILE* f = p ? std::fopen(p, "w") : nullptr;
@@ -164,14 +164,8 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   // injecting on it would drop a randomly-misidentified stream.
   if (m.crc_ok && loss_sim_.should_drop(m.card_id, stream_id)) return;
   // MABUR_FADE_CARD=<n>: the fade hits that card alone (one card fading
-  // while the other hears). MABUR_HANDOVER_US=<us>: the loss record's
-  // hand-over time, for an A/B against waiting for every card.
+  // while the other hears).
   static const int fade_card = [] { const char* e = std::getenv("MABUR_FADE_CARD"); return e ? std::atoi(e) : -1; }();
-  static const bool ho_set = [this] {
-    if (const char* e = std::getenv("MABUR_HANDOVER_US")) ledger_.set_hand_over_us(std::strtoull(e, nullptr, 10));
-    return true;
-  }();
-  (void)ho_set;
   if (m.crc_ok && (fade_card < 0 || fade_card == m.card_id) &&
       loss_sim_.fade_drop(m.body.data(), m.body.size(), stream_id,
                           static_cast<int>(m.mcs), m.mono_us)) return;
@@ -349,7 +343,7 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   }
   ++c.video_bodies;
   last_video_us_ = m.mono_us;
-  // SPIKE: the send-order record, fed before the decoder so a fragment the
+  // The send-order record, fed before the decoder so a fragment the
   // decoder hands out already sees this packet's consequences.
   if (m.crc_ok && (stream_id == 0 || stream_id == 1)) {
     mabur::sw::SwHeader h;

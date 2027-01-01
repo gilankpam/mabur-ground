@@ -1,4 +1,4 @@
-// SPIKE: exact loss knowledge from the send order.
+// Exact loss knowledge from the send order.
 //
 // The drone sends video packets in a strict order and every packet says where
 // it sits in it: its frame's number, its index among the frame's sources or
@@ -53,7 +53,6 @@ class FrameLedger {
 
   // The longest one card hands a packet over after another.
   static constexpr uint64_t kHandOverUs = 1000;
-  void set_hand_over_us(uint64_t us) { hand_over_us_ = us; }   // bench rig
 
   void on_packet(const Pkt& p);
   // Time passed with no packet: now_us on the clock of Pkt::us, read when
@@ -105,7 +104,6 @@ class FrameLedger {
   std::deque<std::pair<uint64_t, Pos>> passed_;   // when the leading card reached each place
   Pos aged_ = kNone;           // the leading card's place one hand-over time ago
   uint64_t now_us_ = 0;
-  uint64_t hand_over_us_ = kHandOverUs;
   Pos cursor_{0, 0};           // everything before it is settled
   bool have_ = false;
   uint64_t newest_ = 0;        // unwrapped id of the newest frame seen

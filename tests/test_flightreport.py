@@ -237,6 +237,31 @@ def test_salvage_section_totals_and_per_rung():
     assert re.search(r"rung 2:.*corrupt=1\b.*salvaged=2\b.*sub_fail=2\b.*abandoned=10\b", sec), sec
 
 
+def test_salvage_section_reads_a_recording_without_the_salvage_keys():
+    """A receiver that takes nothing out of a damaged packet exports corrupt,
+    sub_fail and abandoned only: the section prints those and names neither
+    absent counter."""
+    rows = [
+        _mk_salvage_row(0,    0, crc_fail=0, corrupt=0, salvaged=0, sub_fail=0, abandoned=0),
+        _mk_salvage_row(500,  0, crc_fail=2, corrupt=2, salvaged=0, sub_fail=3, abandoned=4),
+        _mk_salvage_row(1000, 2, crc_fail=4, corrupt=3, salvaged=0, sub_fail=5, abandoned=14),
+    ]
+    for r in rows:
+        for s in r["link"]["streams"]:
+            s.pop("salvaged")
+            s.pop("salvage_only", None)
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "flight.jsonl"
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        result = subprocess.run([sys.executable, "tools/flightreport.py", str(p)],
+                                capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    sec = result.stdout[result.stdout.find("SALVAGE"):]
+    assert re.search(r"stream 0:.*corrupt=3\b.*sub_fail=5\b.*abandoned=14\b", sec), sec
+    assert re.search(r"rung 2:.*corrupt=1\b.*sub_fail=2\b.*abandoned=10\b", sec), sec
+    assert "salvaged=" not in sec and "salvage_only=" not in sec, sec
+
+
 def test_salvage_section_reports_salvage_only_per_stream_and_rung():
     """salvage_only: seqs whose only arrival was a salvaged sub-block.
     Differenced and attributed like the other counters: rung 0 moves 2, rung 2
@@ -2576,6 +2601,7 @@ if __name__ == "__main__":
     test_find_episodes_gap_boundary_closes_run()
     test_s3_settle_refire_canary()
     test_salvage_section_totals_and_per_rung()
+    test_salvage_section_reads_a_recording_without_the_salvage_keys()
     test_salvage_section_reports_salvage_only_per_stream_and_rung()
     test_salvage_section_absent_on_old_recordings()
     test_salvage_section_survives_counter_reset_on_restart()

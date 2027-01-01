@@ -158,7 +158,7 @@ class LossSim {
     return drop;
   }
 
-  // SPIKE: a fade on the shared air. One event per period_ms (start jittered
+  // A fade on the shared air. One event per period_ms (start jittered
   // by the seed); inside it every video and probe body at or above the MCS the
   // link ran when it began, less depth - 1, is lost with p, ramping over
   // ramp_ms. The body's bytes decide its fate, so every card loses the same
