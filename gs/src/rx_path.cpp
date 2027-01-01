@@ -8,6 +8,21 @@
 
 namespace maburgs {
 
+Config loss_rules_for(Config c, const std::vector<LinkCard*>& cards,
+                      const std::function<void(const std::string&)>& log) {
+  const bool relay = std::any_of(cards.begin(), cards.end(),
+                                 [](const LinkCard* k) { return k->relay_stats().has_value(); });
+  const bool any = c.link.exact_loss || c.link.enh_lost_demote || c.link.decide_on_loss ||
+                   c.video.enh_skip_ms != 0;
+  if (!relay || !any) return c;
+  c.link.exact_loss = c.link.enh_lost_demote = c.link.decide_on_loss = false;
+  c.video.enh_skip_ms = 0;
+  if (log)
+    log("relay card: link.exact_loss, link.enh_lost_demote, link.decide_on_loss and "
+        "video.enh_skip_ms are not used");
+  return c;
+}
+
 RxPath::RxPath(const Config& cfg, int n_cards, Opts opts, FrameStream::Callbacks cb,
                Clock clock)
     : opts_(opts),

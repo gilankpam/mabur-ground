@@ -74,6 +74,9 @@ struct FakeCard : maburgs::LinkCard {
   uint8_t width() const override { return width_mhz; }
   int tuned_central() override { return -1; }
   bool can_scout() const override { return scout_ok && !relay; }
+  std::optional<maburgs::RelayStatsIn> relay_stats() const override {
+    return relay ? std::optional<maburgs::RelayStatsIn>(maburgs::RelayStatsIn{}) : std::nullopt;
+  }
   // ScoutRadio
   bool retune(uint8_t c) override {
     calls.push_back("retune " + std::to_string(c));

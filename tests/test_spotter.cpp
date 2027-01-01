@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "body_gen.h"
@@ -361,11 +362,13 @@ struct SpotRig {
   std::unique_ptr<Spotter> g;
   uint64_t t = 1'000'000;
   int aus = 0;
-  explicit SpotRig(uint8_t start = 40) {
+  std::vector<std::string> lines;
+  explicit SpotRig(uint8_t start = 40, bool relay = false) {
     c.radio.channels = {40, 64, 112, 144};
-    card.ch = start; card.width_mhz = 40;
+    card.ch = start; card.width_mhz = 40; card.relay = relay;
     EngineIo io;
     io.on_au = [this](Au&&) { ++aus; };
+    io.on_log = [this](const std::string& l) { lines.push_back(l); };
     g = std::make_unique<Spotter>(c, start, 40, std::vector<maburgs::LinkCard*>{&card}, io, Spotter::Opts{});
   }
   SpotRig(const SpotRig&) = delete;
@@ -470,6 +473,30 @@ TEST(spotter_retune_is_retried_until_the_card_takes_it) {
   r.card.retune_ok = true;
   r.ticks(1);
   CHECK(r.card.ch == 64);
+}
+
+// An enhance frame that lost more than its repairs is given up as soon as the
+// packets after it prove it -- but not on a relay card, which hands its
+// packets over later than the loss record waits: there the gap timeout
+// decides.
+TEST(spotter_reads_loss_from_the_send_order_except_on_a_relay) {
+  const auto aus_at_80ms = [](bool relay) {
+    SpotRig r(40, relay);
+    bool first = true;
+    for (auto b : gen_bodies(6, 16.0, 0)) {
+      if (b.mono_us == 48'000 && !std::exchange(first, false)) continue;   // AU 3 (enhance) keeps one packet
+      b.mono_us += r.t;
+      b.rx_channel = 40;
+      rx(*r.g, b);
+      r.g->tick(b.mono_us);
+    }
+    int said = 0;
+    for (const auto& l : r.lines) said += l.find("link.exact_loss") != std::string::npos;
+    CHECK(said == (relay ? 1 : 0));
+    return r.aus;
+  };
+  CHECK(aus_at_80ms(false) == 6);
+  CHECK(aus_at_80ms(true) == 3);
 }
 
 TEST(spotter_relay_style_card_dwell_counts_from_ready) {

@@ -13,7 +13,7 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
                  std::vector<maburgs::LinkCard*> cards, EngineIo io, Opts opts)
     : io_(std::move(io)),
       lha_(LinkHealthCfg{}),
-      rx_(cfg, 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
+      rx_(loss_rules_for(cfg, cards, io_.on_log), 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
           {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: the engine hands out whole AUs, no streamed decode*/) {
              cur_ = Au{};
              cur_.pts_us = h.pts_us;

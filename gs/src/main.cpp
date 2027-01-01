@@ -640,13 +640,14 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     logs.probe = &*probe_log;
     fec_log.emplace(*log_writer, debug.dir());
     logs.fec = &*fec_log;
-    // SPIKE: the demote/NACK timeline, headed by the settings it ran with.
+    // The demote/NACK timeline, headed by the settings in effect.
+    const maburgs::Config& on = core.config();
     events = log_writer->open(
         debug.dir(), "events.log",
         maburgs::strf("eventlog 2 enh_skip_ms=%d enh_lost_demote=%d decide_on_loss=%d exact_loss=%d feedback_ms=%d",
-                      static_cast<int>(cfg.video.enh_skip_ms), cfg.link.enh_lost_demote ? 1 : 0,
-                      cfg.link.decide_on_loss ? 1 : 0, cfg.link.exact_loss ? 1 : 0,
-                      cfg.link.feedback_ms));
+                      static_cast<int>(on.video.enh_skip_ms), on.link.enh_lost_demote ? 1 : 0,
+                      on.link.decide_on_loss ? 1 : 0, on.link.exact_loss ? 1 : 0,
+                      on.link.feedback_ms));
     // Gated on ring.on() too (not just debug.ok()): with au_ring.enable=false
     // there are never any rows to write, and an emplace here would leave
     // au.log containing only its "# aulog 5" header -- reads as "the

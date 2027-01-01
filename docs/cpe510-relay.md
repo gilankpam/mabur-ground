@@ -93,6 +93,16 @@ with); see "Interference + hop on a relay" below for what it gets instead.
 `getaddrinfo` runs on the core thread on every 2 s reopen and a dead
 resolver would stall video) — port 1..65535, duplicates rejected; no baked-in default address.
 
+**Loss rules.** A GS with a relay card runs without the four loss rules
+(`link.exact_loss`, `link.enh_lost_demote`, `link.decide_on_loss`,
+`video.enh_skip_ms`), whatever the settings say, and logs one line at start
+(`relay card: … are not used`). The loss record calls a packet lost 1 ms
+after a card passed it; a relay hands its packets over later than that and
+stamps them in whole milliseconds, so every packet only the relay heard
+would be called lost. Losses are then decided by the gap timeout and the
+NACK's settle time. The rule is `loss_rules_for` (`gs/src/rx_path.h`), so the
+web GS, the spotter and the Quest follow it too.
+
 **Roster.** USB cards first (scan order, or `[[radio.cards]]` order),
 indices `0..n_usb-1`; relays follow in config order, `n_usb..n_cards-1`
 (`gs/src/main.cpp`, grep `n_usb`). Everything sized off `n_cards` counts

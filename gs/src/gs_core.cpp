@@ -49,7 +49,7 @@ namespace maburgs {
 
 GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<LinkCard*> cards,
                GsHost& gs_host, GsLogs& gs_logs, GsOpts gs_opts)
-    : cfg(config),
+    : cfg(loss_rules_for(config, cards, gs_host.log)),
       host(gs_host),
       logs(gs_logs),
       opts(std::move(gs_opts)),

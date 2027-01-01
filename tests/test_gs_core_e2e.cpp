@@ -273,6 +273,7 @@ struct Rig {
   const bool pinned_arg;
   bool fast_demote_arg = false;
   bool exact_arg = false;
+  bool relay_arg = false;   // card 1 is a relay
   FakeClock clk;
   maburgs::Config cfg = [this] {
     maburgs::Config c = gs_config();
@@ -289,6 +290,7 @@ struct Rig {
       c.width_mhz = width;
       c.clk = &clk;
     }
+    cards[1].relay = relay_arg;
     return 0;
   }();
 
@@ -304,9 +306,9 @@ struct Rig {
   maburgs::GsLogs logs;
   uint32_t rz_nonce_arg;
   explicit Rig(uint32_t rz_nonce = 0, int n_cards = 2, bool pinned = true,
-               bool fast_demote = false, bool exact = false)
+               bool fast_demote = false, bool exact = false, bool relay = false)
       : n_cards_arg(n_cards), pinned_arg(pinned), fast_demote_arg(fast_demote),
-        exact_arg(exact),
+        exact_arg(exact), relay_arg(relay),
         rz_nonce_arg(rz_nonce) {}
   maburgs::GsOpts opts = [this] {
     maburgs::GsOpts o;
@@ -1175,7 +1177,7 @@ TEST(event_rows_cover_a_lossy_stretch) {
   CHECK(nack_sends == n['N']);
 }
 
-// SPIKE exact loss: a hole the frame's own repairs cover is never asked for,
+// Exact loss: a hole the frame's own repairs cover is never asked for,
 // and a frame that cannot heal is asked for and logged as dead.
 TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
   Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
@@ -1191,6 +1193,37 @@ TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
   CHECK(dead > 0);
   CHECK(r.core.ledger().late_packets() == 0);
   CHECK(r.core.ledger().lost_packets() > 0);
+}
+
+// A relay hands its packets over later than the loss record waits: whatever
+// the settings say, a core with a relay card runs without the loss rules.
+TEST(a_relay_card_puts_the_loss_rules_out_of_effect) {
+  maburgs::Config c = gs_config();
+  c.link.exact_loss = c.link.enh_lost_demote = c.link.decide_on_loss = true;
+  c.video.enh_skip_ms = 8;
+  FakeCard usb, relay;
+  relay.relay = true;
+  const auto kept = maburgs::loss_rules_for(c, {&usb, &usb});
+  CHECK(kept.link.exact_loss && kept.link.enh_lost_demote && kept.link.decide_on_loss);
+  CHECK(kept.video.enh_skip_ms == 8);
+  const auto off = maburgs::loss_rules_for(c, {&usb, &relay});
+  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote && !off.link.decide_on_loss);
+  CHECK(off.video.enh_skip_ms == 0);
+}
+
+TEST(a_core_with_a_relay_card_says_it_runs_without_the_loss_rules) {
+  const auto says = [](const Rig& r) {
+    int n = 0;
+    for (const auto& l : r.lines) n += l.find("link.exact_loss") != std::string::npos;
+    return n;
+  };
+  Rig with(0, 2, true, /*fast_demote=*/true, /*exact=*/true, /*relay=*/true);
+  CHECK(!with.core.config().link.exact_loss);
+  CHECK(with.core.config().video.enh_skip_ms == 0);
+  CHECK(says(with) == 1);
+  Rig without(0, 2, true, true, true);
+  CHECK(without.core.config().link.exact_loss);
+  CHECK(says(without) == 0);
 }
 
 TEST(nack_off_never_sends_one) {

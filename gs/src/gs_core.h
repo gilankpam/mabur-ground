@@ -71,7 +71,9 @@ class GsCore {
   void begin_pass(uint64_t pass_ms);  // after the host's card lifecycle and LinkCard::tick
   void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us);
   void tick(uint64_t drained_ms, bool dump_now);  // drained_ms: the clock re-read after the drain
-  const FrameLedger& ledger() const { return agg.ledger(); }   // SPIKE
+  const FrameLedger& ledger() const { return agg.ledger(); }
+  // The settings in effect: the host's, less what the cards rule out (loss_rules_for).
+  const Config& config() const { return cfg; }
   // Only when the exporter will emit: it takes the NACK and latency windows.
   void fill_stats(StatsInput& sin, uint64_t drained_ms);
   void shutdown();  // before the cards are stopped

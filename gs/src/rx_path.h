@@ -1,15 +1,27 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "aggregator.h"
 #include "config.h"
 #include "frame_stream.h"
 #include "gap_timeout_policy.h"
+#include "link_card.h"
 #include "mabur/node.h"
 
 namespace maburgs {
+
+// The settings a receiver with these cards runs on: `c`, without the loss
+// rules (link.exact_loss, link.enh_lost_demote, link.decide_on_loss,
+// video.enh_skip_ms) when one of them is a relay. A relay hands a packet over
+// later than the loss record waits for a card and stamps it in whole
+// milliseconds: every packet only the relay heard would be called lost. `log`
+// gets one line when that turned a rule off.
+Config loss_rules_for(Config c, const std::vector<LinkCard*>& cards,
+                      const std::function<void(const std::string&)>& log = nullptr);
 
 // The receive path every composition shares: cards' bodies -> Aggregator
 // (FEC) -> FrameStream (reassembly) -> the caller's video callbacks. The
