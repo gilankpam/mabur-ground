@@ -58,6 +58,18 @@ struct GsHost {
   // on_rx. The host decides whether to rotate its log session.
   std::function<void()> link_session_started;
   std::function<void(const std::string& line)> log;  // one line, no trailing newline
+  // A row for the session's events.log; unset = not kept. Rows, all
+  // starting with a letter and the mono ms:
+  //   D <t> <enh|base|both> <from> <to>       ladder step brought forward by a lost frame
+  //   C <t> <rcf|nack|other> <held_ms> <card> <ok> <seq>    control frame sent
+  //   M <t> <old> <new>                       video MCS changed on the air
+  //   F <t> <enh_lost> <base_lost> <base_saved_by_nack> <enh_skipped> <enh_group_dropped>
+  //   N <t> <counter> <syms> <repeats> <first_seq> <settle_ms> <gap_ms>    NACK asked
+  //   Y <t> <filled> <late> <wasted> <deadline> <suppressed> <lead_skipped>    NACK outcomes
+  //   X <t> <sid> <frame> <n> <mcs> <counted>    a frame proven dead (exact_loss); counted 1 = the
+  //                                           ladder's loss, 0 = sent at another rate than commanded now
+  // F and Y carry what the tick added to each counter.
+  std::function<void(const std::string& row)> event;
   std::function<void(const uint8_t*, size_t)> mav_to_peer;  // a MAVLink packet to the ground app
   std::function<void(const uint8_t*, size_t)> msp_out;      // an MSP datagram to the OSD
   std::function<void()> poll_cal;                           // the calibration control port

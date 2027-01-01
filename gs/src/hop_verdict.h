@@ -53,8 +53,15 @@ struct VerdictCardIn {
 
 struct VerdictLinkIn {
   double pre_fec_loss = 0;   // 0..1 over the window
-  uint32_t recovered = 0;
+  uint32_t recovered = 0;    // hop_recovered()
 };
+
+// A window's FEC-recovered count from the decoder's totals, each packet
+// counting 4: the unit hop.verdict.recovered_min is set in. A total below the previous one is a new
+// decoder's: no reading for the window.
+inline uint32_t hop_recovered(uint64_t now, uint64_t prev) {
+  return now < prev ? 0 : static_cast<uint32_t>((now - prev) * 4);
+}
 
 struct VerdictOut {
   Verdict v = Verdict::Healthy;

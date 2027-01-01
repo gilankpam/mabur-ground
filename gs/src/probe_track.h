@@ -1,5 +1,5 @@
 #pragma once
-// ProbeTrack — score the probe stream (SBI stream 5) against the enh AU
+// ProbeTrack — score the probe stream (stream id 5) against the enh AU
 // cadence.
 //
 // Why expected comes from the AU count, not the probe seq: the probe
@@ -74,7 +74,7 @@
 namespace maburgs {
 
 struct ProbeTrackCfg {
-  int bpb = 4;            // blocks per probe body (ENH layer geometry)
+  int bpb = 1;            // blocks per probe body
   int finalize_ms = 100;  // kProbeFinalizeMs
   int max_cards = 2;
 };

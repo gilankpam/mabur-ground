@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """tools/bench/fecab/analyze.py -- per arm x step metrics for the FEC
 placement A/B rig (tools/bench/fecab/run.sh). usage: analyze.py OUTDIR
-SESSROOT
+SESSROOT [BLOCK_BYTES]
+
+BLOCK_BYTES is the drone's FEC block size: 1376 (the default), 680 or 332
+for 1, 2 or 4 blocks per packet.
 
 OUTDIR holds run.sh's own output: one <name>.run file per arm (the step
 boundaries, as mono_us command stamps catted in from the GS's sched.log)
@@ -160,8 +163,9 @@ def tr(window, sid):
     return 100.0 * sum(1 for x in v if not x["fl"] & 0x80) / len(v)
 
 
-def step_row(window, frame_map, span_us):
-    """Metrics for one arm x step's AU window (non-empty)."""
+def step_row(window, frame_map, span_us, block_bytes=1376):
+    """Metrics for one arm x step's AU window (non-empty). `block_bytes` is
+    the FEC block size `symf` (mean blocks per AU) counts in."""
     n = len(window)
     trunc = sum(1 for x in window if not x["fl"] & 0x80)
     # fid is a GLOBAL counter across all UEP layers, one id per AU and
@@ -189,7 +193,7 @@ def step_row(window, frame_map, span_us):
         gt10=100.0 * sum(1 for e in ex if e > 10) / n,
         gt20=100.0 * sum(1 for e in ex if e > 20) / n,
         tr0=tr(window, 0), tr1=tr(window, 1),
-        symf=st.mean(x["ln"] for x in window) / 332,
+        symf=st.mean(x["ln"] for x in window) / block_bytes,
         e2e50=e2e50, e2e99=e2e99, nodisp=nodisp,
     )
 
@@ -249,7 +253,7 @@ def cpu(prefix):
                 maburd=maburd, sys=sys_pct)
 
 
-def build_rows(outdir, sessroot):
+def build_rows(outdir, sessroot, block_bytes=1376):
     """One row per arm x step: the window's AU/frame metrics plus that
     window's CPU snapshot pair, if any."""
     rows = []
@@ -270,7 +274,7 @@ def build_rows(outdir, sessroot):
             window = [x for x in au if a <= x["t"] < b]
             if not window:
                 continue
-            row = step_row(window, fr, b - a)
+            row = step_row(window, fr, b - a, block_bytes)
             row["arm"] = tag
             row["step"] = s["name"]
             row["sess"] = sess
@@ -280,17 +284,18 @@ def build_rows(outdir, sessroot):
 
 
 _DLOG_RE = re.compile(
-    r"maburd fec_worker sid=\d+: .*backlog_drops=(\d+) frame_end=(\d+) "
-    r"frame_end_us/rep=(\d+)")
+    r"maburd fec(?:_worker)? sid=\d+: (?:.*backlog_drops=(\d+) )?"
+    r"frame_end=(\d+) frame_end_us/rep=(\d+)")
 
 
 def parse_dlog(path):
     """One arm's drone log (run.sh's OUTDIR/<name>.dlog, /tmp/mabur.log
     read at the end of the arm): sums `backlog_drops=` across every
-    `fec_worker sid=` line (both sids, every 5 s cadence tick) and the
+    `fec_worker sid=` line (both sids, every 5 s cadence tick; a drone that
+    logs `fec sid=` has no worker queue and counts 0) and the
     frame_end-weighted mean of `frame_end_us/rep=` -- each line's own
     mean is already an average over that line's `frame_end=` repairs
-    (docs/observability.md "fec_worker"), so the overall mean weights by
+    (docs/observability.md "maburd fec"), so the overall mean weights by
     that count rather than treating every line as equal-sized.
     (0, nan) if the log has no matching line."""
     backlog_drops = 0
@@ -300,7 +305,7 @@ def parse_dlog(path):
             m = _DLOG_RE.search(line)
             if not m:
                 continue
-            backlog_drops += int(m.group(1))
+            backlog_drops += int(m.group(1) or 0)
             frame_end = int(m.group(2))
             us_per_rep = int(m.group(3))
             weighted_us += frame_end * us_per_rep
@@ -344,12 +349,13 @@ def format_row(r):
 
 
 def main(argv):
-    if len(argv) != 3:
-        print(f"usage: {argv[0]} OUTDIR SESSROOT", file=sys.stderr)
+    if len(argv) not in (3, 4):
+        print(f"usage: {argv[0]} OUTDIR SESSROOT [BLOCK_BYTES]", file=sys.stderr)
         return 2
     outdir, sessroot = argv[1], argv[2]
+    block_bytes = int(argv[3]) if len(argv) == 4 else 1376
     print(HEADER)
-    for row in build_rows(outdir, sessroot):
+    for row in build_rows(outdir, sessroot, block_bytes):
         print(format_row(row))
     dlogs = dlog_summary(outdir)
     if dlogs:

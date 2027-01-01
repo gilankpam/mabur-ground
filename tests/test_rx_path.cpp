@@ -1,7 +1,9 @@
 // RxPath (gs/src/rx_path.h): the shared receive path. Pins the session gate,
-// the arrival meta, the gap policy switch and the half-AU drop on a session
-// edge, all against the real Aggregator and FrameStream.
+// the arrival meta, the gap policy switch, the half-AU drop on a session edge
+// and the switch to the drone's blocks per packet, all against the real
+// Aggregator and FrameStream.
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "body_gen.h"
@@ -81,10 +83,25 @@ std::vector<uint8_t> au_bytes(int i) {
   return ab;
 }
 
+// gen_bodies starting at t0_ms.
+std::vector<mabur::node::RxBody> bodies_at(int n_aus, double dt_ms, double t0_ms) {
+  auto b = gen_bodies(n_aus, dt_ms, 0);
+  for (auto& m : b) m.mono_us += static_cast<uint64_t>(t0_ms * 1000.0);
+  return b;
+}
+
+// A gap timeout floor under the wait feed_with_gap's stream needs (~35 ms), so
+// the policy leaves it.
+maburgs::Config low_floor_cfg() {
+  auto c = cfg();
+  c.video.frame_gap_timeout_ms = 20;
+  return c;
+}
+
 // 2 s of AUs every 10 ms, update_gap each AU: enough for the policy to learn
-// a send rate and leave its floor.
-void feed_with_gap(maburgs::RxPath& rx, Clk& clk) {
-  const auto b = gen_bodies(200, 10.0, 0);
+// a send rate and leave low_floor_cfg's floor.
+void feed_with_gap(maburgs::RxPath& rx, Clk& clk, double t0_ms = 0) {
+  const auto b = bodies_at(200, 10.0, t0_ms);
   uint64_t last_ms = 0;
   for (const auto& m : b) {
     clk.us = m.mono_us;
@@ -157,7 +174,7 @@ TEST(arrival_meta_reaches_end_frame) {
 }
 
 TEST(fixed_gap_when_not_adaptive) {
-  const auto c = cfg();
+  const auto c = low_floor_cfg();
   Rec r;
   Clk clk;
   maburgs::RxPath rx(c, 1, {.adaptive_gap = false}, callbacks(r), clk.clock());
@@ -168,7 +185,7 @@ TEST(fixed_gap_when_not_adaptive) {
 }
 
 TEST(adaptive_gap_follows_policy) {
-  const auto c = cfg();
+  const auto c = low_floor_cfg();
   Rec r;
   Clk clk;
   maburgs::RxPath rx(c, 1, {}, callbacks(r), clk.clock());

@@ -6,7 +6,7 @@
 #include "mabur/msp_dp.h"
 #include "mabur/rc_proto.h"
 #include "mabur/crc16.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "mabur/probe_wire.h"
 #include "mabur/sw_wire.h"
 #include "rc_at_version.h"
@@ -16,7 +16,7 @@ using namespace maburgs;
 static std::array<mabur::UepLayerCfg, 2> vec_layers() {
   std::array<mabur::UepLayerCfg, 2> L{};
   const double ov[2] = {1.00, 0.75};
-  for (int s = 0; s < 2; ++s) L[s] = mabur::UepLayerCfg{mabur::SwConfig{64, 128, ov[s]}, 4};
+  for (int s = 0; s < 2; ++s) L[s] = mabur::UepLayerCfg{mabur::SwConfig{64, 128, ov[s]}};
   return L;
 }
 
@@ -55,7 +55,7 @@ static std::vector<uint8_t> disc_ack_fixture_wire() {
 // (see test_uep.cpp), so the aggregator is exercised against its paired
 // encoder's output, same as the drone/GS pairing on air.
 static std::vector<std::vector<uint8_t>> encode_fixture_bodies() {
-  mabur::UepEncoder enc(vec_layers(), /*flush_ms=*/1'000'000'000ULL);
+  mabur::UepEncoder enc(vec_layers());
   std::vector<std::vector<uint8_t>> bodies;
   auto frames = mtest::load_frame_fixture(std::string(MABUR_FIXTURE_DIR) +
                                           "/frame_stream.bin");
@@ -64,7 +64,6 @@ static std::vector<std::vector<uint8_t>> encode_fixture_bodies() {
     for (auto& b : enc.add_frame(frames[i].stream_id(), unit.data(), unit.size(), 0))
       bodies.push_back(std::move(b.body));
   }
-  for (auto& b : enc.flush_all()) bodies.push_back(std::move(b.body));
   return bodies;
 }
 
@@ -107,7 +106,7 @@ TEST(routes_video_to_decoder_and_rc_to_control) {
 
 TEST(seq_gap_tracking_crc_ok_only) {
   Aggregator agg(vec_layers(), 512, 1);
-  std::vector<uint8_t> junk(20, 0);   // not SBI, not RC -> misroutes, still counted
+  std::vector<uint8_t> junk(20, 0);   // not a packet, not RC -> misroutes, still counted
   agg.on_rx_body(msg(0, 10, true, junk));
   agg.on_rx_body(msg(0, 13, true, junk));      // gap of 3: 2 lost
   agg.on_rx_body(msg(0, 500, false, junk));    // crc fail: no seq accounting
@@ -226,8 +225,7 @@ TEST(msp_stream_body_routes_to_msp_sink_not_video) {
 }
 
 static std::vector<uint8_t> probe_body_fixture(uint32_t seq) {
-  return mabur::probe::build_probe_body(mabur::probe::ProbeHdr{seq, 0x06, 1}, 4,
-                                        static_cast<int>(mabur::sw::kSwHeaderLen) + 64);
+  return mabur::probe::build_probe_body(mabur::probe::ProbeHdr{seq, 0x06, 1}, 64);
 }
 
 TEST(probe_body_routes_to_probe_sink_not_video) {
@@ -242,13 +240,30 @@ TEST(probe_body_routes_to_probe_sink_not_video) {
   CHECK(agg.card(1).rf_pool.frames == 0);  // probe stays out of the RF label pool
 }
 
-TEST(crc_failed_probe_body_is_delivered_for_salvage) {
+// Minimal packet carrying a chosen stream_id.
+static std::vector<uint8_t> packet_body(uint8_t stream_id) {
+  mabur::sw::SwHeader h;
+  h.sid = stream_id;
+  h.symbol_size = 18;
+  std::vector<uint8_t> out;
+  mabur::sw::pack_header(out, h);
+  out.resize(out.size() + h.symbol_size, 0xAB);
+  return out;
+}
+
+TEST(crc_failed_probe_and_msp_bodies_are_counted_not_delivered) {
+  // A packet has no checksum of its own, so nothing reads a damaged one.
   Aggregator agg(vec_layers(), 512, 2);
-  int probes = 0;
+  int probes = 0, msps = 0;
   agg.set_probe_sink([&](uint8_t, const mabur::node::RxBody&) { ++probes; });
+  agg.set_msp_sink([&](const uint8_t*, size_t, uint64_t) { ++msps; });
   agg.on_rx_body(msg(0, 10, false, probe_body_fixture(5)));
-  CHECK(probes == 1);
-  CHECK(agg.card(0).crc_fail == 1);
+  agg.on_rx_body(msg(0, 11, false, packet_body(mabur::kMspStreamId)));
+  CHECK(probes == 0);
+  CHECK(msps == 0);
+  CHECK(agg.card(0).crc_fail == 2);
+  agg.on_rx_body(msg(0, 12, true, packet_body(mabur::kMspStreamId)));
+  CHECK(msps == 1);
 }
 
 // The drone's chip numbers every injected frame from ONE hardware seq
@@ -601,21 +616,11 @@ TEST(msp_body_classified_into_msp_class) {
 // statistically homogeneous and pooling both beats either stream alone,
 // while msp/ctrl are excluded (their mix ratio drifts with rung/shed state).
 
-// Minimal SBI body carrying a chosen stream_id. blocks_per_body = 1 so one
-// add() yields exactly one body.
-static std::vector<uint8_t> sbi_body(uint8_t stream_id) {
-  const int block_payload = 32;
-  mabur::SbiPacker packer(block_payload, 1, stream_id);
-  std::vector<uint8_t> env(static_cast<size_t>(block_payload), 0xAB);
-  auto out = packer.add(env.data(), env.size());
-  REQUIRE(out.size() == 1);
-  return out[0];
-}
 
 TEST(rf_pool_folds_base_and_enh) {
   Aggregator agg(vec_layers(), 4096, 1);
-  agg.on_rx_body(msg(0, 1, true, sbi_body(0)));
-  agg.on_rx_body(msg(0, 2, true, sbi_body(1)));
+  agg.on_rx_body(msg(0, 1, true, packet_body(0)));
+  agg.on_rx_body(msg(0, 2, true, packet_body(1)));
   const auto& c = agg.card(0);
   CHECK(c.rf_pool.frames == 2);
   CHECK(c.cls[int(RfClass::S0)].frames == 1);
@@ -637,7 +642,7 @@ TEST(rf_pool_evm_skips_unsampled_chains) {
   // 0 and INT8_MIN are "not a sample" (fold_evm); folding them would peg the
   // EMA at an impossible value. Pool must inherit that, not average zeros.
   Aggregator agg(vec_layers(), 4096, 1);
-  auto m = msg(0, 1, true, sbi_body(1));
+  auto m = msg(0, 1, true, packet_body(1));
   m.evm[0] = -30;
   m.evm[1] = 0;  // not sampled
   agg.on_rx_body(m);
@@ -649,8 +654,8 @@ TEST(rf_pool_evm_skips_unsampled_chains) {
 
 TEST(rf_pool_excludes_msp_and_ctrl) {
   Aggregator agg(vec_layers(), 4096, 1);
-  agg.on_rx_body(msg(0, 1, true, sbi_body(0)));                  // base: counts
-  agg.on_rx_body(msg(0, 2, true, sbi_body(mabur::kMspStreamId)));  // msp
+  agg.on_rx_body(msg(0, 1, true, packet_body(0)));                  // base: counts
+  agg.on_rx_body(msg(0, 2, true, packet_body(mabur::kMspStreamId)));  // msp
   agg.on_rx_body(msg(0, 3, true, disc_ack_fixture_wire()));      // ctrl
   const auto& c = agg.card(0);
   CHECK(c.rf_pool.frames == 1);
@@ -664,7 +669,7 @@ TEST(rf_pool_with_no_enh_equals_the_base_series) {
   // "enh unavailable -> base only" needs no fallback branch: with no enh
   // frames the pool simply contains the base samples.
   Aggregator agg(vec_layers(), 4096, 1);
-  for (uint16_t i = 1; i <= 5; ++i) agg.on_rx_body(msg(0, i, true, sbi_body(0)));
+  for (uint16_t i = 1; i <= 5; ++i) agg.on_rx_body(msg(0, i, true, packet_body(0)));
   const auto& c = agg.card(0);
   CHECK(c.rf_pool.frames == c.cls[int(RfClass::S0)].frames);
   CHECK(c.rf_pool.snr_ema == c.cls[int(RfClass::S0)].snr_ema);
@@ -679,7 +684,7 @@ TEST(rc_frame_in_sequence_advances_video_seq_accounting) {
   auto ack = disc_ack_fixture_wire();
   Aggregator agg(vec_layers(), 512, 1);
   agg.set_rc_sink([&](uint8_t, const std::vector<uint8_t>&, uint64_t){});
-  std::vector<uint8_t> junk(20, 0);  // not SBI, not RC -> misroutes as "video"
+  std::vector<uint8_t> junk(20, 0);  // not a packet, not RC -> misroutes as "video"
   agg.on_rx_body(msg(0, 10, true, junk));    // video-ish body, seq 10
   agg.on_rx_body(msg(0, 11, true, ack));     // RC frame, next hw seq
   agg.on_rx_body(msg(0, 12, true, junk));    // next video-ish body, seq 12
@@ -693,7 +698,7 @@ TEST(rc_frame_in_sequence_advances_video_seq_accounting) {
 
 TEST(crc_clean_unparseable_body_gets_no_class) {
   Aggregator agg(vec_layers(), 512, 1);
-  std::vector<uint8_t> junk(20, 0);   // not SBI, not RC -> misroutes, still counted
+  std::vector<uint8_t> junk(20, 0);   // not a packet, not RC -> misroutes, still counted
   agg.on_rx_body(msg(0, 1, true, junk));
   const CardTrack& c = agg.card(0);
   CHECK(c.frames == 1);
@@ -716,7 +721,7 @@ TEST(rx_mcs_reaches_decoder_boundary) {
   agg.decoder().mark_transition(1, 4, 1000);
   CHECK(agg.decoder().last_boundary_close_ms(1) < 0);
 
-  mabur::UepEncoder enc(vec_layers(), /*flush_ms=*/1'000'000'000ULL);
+  mabur::UepEncoder enc(vec_layers());
   std::vector<uint8_t> unit(10, 0xAB);  // payload content is irrelevant here
   auto bodies = enc.add_frame(/*stream_id=*/1, unit.data(), unit.size(), 1000);
   REQUIRE(!bodies.empty());

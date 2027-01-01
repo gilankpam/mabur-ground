@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "body_gen.h"
@@ -11,7 +12,7 @@
 #include "mabur/config_params.h"
 #include "mabur/msp_dp.h"
 #include "mabur/msp_source.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "mtest.h"
 #include "osd_source.h"
 #include "spotter.h"
@@ -64,7 +65,7 @@ std::vector<uint8_t> osd_blob(const std::string& text) {
   return s;
 }
 // The drone's MSP path for one screen: MspSource (defaults 1312/16 == the
-// bundle's [msp]) -> SBI/FEC bodies stamped at mono_us.
+// bundle's [msp]) -> FEC bodies stamped at mono_us.
 std::vector<mabur::node::RxBody> msp_bodies(const std::string& text, uint64_t mono_us) {
   std::vector<mabur::node::RxBody> out;
   mabur::MspSource src(mabur::MspSourceCfg{}, [&](const uint8_t* b, size_t n) {
@@ -135,13 +136,8 @@ TEST(trunc_base_counts_sid0_truncations) {
   };
   Spotter g(cfg(), 136, 40, {}, io, {});
   uint64_t t = 0;
-  // A payload bigger than gen_layers()'s window (128 symbols) so most of the
-  // frame spends repair credit continuously (frame_hold_syms only holds the
-  // last few symbols to the frame end) -- a default-size AU fits the window
-  // whole, so every drop_every lands on either an all-source or an
-  // all-repair body, which a frame-end batch sized for exactly the frame it
-  // covers always survives alone.
-  for (auto& b : gen_bodies(/*aus=*/600, /*dt_ms=*/16.0, /*drop_every=*/3,
+  // Every second body gone: more than the frames' repairs make up for.
+  for (auto& b : gen_bodies(/*aus=*/600, /*dt_ms=*/16.0, /*drop_every=*/2,
                             /*payload_bytes=*/45000)) {
     t = b.mono_us;
     rx(g, b);
@@ -236,7 +232,7 @@ TEST(spotter_mcs_is_base_stream_rx_mcs) {
   CHECK(g.stats().in.op.mcs == -1);                          // nothing heard yet
   uint64_t t = 1'000'000;
   for (auto b : gen_bodies(20, 16.0, 0)) {
-    const int sid = mabur::sbi_peek_stream_id(b.body.data(), b.body.size());
+    const int sid = mabur::sw::peek_sid(b.body.data(), b.body.size());
     b.mcs = sid == 0 ? 4 : 7;                          // enh at a different rate
     b.mono_us += t;
     rx(g, b);
@@ -245,7 +241,7 @@ TEST(spotter_mcs_is_base_stream_rx_mcs) {
   auto bodies = gen_bodies(2, 16.0, 0);
   mabur::node::RxBody base;
   for (auto& b : bodies)
-    if (mabur::sbi_peek_stream_id(b.body.data(), b.body.size()) == 0) base = b;
+    if (mabur::sw::peek_sid(b.body.data(), b.body.size()) == 0) base = b;
   base.mcs = 2; base.crc_ok = false;                   // corrupt: ignored
   rx(g, base);
   CHECK(g.stats().in.op.mcs == 4);
@@ -366,11 +362,13 @@ struct SpotRig {
   std::unique_ptr<Spotter> g;
   uint64_t t = 1'000'000;
   int aus = 0;
-  explicit SpotRig(uint8_t start = 40) {
+  std::vector<std::string> lines;
+  explicit SpotRig(uint8_t start = 40, bool relay = false) {
     c.radio.channels = {40, 64, 112, 144};
-    card.ch = start; card.width_mhz = 40;
+    card.ch = start; card.width_mhz = 40; card.relay = relay;
     EngineIo io;
     io.on_au = [this](Au&&) { ++aus; };
+    io.on_log = [this](const std::string& l) { lines.push_back(l); };
     g = std::make_unique<Spotter>(c, start, 40, std::vector<maburgs::LinkCard*>{&card}, io, Spotter::Opts{});
   }
   SpotRig(const SpotRig&) = delete;
@@ -475,6 +473,30 @@ TEST(spotter_retune_is_retried_until_the_card_takes_it) {
   r.card.retune_ok = true;
   r.ticks(1);
   CHECK(r.card.ch == 64);
+}
+
+// An enhance frame that lost more than its repairs is given up as soon as the
+// packets after it prove it -- but not on a relay card, which hands its
+// packets over later than the loss record waits: there the gap timeout
+// decides.
+TEST(spotter_reads_loss_from_the_send_order_except_on_a_relay) {
+  const auto aus_at_80ms = [](bool relay) {
+    SpotRig r(40, relay);
+    bool first = true;
+    for (auto b : gen_bodies(6, 16.0, 0)) {
+      if (b.mono_us == 48'000 && !std::exchange(first, false)) continue;   // AU 3 (enhance) keeps one packet
+      b.mono_us += r.t;
+      b.rx_channel = 40;
+      rx(*r.g, b);
+      r.g->tick(b.mono_us);
+    }
+    int said = 0;
+    for (const auto& l : r.lines) said += l.find("link.exact_loss") != std::string::npos;
+    CHECK(said == (relay ? 1 : 0));
+    return r.aus;
+  };
+  CHECK(aus_at_80ms(false) == 6);
+  CHECK(aus_at_80ms(true) == 3);
 }
 
 TEST(spotter_relay_style_card_dwell_counts_from_ready) {

@@ -9,6 +9,7 @@
 // Members carry no trailing underscore, unlike the rest of the repo: the
 // methods' statements name them plainly, the way the daemon's loop names its
 // own locals.
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -30,12 +31,9 @@
 #include "link_card.h"
 #include "link_health.h"
 #include "mabur/cal_proto.h"
-#include "mabur/frag.h"
 #include "mabur/nack_tracker.h"
 #include "mabur/node.h"
 #include "mabur/rc_proto.h"
-#include "mabur/sw_encoder.h"
-#include "mabur/sw_wire.h"
 #include "mabur/uep_encoder.h"
 #include "mav_tunnel.h"
 #include "msp_sink.h"
@@ -73,6 +71,9 @@ class GsCore {
   void begin_pass(uint64_t pass_ms);  // after the host's card lifecycle and LinkCard::tick
   void on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us);
   void tick(uint64_t drained_ms, bool dump_now);  // drained_ms: the clock re-read after the drain
+  const FrameLedger& ledger() const { return agg.ledger(); }
+  // The settings in effect: the host's, less what the cards rule out (loss_rules_for).
+  const Config& config() const { return cfg; }
   // Only when the exporter will emit: it takes the NACK and latency windows.
   void fill_stats(StatsInput& sin, uint64_t drained_ms);
   void shutdown();  // before the cards are stopped
@@ -212,27 +213,22 @@ class GsCore {
   // owned, like the decoder it reads. nack_interval_t0 = previous sideport
   // export, for link.nack.fill_pps.
   mabur::NackTracker nack{cfg.link.nack};
+  uint64_t batch_us_ = 0;          // the clock read after this turn's drain, 0 = no body this turn
+  uint64_t dead_cur[2] = {0, 0};   // dead frames heard at the commanded rate, per layer
+  uint64_t base_dead_seen = 0;     // dead_cur[0] at the last ladder step
+  uint64_t enh_lost_seen = 0;   // fstream.enh_lost() at the last ladder step
+  bool base_loss_seen = false;  // base residual loss was standing at that step
+  // events.log (gs_host.h `event`)
+  void log_event_counters(uint64_t t_ms);
+  int air_mcs = -1;             // MCS of the newest video body
+  std::array<uint64_t, 5> ev_frames{};
+  std::array<uint64_t, 6> ev_nack{};
   bool nack_on = cfg.link.nack.enable;  // live: the link.nack.enable hook flips it
   // The vtx nonce the NACK counter belongs to. The drone accepts counter >
   // last under one vtx nonce and starts over only on a new one, so the GS
   // restarts its counter exactly there -- not on a frame_wire edge.
   uint32_t nack_vtx_seen = 0;
   uint64_t nack_interval_t0 = 0;
-  // Tail-trigger geometry: the tail trigger maps fragment k of
-  // the newest frame to wire seq seq_at_max + (k - max_idx), which holds
-  // only while one sid-0 fragment == one FEC source symbol. Mirror the
-  // drone's UepEncoder layer: fragments are cut to usable = max_packet_size
-  // - Fragmenter::kHdrLen, so a full fragment (usable + kHdrLen bytes)
-  // fills the symbol's packet space exactly and no second packet can join
-  // it; a frame's short last fragment is sealed alone by the frame-end
-  // flush. If that ever stops holding, keep the gap trigger only.
-  const mabur::SwConfig nack_sw0{cfg.fec.symbol_size[0]};
-  const int nack_usable0 =
-      nack_sw0.max_packet_size() - static_cast<int>(mabur::Fragmenter::kHdrLen);
-  const bool nack_tail_ok =
-      nack_usable0 > 0 &&
-      nack_usable0 + static_cast<int>(mabur::Fragmenter::kHdrLen) ==
-          nack_sw0.max_packet_size();
   // Declared ahead of the FrameStream below: ChannelCore needs it, and
   // the end-of-AU callback calls chan.note_au_end().
   maburgs::VrxController vrx;
@@ -273,14 +269,6 @@ class GsCore {
   uint32_t cur_au_pts = 0;
   uint8_t cur_au_sid = 0;
 
-  // Probe stream: scored by ProbeTrack against
-  // the enh AU count; the ENH layer's geometry gives bpb/block_payload, so
-  // the same array the Aggregator was built from decides how a probe body
-  // is parsed. Core-thread-owned like every other window in this loop.
-  const mabur::UepLayerCfg probe_layer = cfg.uep_layers()[1];  // ENH layer geometry
-  const int probe_bpb = probe_layer.blocks_per_body;
-  const int probe_block_payload =
-      static_cast<int>(mabur::sw::kSwHeaderLen) + probe_layer.fec.symbol_size;
   // Per-card SNR validity (CardCaps::snr_ok): false on the CPE510 relay,
   // whose "SNR" is RSSI above a calibrated noise floor, never a real
   // measurement. A member, not a constructor local: more than the
@@ -289,8 +277,7 @@ class GsCore {
   // Ladder input: every window/tracker feeding
   // LinkHealth lives in LinkHealthAssembler (gs/src/link_health.h), shared
   // with the web spotter. The hop verdict's own s1 loss window is ChannelCore's.
-  maburgs::LinkHealthAssembler lha{
-      maburgs::LinkHealthCfg{n_cards, probe_bpb, probe_block_payload, snr_ok}};
+  maburgs::LinkHealthAssembler lha{maburgs::LinkHealthCfg{n_cards, snr_ok}};
 
   // Video tail: FrameStream reassembles whole frames from the raw FRAG
   // fragments the decoder emits; whole access units leave through

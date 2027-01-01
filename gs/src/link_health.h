@@ -36,8 +36,6 @@ namespace maburgs {
 
 struct LinkHealthCfg {
   int n_cards = 1;
-  int probe_bpb = 4;             // cfg.uep_layers()[1].blocks_per_body
-  int probe_block_payload = 0;   // kSwHeaderLen + uep_layers()[1].fec.symbol_size
   std::vector<bool> snr_ok;      // per card; empty = all true
 };
 
@@ -58,7 +56,7 @@ class LinkHealthAssembler {
 
   // FrameStream begin_frame: one probe expectation per video AU.
   void on_au_begin(uint8_t sid, uint16_t frame_id, double now_ms);
-  // Aggregator probe sink (SBI stream 5), minus the slotter's
+  // Aggregator probe sink (stream id 5), minus the slotter's
   // on_probe_tail() release, which stays with the caller.
   void on_probe_body(uint8_t card, const mabur::node::RxBody& m);
 
@@ -95,10 +93,9 @@ class LinkHealthAssembler {
   }
 
   LinkHealthCfg cfg_;
-  // Probe stream: scored by ProbeTrack against
-  // the enh AU count; the ENH layer's geometry gives bpb/block_payload, so
-  // the same array the Aggregator was built from decides how a probe body
-  // is parsed. Core-thread-owned like every other window in this loop.
+  // Probe stream: scored by ProbeTrack against the AU count; a probe body
+  // is the size of a full video packet. Core-thread-owned like
+  // every other window in this loop.
   ProbeTrack probe_track_;
   S1LossWindow probe_loss_;  // union, commanded profile
   std::vector<S1LossWindow> probe_card_loss_;

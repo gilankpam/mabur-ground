@@ -20,7 +20,7 @@ namespace maburgs {
 // Record format is LOCKED (tests/test_probe_log.cpp depends on the exact
 // byte layout):
 //
-//   probelog 3 bpb=<bpb>                                     # once, first line
+//   probelog 3 bpb=1                                         # first line
 //   <t_ms> <seq> <mcs> <bw> <enh_fid> <blocks_ok> <card_mask> <snr0> <snr1>
 //     <evm0> <evm1> <first_ms>                               # one row per finalized body
 //
@@ -30,9 +30,9 @@ namespace maburgs {
 // profile byte -- right after mcs, so 20/3 and 40/3 do not pool.
 // flightreport.py reads all three.
 //
-// bpb (blocks-per-body) is the probe stream's block count, echoed in the
-// header so a row's blocks_ok is self-describing without cross-referencing
-// the live config. enh_fid is the join key back to the base-stream's own
+// A probe packet is one FEC block, so bpb is 1 and blocks_ok is 0 or 1. Older
+// files carry other counts, and can change it mid-file: there a row's
+// blocks_ok is out of the bpb of the last header above it. enh_fid is the join key back to the base-stream's own
 // per-au log (`au.log`, see gs/src/au_log.h): the
 // probe stream carries no frame id of its own, so a row correlates to
 // video by the enhancement-layer frame id it rode alongside. card_mask is
@@ -54,14 +54,14 @@ class ProbeLog {
  public:
   // dir is the session directory (DebugSession::dir()); the file is always
   // "probe.log" inside it.
-  ProbeLog(LogWriter& w, const std::string& dir, int bpb);
+  ProbeLog(LogWriter& w, const std::string& dir);
 
   ProbeLog(const ProbeLog&) = delete;
   ProbeLog& operator=(const ProbeLog&) = delete;
 
   bool ok() const { return s_ != LogWriter::kBadStream; }
   // Session rotation: same file name under a new session directory.
-  void rotate(const std::string& dir) { w_.reopen(s_, dir); }
+  void rotate(const std::string& dir);
   const std::string& path() const { return w_.path(s_); }
 
   void row(double t_ms, uint32_t seq, int mcs, int bw, uint16_t enh_fid,

@@ -90,7 +90,9 @@ std::optional<VrxController::Out> VrxController::step(double now_ms,
     last_keepalive_ms_ = now_ms;
     return Out{mabur::rc::pack_disc(rz_.beacon(now_ms), cfg_.key), true};
   }
-  if (now_ms - last_fb_ms_ < cfg_.feedback_ms) return std::nullopt;
+  // 10 ms floor: the loss windows and the starvation gate need some traffic.
+  if (now_ms - last_fb_ms_ < (health.decide_now ? std::min(10, cfg_.feedback_ms) : cfg_.feedback_ms))
+    return std::nullopt;
   last_fb_ms_ = now_ms;
 
   if (cfg_.pin_mcs < 0) {

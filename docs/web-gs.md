@@ -1338,8 +1338,7 @@ The flight controller's MSP DisplayPort OSD is drawn over the video in both
 modes. It is receive-only, so Spotter's no-send guarantee is untouched, and
 it does not wait for the GS session. The path is `maburgs`'s: the GS core
 (`GsCore::msp_start`) and `Spotter` feed
-stream-id 4 bodies to the same `maburgs::MspSink` (SBI unpack + sliding-
-window FEC). `symbol_size`/`window` come from the embedded config's `[msp]`
+stream-id 4 bodies to the same `maburgs::MspSink` (sliding-window FEC). `symbol_size`/`window` come from the embedded config's `[msp]`
 and must match the drone. `[msp] enable = false` turns it off, and
 `[msp.out]` is ignored (there is no UDP here). Neither engine holds a
 screen: each hands out one whole MSP DisplayPort snapshot per `EngineIo::on_msp`
@@ -1680,9 +1679,8 @@ mode, `GsCore::begin_pass`), `on_rx` per body with the batch's drain stamp,
 page uses (`phase_lock`, `phase_driver`, `osd_source`) and links
 `mabur_gs_core`, where the engines live; the WASM page build (`web/CMakeLists.txt`'s `webgs_core`)
 compiles `gs/engine_sources.cmake`'s `MABUR_GS_ENGINE_SOURCES` (the core list,
-the radio files and only the receive + control subset of `mabur_common`), never `fec_worker` /
-`sw_encoder` / `uep_encoder`, which call `pthread_setaffinity_np` and do not
-build under Emscripten. The dot11 frame-building/parsing pure functions
+the radio files and only the receive + control subset of `mabur_common`), never `sw_encoder` /
+`uep_encoder`, the drone's half. The dot11 frame-building/parsing pure functions
 (`build_control_frame`, foreign-SA drop, CRC-fail pass-through) live in
 `gs/src/dot11.{h,cpp}`, shared with `RadioFrontend` the same way.
 

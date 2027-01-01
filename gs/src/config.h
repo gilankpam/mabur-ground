@@ -1,5 +1,4 @@
 #pragma once
-#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -8,7 +7,6 @@
 #include "ladder_controller.h"
 #include "mabur/channel_set.h"
 #include "mabur/link_key.h"
-#include "mabur/uep_encoder.h"
 #include "mabur/nack_tracker.h"
 
 namespace maburgs {
@@ -64,8 +62,8 @@ struct HopVerdictCfg {
   double recovered_x = 3.0;
   // Floor on the recovered-symbols impaired term: fewer recovered symbols
   // than this never mark a window impaired, whatever the trailing mean.
-  // 0 disables. Bench session 0232: 97 % of recovered-only
-  // impaired windows at <= 3 % loss had 1-8 recovered.
+  // Each recovered packet counts 4 (hop_recovered). 0 disables. Bench session 0232: 97 % of
+  // recovered-only impaired windows at <= 3 % loss had 1-8 recovered.
   int recovered_min = 8;
   int weak_rssi_dbm = -78;
   int weak_snr_db = 12;
@@ -146,19 +144,6 @@ struct RadioCfg {
   ScanCfg scan;
 };
 
-/// FEC configuration: sliding-window decoder parameters.
-struct FecCfg {
-  // Per-layer symbol size (stream 0..1); must match the drone's fec config
-  // layer-for-layer or that layer's SBI framing misparses on the receive
-  // side: subblocks_failed (sbf) climbs for that layer, or — if the
-  // mismatched stride exceeds the body region — bodies increments while
-  // symbols_in (si) stays frozen at 0. Not silent, but not bad_cfg either;
-  // symbols never reach the sliding-window decoder to be flagged there.
-  // JSON: scalar fans out, or 2-array.
-  std::array<int, 2> symbol_size = {64, 64};
-  int seq_horizon = 512;
-};
-
 /// Link-layer configuration: feedback rate, keepalive.
 struct LinkCfg {
   int feedback_ms = 100;
@@ -168,22 +153,23 @@ struct LinkCfg {
   // lands in the drone's inter-AU idle instead of killing the next PPDU on
   // both RX cards. Max hold before sending anyway; 0 disables.
   int rcf_slot_hold_ms = 30;
-  // ArrivalTracker guard, symbols: a seq is booked missing -- and shows as
-  // link.pre_fec_loss, the OSD's LOSS row and the ladder's util input -- once
-  // a later seq arrives this far ahead of it; a symbol heard after that
-  // counts `late` and is never un-booked. The drone's parallel USB TX pool
-  // (tx_threads x 3-frame URBs, ~12 bodies = 48 symbols in flight) reorders
-  // bodies on air, so the old 32 (one FEC window) booked ~1 % of every burst
-  // as missing-then-late on a bench with 0.008 % real loss. Bench sweep at
-  // rung 5 (OSD pre-FEC loss / arr_late per s): 64 -> 0.67 % / 47,
-  // 96 -> 0.23 % / 16, 128 -> 0.09 % / 5, 192 -> 0.02 % / 0.2, real repairs
-  // flat at 0.1-0.6/s throughout. Cost of a bigger guard is booking delay on the
-  // ladder's util input: 192 symbols is ~60 ms at rung 5, ~165 ms at rung 0,
-  // both under the feedback period + probation.
-  int arrival_guard_syms = 192;
   // Software NACK, base layer (docs/fec-nack.md). Optional
-  // [link.nack]: absent = off. lookback < fec.seq_horizon (checked).
+  // [link.nack]: absent = off.
   mabur::NackCfg nack;
+  // The loss rules: these three and video.enh_skip_ms. With a relay card the
+  // core runs without them, whatever they say here (loss_rules_for, rx_path.h).
+  //
+  // A lost enhance frame steps the ladder down when the player gives it up,
+  // not when its packets pass the decoder's horizon. Without exact_loss it
+  // needs video.enh_skip_ms.
+  bool enh_lost_demote = true;
+  // Decide on a lost frame at once instead of at the next feedback period.
+  // The command still waits for its slot (rcf_slot.h).
+  bool decide_on_loss = true;
+  // Loss is read from the send order (FrameLedger): quick skip of a dead
+  // enhance frame, a re-send request the moment a base frame is dead, and
+  // dead frames as the ladder's loss, each without a wait.
+  bool exact_loss = true;
   // Static-link mode: when static_mcs >= 0 the adaptive controller is
   // bypassed entirely and every RCF commands exactly this MCS/FEC overhead
   // (HT, 20 MHz). Rendezvous/keep-alive/failsafe machinery is unaffected.
@@ -205,9 +191,8 @@ struct LinkCfg {
   // (post-`max_mcs` filter) plus the util/timing thresholds LadderController
   // decides on. Default ladder is the static feasibility floor — rung 0 is
   // the failsafe every controller starts and falls back to. mcs6 rides ov
-  // 0.5, i.e. cmd-value 0.25 (not the originally designed 0.15): with bpb=4
-  // a dead body is a 4-symbol cluster, and 0.15 leaves the s3 window unable
-  // to absorb two dead bodies — see
+  // 0.5, i.e. cmd-value 0.25 (not the originally designed 0.15), which a
+  // bench run found too thin — see
   // docs/findings/2026-07-27-mcs6-bench-anomaly.md ov0.25 experiment.
   // Values are actual-air overhead (airtime-balance-uep, global rule:
   // every cmd-value default this migration touches x2) — {0,1.0}->{0,2.0},
@@ -245,6 +230,9 @@ struct VideoCfg {
   // 500 ms stall-reset backstop; the config range enforces that.
   int frame_gap_timeout_max_ms = 150;
   int frame_lookahead = 8;
+  // Give a holed enhance frame up this long after a later frame starts
+  // arriving, instead of after the gap timeout. 0 = off.
+  int enh_skip_ms = 8;
 };
 
 /// MSP DisplayPort OSD side-channel output: whole reassembled snapshots go
@@ -314,10 +302,9 @@ struct MavlinkCfg {
   int port = 14550;                 // MAVLink's conventional GCS port
 };
 
-/// Ground station configuration: radio, FEC, link, video reassembly, AU ring, MSP OSD.
+/// Ground station configuration: radio, link, video reassembly, AU ring, MSP OSD.
 struct Config {
   RadioCfg radio;
-  FecCfg fec;
   LinkCfg link;
   VideoCfg video;
   MspCfg msp;
@@ -327,9 +314,10 @@ struct Config {
   HopCfg hop;
   MavlinkCfg mavlink;
 
-  /// Builds decoder configuration with per-stream RS and UEP overhead
-  /// (2 streams since the airtime-balance-uep fold-in).
-  std::array<mabur::UepLayerCfg, 2> uep_layers() const;
+  /// Settings the file still carries but nothing reads: they count FEC
+  /// blocks, and those limits are fixed (block_limits.h). Dotted
+  /// names in file order; main() prints them once.
+  std::vector<std::string> ignored_keys;
 };
 
 /// One radio/width validation failure: `field` and `why` exactly as
@@ -352,8 +340,9 @@ uint8_t derived_width(const LinkCfg& link);
 std::string derived_width_reason(const LinkCfg& link);
 
 /// Loads configuration from a TOML file (MABUR_GS_BUNDLE_DIR/maburgs.default.toml).
-/// Fail-fast: missing keys use struct defaults; unknown keys, out-of-range values,
-/// or missing file throw std::runtime_error("config: <file>:<line>: <field>: <why>").
+/// Fail-fast: missing keys use struct defaults; unknown keys (Config::ignored_keys
+/// excepted), out-of-range values, or missing file throw
+/// std::runtime_error("config: <file>:<line>: <field>: <why>").
 ///
 /// `defaulted`, when non-null, receives "dotted.key=value" for every known
 /// key the file did not set. main() prints it once at startup so a

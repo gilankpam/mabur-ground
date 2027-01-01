@@ -312,4 +312,22 @@ TEST(expected_in_window_counts_window_only) {
   CHECK(w.expected_in_window(2000.0) == 0);   // everything aged out
 }
 
+TEST(adds_at_one_timestamp_share_an_entry) {
+  // The core loop turns several times per millisecond of its clock; the
+  // window must not grow with the turn rate, and must read the same.
+  S1LossWindow lw(500);
+  lw.add(0, 0, 0.0);
+  uint64_t exp = 0, arr = 0;
+  for (int ms = 1; ms <= 100; ++ms)
+    for (int turn = 0; turn < 8; ++turn) {
+      exp += 2;
+      arr += turn == 0 ? 1 : 2;
+      lw.add(exp, arr, ms);
+    }
+  CHECK(lw.size() == 100);
+  CHECK(lw.expected_in_window(100.0) == 1600);
+  CHECK(approx_eq(lw.sample(100.0).loss, 100.0 / 1600.0));
+  CHECK(lw.expected_in_window(550.0) == 51 * 16);   // entries still age out one by one
+}
+
 MTEST_MAIN

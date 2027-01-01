@@ -7,6 +7,7 @@ set(MABUR_GS_CORE_SOURCES
   ${CMAKE_CURRENT_LIST_DIR}/src/rx_path.cpp
   ${CMAKE_CURRENT_LIST_DIR}/src/aggregator.cpp
   ${CMAKE_CURRENT_LIST_DIR}/src/frame_stream.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/frame_ledger.cpp
   ${CMAKE_CURRENT_LIST_DIR}/src/slice_assembler.cpp
   ${CMAKE_CURRENT_LIST_DIR}/src/config.cpp
   ${CMAKE_CURRENT_LIST_DIR}/src/vrx_controller.cpp

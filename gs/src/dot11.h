@@ -45,8 +45,8 @@ enum class RxVerdict { Body, Short, Foreign };
 
 // dot11 frame (radiotap already stripped) -> RxBody. Foreign = CRC-good
 // with a non-canonical SA (never reaches the queue: it polluted per-card
-// EMAs and the seq-loss walk). CRC-failed frames pass -- their intact SBI
-// sub-blocks are salvageable. Fills body/mac_seq/mcs/crc_ok/rssi/snr/evm/
+// EMAs and the seq-loss walk). CRC-failed frames pass -- they are counted,
+// never decoded. Fills body/mac_seq/mcs/crc_ok/rssi/snr/evm/
 // phy_valid/tsfl; card_id, mono_us and rx_channel are the caller's.
 RxVerdict fill_rx_body(const uint8_t* dot11, size_t len, const RxMeta& meta,
                        mabur::node::RxBody& out);

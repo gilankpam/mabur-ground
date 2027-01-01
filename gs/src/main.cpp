@@ -40,6 +40,7 @@
 #include "gs_host.h"
 #include "ladder_residual.h"
 #include "log_writer.h"
+#include "strf.h"
 #ifdef MABUR_LOSS_SIM
 #include "loss_control.h"
 #endif
@@ -188,10 +189,6 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // ladder has a 40 MHz rung (adaptive) or static_bw is 40 (fixed), else
   // 20. There is no radio.width key any more to disagree with this.
   const uint8_t rx_width = maburgs::derived_width(cfg.link);
-
-  std::fprintf(stderr, "fec: symbol_size=[%d,%d] seq_horizon=%d\n",
-               cfg.fec.symbol_size[0], cfg.fec.symbol_size[1],
-               cfg.fec.seq_horizon);
 
   // Ladder feasibility log: one line per effective (post-max_mcs-filter)
   // rung, so a boot log alone tells you whether the configured ladder can
@@ -399,6 +396,10 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // and every retired writer reaches the disk -- after they are gone.
   maburgs::LogWriterReaper log_reaper;
   std::unique_ptr<maburgs::LogWriter> log_writer;
+  maburgs::LogWriter::Stream events = maburgs::LogWriter::kBadStream;
+  host.event = [&](const std::string& s) {
+    if (log_writer && events != maburgs::LogWriter::kBadStream) log_writer->line(events, s.data(), s.size());
+  };
   // cal.log: the calibration run's raw record (runs, sweeps, walls,
   // capacity cells, applies). Unlike ctl.log/probe.log/au.log below, this
   // uses its own private LogWriter (cal_log.h) rather than the shared
@@ -586,7 +587,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   // min(probe.rung_offset, top), i.e. 1 on a normal multi-rung ladder, NOT
   // -1. `u` is nan because the gate never leaves Off. `probe_n` is the real
   // count of expected blocks in the window: with link.probe.pin_mcs >= 0
-  // the RCF carries a probe profile, so ProbeTrack books bpb per enh AU and
+  // the RCF carries a probe profile, so ProbeTrack books one packet per enh AU and
   // this is nonzero -- exactly the number the pinned bench runs want. It is
   // 0 only when pin_mcs < 0, where nothing commands a probe profile.
   // au_log (AuLog) is forward-declared above, next to probe_log, so the
@@ -635,10 +636,18 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     }
     ctl_log.emplace(*log_writer, debug.dir(), core.ctl_header());
     logs.ctl = &*ctl_log;
-    probe_log.emplace(*log_writer, debug.dir(), cfg.uep_layers()[1].blocks_per_body);
+    probe_log.emplace(*log_writer, debug.dir());
     logs.probe = &*probe_log;
     fec_log.emplace(*log_writer, debug.dir());
     logs.fec = &*fec_log;
+    // The demote/NACK timeline, headed by the settings in effect.
+    const maburgs::Config& on = core.config();
+    events = log_writer->open(
+        debug.dir(), "events.log",
+        maburgs::strf("eventlog 2 enh_skip_ms=%d enh_lost_demote=%d decide_on_loss=%d exact_loss=%d feedback_ms=%d",
+                      static_cast<int>(on.video.enh_skip_ms), on.link.enh_lost_demote ? 1 : 0,
+                      on.link.decide_on_loss ? 1 : 0, on.link.exact_loss ? 1 : 0,
+                      on.link.feedback_ms));
     // Gated on ring.on() too (not just debug.ok()): with au_ring.enable=false
     // there are never any rows to write, and an emplace here would leave
     // au.log containing only its "# aulog 5" header -- reads as "the
@@ -658,7 +667,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     fec_log.reset();
     au_log.reset();
     scan_log.reset();
-    flight_jsonl = maburgs::LogWriter::kBadStream;
+    flight_jsonl = events = maburgs::LogWriter::kBadStream;
     log_reaper.retire(std::move(log_writer));
   };
   if (debug.ok()) open_debug_logs();
@@ -681,6 +690,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     if (ctl_log) ctl_log->rotate(debug.dir());
     if (probe_log) probe_log->rotate(debug.dir());
     if (fec_log) fec_log->rotate(debug.dir());
+    if (events != maburgs::LogWriter::kBadStream) log_writer->reopen(events, debug.dir());
     if (au_log) au_log->rotate(debug.dir());
     if (scan_log) scan_log->rotate(debug.dir());
     std::fprintf(stderr, "debug-log: new link session: session %s -> %s\n",
@@ -692,7 +702,7 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     const int bp = m.symbol_size + static_cast<int>(mabur::sw::kSwHeaderLen);
     msp_udp = std::make_unique<maburgs::UdpSink>(m.out_host, m.out_port);
     std::fprintf(stderr,
-                 "maburgs: MSP OSD -> udp %s:%d symbol_size=%d window=%d block_payload=%d\n",
+                 "maburgs: MSP OSD -> udp %s:%d symbol_size=%d window=%d packet=%d\n",
                  m.out_host.c_str(), m.out_port, m.symbol_size, m.window, bp);
     core.msp_start(m);
   };
@@ -809,6 +819,14 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
   return 0;
 }
 
+void log_ignored_keys(const maburgs::Config& cfg) {
+  if (cfg.ignored_keys.empty()) return;
+  std::string names;
+  for (const std::string& k : cfg.ignored_keys) names += (names.empty() ? "" : ", ") + k;
+  std::fprintf(stderr, "config: %zu old key(s) ignored, nothing reads them: %s\n",
+               cfg.ignored_keys.size(), names.c_str());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -855,6 +873,7 @@ int main(int argc, char** argv) {
       for (const std::string& d : defaulted)
         std::fprintf(stderr, "  %s\n", d.c_str());
     }
+    log_ignored_keys(cfg);
     if (no_usb && !cfg.radio.auto_scan) {
       std::fprintf(stderr, "error: --no-usb needs radio.cards empty\n");
       return 2;
@@ -887,6 +906,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "error: %s\n", e.what());
     return 2;
   }
+  log_ignored_keys(cfg);
 
   maburgs::FrameFileSource src(in_path, src_opt);
   if (!src.ok()) {
@@ -985,13 +1005,11 @@ int main(int argc, char** argv) {
     const auto st = rx.agg().decoder().stats(s);
     std::fprintf(stderr,
                  "stream %d: bodies=%llu corrupt=%llu sub_fail=%llu "
-                 "salvaged=%llu salvage_only=%llu rec=%llu abn=%llu pkts=%llu "
+                 "rec=%llu abn=%llu pkts=%llu "
                  "delivery=%d%%\n",
                  s, static_cast<unsigned long long>(st.bodies),
                  static_cast<unsigned long long>(st.bodies_corrupt),
                  static_cast<unsigned long long>(st.subblocks_failed),
-                 static_cast<unsigned long long>(st.subblocks_salvaged),
-                 static_cast<unsigned long long>(st.arr_salvage_only),
                  static_cast<unsigned long long>(st.syms_recovered),
                  static_cast<unsigned long long>(st.syms_abandoned),
                  static_cast<unsigned long long>(st.packets_out),

@@ -171,8 +171,9 @@ a one-card GS after `OneCardRetune` has no valid card (`unknown`, no
 `kEvBlocked`).
 
 Link-level inputs: the pre-FEC loss of the worse video layer and the FEC
-recovered-symbol delta (both layers). The loss input is the verdict's own
-pair of 500 ms windows, one per layer (`ChannelCore::s1_hop_loss_` on the
+recovered-symbol delta (both layers), each repaired packet counting 4
+(`hop_recovered()` in `gs/src/hop_verdict.h`). The loss input is the
+verdict's own pair of 500 ms windows, one per layer (`ChannelCore::s1_hop_loss_` on the
 base stream, `enh_hop_loss_` on the enhancement stream), combined by
 `hop_verdict_link_loss()` in `gs/src/hop_blank.h`: the larger valid
 reading, so a jam that hurts the enhancement layer first (UEP gives it the

@@ -124,7 +124,7 @@ def write_bad_backwards_mono(path):
 
 def write_dlog(path, lines):
     """lines: list of (sid, backlog_drops, frame_end, us_per_rep) --
-    written as run.sh's drone log would hold them (drone/src/main.cpp's
+    written as an older drone's log holds them (its
     `maburd fec_worker sid=%d: ...` line), plus unrelated noise lines
     analyze.py's regex must skip."""
     with open(path, 'w') as f:
@@ -215,6 +215,16 @@ def main():
                          sum(fe for _, _, fe, _ in dlog_lines))
     assert drops == expected_drops, (drops, expected_drops)
     assert abs(mean_us - expected_mean_us) < 1e-6, (mean_us, expected_mean_us)
+
+    # A drone that builds its repairs inline logs `maburd fec sid=`, with no
+    # worker queue to drop from.
+    with open(dlog_path, 'w') as f:
+        f.write("maburd stats: fps=60 lp=0 armed=1\n")
+        f.write("maburd fec sid=0: frame_end=10 frame_end_us/rep=40\n")
+        f.write("maburd fec sid=1: frame_end=20 frame_end_us/rep=100\n")
+    drops, mean_us = analyze.parse_dlog(dlog_path)
+    assert drops == 0, drops
+    assert abs(mean_us - (10 * 40 + 20 * 100) / 30) < 1e-6, mean_us
 
     print('✓ fecab test passed!')
 

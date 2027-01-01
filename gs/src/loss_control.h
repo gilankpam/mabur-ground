@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -134,6 +135,29 @@ class LossControl {
     if (tok[0] == "off" || tok[0] == "reset") {
       for (int s = 0; s < LossSim::kStreams; ++s) sim.configure(s, 0.0, 1.0);
       *reply = "ok all streams zero";
+      return true;
+    }
+
+    // fade off | fade p=<pct> ramp= hold= period= on= rep= depth= seed=  (ms)
+    if (tok[0] == "fade") {
+      LossSim::Fade f;
+      for (size_t i = 1; i < tok.size(); ++i) {
+        double v = 0.0;
+        if (tok[i] == "off") f = {};
+        else if (kv(tok[i], "p=", &v)) f.p = v / 100.0;
+        else if (kv(tok[i], "ramp=", &v)) f.ramp_ms = static_cast<int>(v);
+        else if (kv(tok[i], "hold=", &v)) f.hold_ms = static_cast<int>(v);
+        else if (kv(tok[i], "period=", &v)) f.period_ms = static_cast<int>(v);
+        else if (kv(tok[i], "on=", &v)) f.on_ms = static_cast<int>(v);
+        else if (kv(tok[i], "rep=", &v)) f.rep_ms = static_cast<int>(v);
+        else if (kv(tok[i], "depth=", &v)) f.depth = static_cast<int>(v);
+        else if (kv(tok[i], "seed=", &v)) f.seed = static_cast<uint32_t>(v);
+        else { *reply = "err bad token: " + tok[i]; return false; }
+      }
+      if (f.on_ms > 0 && f.rep_ms <= 0) { *reply = "err on= needs rep="; return false; }
+      sim.set_fade(f, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count()));
+      *reply = "ok fade dropped=" + std::to_string(sim.fade_dropped());
       return true;
     }
 

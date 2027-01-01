@@ -192,7 +192,7 @@ static constexpr int kSimSid = 1;
 
 // Every fixture frame forced onto the enh stream, so every body carries sid 1.
 static std::vector<std::vector<uint8_t>> enh_bodies() {
-  mabur::UepEncoder enc(sim_layers(), /*flush_ms=*/1'000'000'000ULL);
+  mabur::UepEncoder enc(sim_layers());
   std::vector<std::vector<uint8_t>> out;
   auto frames = mtest::load_frame_fixture(std::string(MABUR_FIXTURE_DIR) +
                                           "/frame_stream.bin");
@@ -201,7 +201,6 @@ static std::vector<std::vector<uint8_t>> enh_bodies() {
     for (auto& b : enc.add_frame(kSimSid, unit.data(), unit.size(), 0))
       out.push_back(std::move(b.body));
   }
-  for (auto& b : enc.flush_all()) out.push_back(std::move(b.body));
   return out;
 }
 

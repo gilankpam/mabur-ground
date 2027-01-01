@@ -43,15 +43,10 @@ blocked_pct     = 50       # % of time the air is busy with others = channel blo
 #usb_pid = 0
 #index   = 0
 
-[fec]
-symbol_size = 332          # must match the drone
-seq_horizon = 512          # how far back (in symbols) a missing piece can still be repaired
-
 [link]
 key_file               = "/etc/mabur.key"   # pairing key; same file on the drone (docs/deploy.md "Pairing"). Missing = built-in default
 feedback_ms            = 50     # how often link feedback is sent to the drone
 rcf_slot_hold_ms       = 30     # time feedback so it doesn't collide with incoming video; 0 = off
-arrival_guard_syms     = 192    # how late a packet may arrive before it counts as lost
 beacon_keepalive_ms    = 1000   # while linked, re-announce the ground station to the drone this often
 static_mcs             = 2  # -1 = adaptive link; 0..7 pins a fixed MCS (bench testing)
 static_bw              = 40  # width used with static_mcs; 40 here makes the GS's receiver width 40 too
@@ -77,7 +72,6 @@ starved_confirm_ms     = 300    # no video this long = fall to the most robust r
 # trouble earlier than the base layer.
 s3_demote              = true   # step down on enhance-layer loss too
 s3_down_util           = 0.15   # enhance-layer loss level that triggers a step down
-s3_min_syms            = 50     # below this much traffic, a window tells us nothing
 s3_settle_ms           = 300    # ignore this check just after a rung change
 
 static_overhead_base   = 0.5  # FEC overhead with static_mcs only
@@ -137,7 +131,6 @@ enable       = true
 rung_offset  = 1           # probe this many rungs above the current one
 max_util     = 0.05        # loss allowed on the probe (0.05 = none at 60 probes/s)
 clean_bodies = 90          # clean probes needed in a row (1.5 s at 60 fps)
-min_syms     = 16          # keep below 2x the drone's low_power.fps, or disarmed probes never pass
 silence_ms   = 500         # no probe results this long = the probe counts as failed
 pin_mcs      = -1          # -1 = normal; 0..7 always probes this MCS (bench testing)
 

@@ -547,14 +547,9 @@ bool StatsExporter::poll(uint64_t now_ms, const StatsInput& in) {
     fj["stale"] = st.symbols_stale;
     fj["bad_cfg"] = st.symbols_bad_cfg;
     fj["sub_fail"] = st.subblocks_failed;
-    // rx.keep_corrupted: FCS-corrupt bodies the radio delivered
-    // and the CRC16-clean sub-blocks salvaged out of them. Cumulative; diff
-    // across records. flightreport.py's SALVAGE section is the consumer.
+    // rx.keep_corrupted: FCS-corrupt bodies the radio delivered. Cumulative;
+    // diff across records. flightreport.py's SALVAGE section is the consumer.
     fj["corrupt"] = st.bodies_corrupt;
-    fj["salvaged"] = st.subblocks_salvaged;
-    // salvage_only: seqs whose only arrival was a salvaged
-    // sub-block -- salvaged is the bound, this is the value.
-    fj["salvage_only"] = st.arr_salvage_only;
     fj["in_flight"] = st.rows_in_flight;
     link["streams"].push_back(std::move(fj));
   }
@@ -772,6 +767,7 @@ bool StatsExporter::poll(uint64_t now_ms, const StatsInput& in) {
     radio["rx"] = {{"own", t.rx_own}, {"foreign", t.rx_foreign},
                    {"crcfail", t.rx_crcfail}};
     radio["usb_fail"] = t.usb_fail;
+    radio["igi_floor"] = t.igi_floor;
     // Raw rssi 0 on both chains is never a legitimate live reading — it is
     // the wire's all-zero default for "no RC frame ever heard" (deaf radio /
     // pre-DISC). Rendering it as -110.0 dBm would read as plausible signal,

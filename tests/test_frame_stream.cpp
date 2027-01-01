@@ -167,6 +167,93 @@ TEST(skipped_aus_ride_on_the_next_emitted_au) {
   CHECK(cap.evs.size() == 6);            // evicted, never emitted, never re-booked
 }
 
+// Quick skip (enh_skip_ms). sid 0 = base, sid 1 = enhance.
+namespace {
+FrameStreamCfg skip_cfg(uint64_t ms) { FrameStreamCfg c; c.enh_skip_ms = ms; return c; }
+}  // namespace
+
+// 1:4 group with a hole in E1: E1 is given up 8 ms after E2 starts arriving,
+// E2..E4 go with it, the next base plays, and no AU counts as skipped.
+TEST(quick_skip_drops_a_holed_enhance_group) {
+  Capture cap;
+  FrameStream fs(skip_cfg(8), cap.cbs());
+  mabur::Fragmenter fb, fe;
+  std::vector<uint8_t> pay(1000, 0x5A);
+  auto push = [&](uint8_t sid, uint16_t id, uint64_t t, int hole = -1) {
+    auto v = frag_frame(sid ? fe : fb, id, pay);
+    for (size_t i = 0; i < v.size(); ++i)
+      if (static_cast<int>(i) != hole) fs.push_fragment(sid, v[i].data(), v[i].size(), t);
+  };
+  push(0, 0, 0);
+  push(1, 1, 16, 2);                     // E1, one chunk short
+  push(1, 2, 32);
+  fs.poll(39);
+  CHECK(cap.evs.size() == 3);            // B E (0), B (1): still inside the 8 ms
+  fs.poll(40);
+  REQUIRE(cap.evs.size() == 4);
+  CHECK(!cap.evs[3].complete);
+  push(1, 3, 48);
+  push(1, 4, 64);
+  push(0, 5, 80);
+  REQUIRE(cap.evs.size() == 6);          // frames 2..4 never begin
+  CHECK(cap.evs[4].hdr.frame_id == 5);
+  CHECK(cap.evs[5].complete);
+  CHECK(cap.evs[5].lat.skipped_before == 0);
+  CHECK(fs.enh_skipped() == 1);
+  CHECK(fs.enh_group_dropped() == 3);
+  CHECK(fs.enh_lost() == 1);             // the ladder hears of the hit, not its fallout
+}
+
+// A wholly lost enhance frame is proven enhance by the frag sequence: short
+// wait, no skipped AU. A lost base keeps the full wait and is reported.
+TEST(quick_skip_tells_a_lost_enhance_from_a_lost_base) {
+  Capture cap;
+  FrameStream fs(skip_cfg(8), cap.cbs());
+  mabur::Fragmenter fb, fe;
+  std::vector<uint8_t> pay(400, 0x5A);
+  auto push = [&](uint8_t sid, uint16_t id, uint64_t t, bool send = true) {
+    for (auto& p : frag_frame(sid ? fe : fb, id, pay))
+      if (send) fs.push_fragment(sid, p.data(), p.size(), t);
+  };
+  push(0, 0, 0);
+  push(1, 1, 16);
+  push(0, 2, 32);
+  push(1, 3, 48, false);
+  push(0, 4, 64);
+  fs.poll(71);
+  CHECK(cap.evs.size() == 6);
+  fs.poll(72);
+  REQUIRE(cap.evs.size() == 8);
+  CHECK(cap.evs[7].lat.skipped_before == 0);
+  CHECK(fs.enh_lost() == 1);
+  push(1, 5, 80);
+  push(0, 6, 96, false);                 // a base is lost
+  push(1, 7, 112);
+  fs.poll(150);
+  CHECK(cap.evs.size() == 10);
+  fs.poll(162);
+  REQUIRE(cap.evs.size() == 12);
+  CHECK(cap.evs[11].lat.skipped_before == 1);
+}
+
+// A holed base is never skipped early: the NACK needs that time.
+TEST(quick_skip_leaves_a_holed_base_alone) {
+  Capture cap;
+  FrameStream fs(skip_cfg(8), cap.cbs());
+  mabur::Fragmenter fb, fe;
+  std::vector<uint8_t> pay(1000, 0x5A);
+  auto b = frag_frame(fb, 0, pay);
+  for (size_t i = 0; i < b.size(); ++i)
+    if (i != 2) fs.push_fragment(0, b[i].data(), b[i].size(), 0);
+  for (auto& p : frag_frame(fe, 1, pay)) fs.push_fragment(1, p.data(), p.size(), 16);
+  fs.poll(40);
+  CHECK(cap.evs.size() == 1);
+  fs.push_fragment(0, b[2].data(), b[2].size(), 41);
+  REQUIRE(cap.evs.size() == 4);
+  CHECK(cap.evs[1].complete);
+  CHECK(cap.evs[3].complete);
+}
+
 TEST(discontinuity_resets_ordering) {
   Capture cap;
   FrameStream fs({50, 8}, cap.cbs());

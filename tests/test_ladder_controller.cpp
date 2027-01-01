@@ -622,55 +622,68 @@ TEST(noinfo_holds_while_a_probe_is_commanded) {
   CHECK(c.counters().probe_holds == 1);
 }
 
-// Low-power mode (docs/link-adaptation.md "Low-power (disarmed) mode") at
-// the code-default low_power.fps 15 (the bundle ships 30), so the per-AU probe books 15 AU/s x bpb 4 = 30
-// expected symbols in the gate's 500 ms window (bench session 0147 read
-// probe_n 28-32). The original min_syms = 40 floor was sized against 60 fps
-// (120 per window) and made every low-power sample unusable: the gate sat in
-// NoInfo for the whole 115 s pre-arm period and held every promote
-// (`P 9614278 1 clean ... 115446`, the first gate edge of the session,
-// landing the instant the FC armed). The floor must sit under that rate.
-TEST(probe_gate_has_information_at_the_low_power_au_rate) {
-  // The 15 fps feed: 28 expected symbols per window, bodies at 15/s (3 per
-  // 200 ms), so clean_bodies = 90 takes 6 s instead of 1.5 s. Stops at the
-  // first promote (or at `until`).
-  auto feed = [](LadderController& c, double& t, double until) {
+// Low-power mode (docs/link-adaptation.md "Low-power (disarmed) mode") at the
+// code-default low_power.fps 15 (the bundle ships 30): the per-AU probe books
+// 15 AU/s, 7 packets in the gate's 500 ms window. A floor above that holds
+// every promote as NoInfo for the whole disarmed period, so the floor must sit
+// under it; 3 packets are too few to judge.
+TEST(low_power_probes_pass_the_floor) {
+  // Bodies at 15/s (3 per 200 ms), so clean_bodies = 90 takes 6 s instead of
+  // 1.5 s. Stops at the first promote (or at `until`).
+  auto feed = [](LadderController& c, double& t, double until, int packets) {
     uint64_t bodies = g_probe_bodies;
     for (int i = 0; t < until; t += 50, ++i) {
       LinkHealth h = okp(0.0, c.probe_rung(), 0.0);
-      h.probe_expected_syms = 28;
+      h.probe_expected_syms = static_cast<uint64_t>(packets);
       if (i % 4 == 0) bodies += 3;
       h.probe_bodies_total = bodies;
       c.update(h, t);
+      if (i == 0)
+        CHECK(c.probe_gate(t).state ==
+              (packets == 7 ? ProbeGateState::Clean : ProbeGateState::NoInfo));
       if (c.rung() != 0) break;
     }
     g_probe_bodies = bodies;
   };
   {
-    // Revert pin: the old floor holds the promote forever as NoInfo.
     LadderCfg cfg = make_cfg();
-    cfg.probe.min_syms = 40;
-    LadderController c(cfg);
-    double t = 0;
-    feed(c, t, cfg.clean_ms + 10000);
-    CHECK(c.rung() == 0);
-    CHECK(c.probe_gate(t).state == ProbeGateState::NoInfo);
-    CHECK(c.counters().probe_holds == 1);
+    {
+      LadderController c(cfg);
+      double t = 0;
+      feed(c, t, cfg.clean_ms + 10000, 3);
+      CHECK(c.rung() == 0);
+      CHECK(c.probe_gate(t).state == ProbeGateState::NoInfo);
+      CHECK(c.counters().probe_holds == 1);
+    }
+    {
+      LadderController c(cfg);
+      double t = 0;
+      feed(c, t, cfg.clean_ms + 10000, 7);
+      CHECK(c.rung() == 1);
+      CHECK(c.counters().promotes_probed == 1);
+      CHECK(c.counters().probe_holds == 0);
+      // ...and it took the 90-body streak at 15 bodies/s: ~6 s, not 1.5 s.
+      CHECK(t >= 6000.0);
+      CHECK(t < 6000.0 + 500.0);
+    }
   }
+}
+
+// Under the floor an enh window says nothing: even a real enh loss does not
+// demote.
+TEST(enh_floor_is_13_packets) {
   {
-    // Shipped floor: the same feed is a usable Clean sample and the promote
-    // lands once the 90-body streak has accrued at the thin rate.
-    LadderCfg cfg = make_cfg();
-    REQUIRE(cfg.probe.min_syms <= 28);
-    LadderController c(cfg);
-    double t = 0;
-    feed(c, t, cfg.clean_ms + 10000);
-    CHECK(c.rung() == 1);
-    CHECK(c.counters().promotes_probed == 1);
-    CHECK(c.counters().probe_holds == 0);
-    // ...and it took the 90-body streak at 15 bodies/s: ~6 s, not 1.5 s.
-    CHECK(t >= 6000.0);
-    CHECK(t < 6000.0 + 500.0);
+    for (int short_by : {0, 1}) {
+      LadderCfg cfg = make_cfg_noprobe();
+      LadderController c(cfg);
+      double t = 0;
+      promote_to(c, t, 2);
+      t += cfg.probation_ms + cfg.s3_settle_ms + 200;
+      LinkHealth h = ok3(0.0, 0.0, /*s3_resid=*/0.1);
+      h.s3_expected_syms = static_cast<uint64_t>(13 - short_by);
+      c.update(h, t);
+      CHECK(c.rung() == (short_by ? 2 : 1));
+    }
   }
 }
 

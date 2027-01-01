@@ -7,6 +7,7 @@
 #include <utility>
 #include <variant>
 
+#include "block_limits.h"
 #include "cal_log.h"
 #include "card_rows.h"
 #include "ctl_log.h"
@@ -16,7 +17,7 @@
 #include "mabur/cal_mav.h"
 #include "mabur/cal_wire.h"
 #include "mabur/profile.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "probe_log.h"
 #include "rf_labels.h"
 #include "snr_units.h"
@@ -48,7 +49,7 @@ namespace maburgs {
 
 GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<LinkCard*> cards,
                GsHost& gs_host, GsLogs& gs_logs, GsOpts gs_opts)
-    : cfg(config),
+    : cfg(loss_rules_for(config, cards, gs_host.log)),
       host(gs_host),
       logs(gs_logs),
       opts(std::move(gs_opts)),
@@ -99,12 +100,6 @@ GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<Li
                            "warning: radio.tx_card %d but only %d card(s) found; "
                            "falling back to auto-select",
                            cfg.radio.tx_card, n_cards));
-  if (cfg.link.nack.enable && !nack_tail_ok)
-    host.log(maburgs::strf(
-                           "warning: link.nack tail trigger disabled: fec.symbol_size[0]=%d "
-                           "does not carry exactly one fragment per source symbol "
-                           "(gap trigger only)",
-                           cfg.fec.symbol_size[0]));
   rx.set_log(host.log, opts.gaplog);
   agg.set_rc_sink([this](uint8_t card, const std::vector<uint8_t>& f, uint64_t us) {
     rc_sink(card, f, us);
@@ -131,6 +126,14 @@ void GsCore::send_control_frame(const maburgs::SlotFrame& f) {
                            static_cast<unsigned long long>(now_ms - rcf_slot.last_au_ms())));
   }
   const bool ok = fronts[static_cast<size_t>(f.card)]->send_control(f.frame);
+  if (host.event) {
+    const uint64_t t = host.now_ms();
+    const auto type = mabur::rc::frame_type(f.frame.data(), f.frame.size());
+    host.event(maburgs::strf("C %llu %s %llu %d %d %u", static_cast<unsigned long long>(t),
+                             f.stamp_rtt ? "rcf" : type == mabur::rc::T_NACK ? "nack" : "other",
+                             static_cast<unsigned long long>(t > f.offered_ms ? t - f.offered_ms : 0),
+                             f.card, ok ? 1 : 0, static_cast<unsigned>(f.seq)));
+  }
   if (f.stamp_rtt) {
     rtt_est.on_rcf_sent(f.seq, host.now_us());
     uplink.on_rcf_sent(host.now_ms());
@@ -320,7 +323,7 @@ void GsCore::msp_stop() {
   msp_sink.reset();
 }
 
-// Probe stream bodies (SBI stream 5). Same core-thread contract as the MSP
+// Probe stream bodies (stream id 5). Same core-thread contract as the MSP
 // sink: the aggregator calls this from the drain loop below. Every body is
 // scored per-card; ProbeTrack merges the cards into the union the ladder
 // reads. The RF labels are this body's own, not the card's EMA -- a probe
@@ -364,12 +367,6 @@ void GsCore::set_nack(bool on) {
   if (!on) {
     (void)nack.take_window();
     nack_interval_t0 = 0;
-  } else if (!nack_tail_ok) {
-    host.log(maburgs::strf(
-                           "warning: link.nack tail trigger disabled: fec.symbol_size[0]=%d "
-                           "does not carry exactly one fragment per source symbol "
-                           "(gap trigger only)",
-                           cfg.fec.symbol_size[0]));
   }
   nack_on = on;
 }
@@ -446,6 +443,7 @@ void GsCore::begin_pass(uint64_t pass_ms) {
 
 void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   rx.set_batch_drain_us(batch_drain_us);
+  batch_us_ = batch_drain_us;
   // Link logic that runs before the drain's clock re-read: per body.
   // Calibration sweep frames (cal_wire.h) are a distinct body type, not
   // video, and must be recognized BEFORE agg.on_rx_body() routes the
@@ -463,7 +461,15 @@ void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   if (maburgs::route_cal_body(cal_session, m.card_id, m.body.data(), m.body.size(),
                               cal_rssi_dbm, m.crc_ok, m.mono_us / 1000) != 0)
     return;
+  if (const int sid = host.event && m.crc_ok && m.mcs != air_mcs
+                          ? mabur::sw::peek_sid(m.body.data(), m.body.size()) : -1;
+      sid == 0 || sid == 1) {
+    host.event(maburgs::strf("M %llu %d %d", static_cast<unsigned long long>(m.mono_us / 1000),
+                             air_mcs, static_cast<int>(m.mcs)));
+    air_mcs = m.mcs;
+  }
   chan.on_rc_body(m.rx_channel);   // read by the rc sink inside on_rx_body()
+  const bool video = m.crc_ok && maburgs::is_video_body(m.body.data(), m.body.size());
   rx.on_rx_body(m);
   // A frame of another RC_VERSION other than the frozen DISC_ACK (which
   // the rc sink reads: VERSION_MISMATCH, and T_MAV_UP, the update tunnel) reaches no RC path and is never
@@ -486,7 +492,7 @@ void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
                            static_cast<unsigned>(m.body[2]),
                            static_cast<unsigned>(mabur::rc::RC_VERSION)));
   }
-  if (m.crc_ok && maburgs::is_video_body(m.body.data(), m.body.size())) {
+  if (video) {
     // Only video heard where the link lives refreshes the silence timer
     // (ChannelPlan::is_link_video): a scout dwell catching the drone on
     // another member must not hold the GS in SESSION (bench: 60 s).
@@ -535,8 +541,31 @@ void GsCore::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   }
 }
 
+void GsCore::log_event_counters(uint64_t t_ms) {
+  if (!host.event) return;
+  // Each counter set gets a row only on a tick that moved it.
+  auto row = [&](char tag, auto& prev, const auto& now) {
+    if (now == prev) return;
+    std::string s = maburgs::strf("%c %llu", tag, static_cast<unsigned long long>(t_ms));
+    for (size_t i = 0; i < now.size(); ++i)
+      s += maburgs::strf(" %llu", static_cast<unsigned long long>(now[i] - prev[i]));
+    prev = now;
+    host.event(s);
+  };
+  row('F', ev_frames, std::array<uint64_t, 5>{fstream.enh_lost(), fstream.base_lost(),
+                                              fstream.base_nack_saved(), fstream.enh_skipped(),
+                                              fstream.enh_group_dropped()});
+  const auto& n = nack.stats();
+  row('Y', ev_nack, std::array<uint64_t, 6>{n.filled, n.late_fill, n.wasted, n.dropped_deadline,
+                                            n.suppressed, n.lead_skipped});
+}
+
 void GsCore::tick(uint64_t drained_ms, bool dump_now) {
   // ---- link tick: reaches the process only through host and logs ----
+  // Let the hand-over time pass in the loss record: up to the clock read that
+  // followed this turn's drain, or now when the drain came back empty.
+  agg.ledger().settle(batch_us_ ? batch_us_ : host.now_us());
+  batch_us_ = 0;
   rx.update_gap(drained_ms);
   // Software NACK: base-layer selective repeat. Direct send, mid-burst --
   // never the RcfSlotter (bench: slotted
@@ -555,11 +584,16 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       mabur::NackInputs ni;
       ni.missing = [&] {
         return agg.decoder().missing_sources(
-            0, static_cast<uint32_t>(cfg.link.nack.lookback));
+            0, maburgs::block_limits().nack_lookback);
       };
       ni.state = [&](uint32_t s) { return agg.decoder().source_state(0, s); };
+      // The tail trigger maps fragment k of the newest frame to wire seq
+      // seq_at_max + (k - max_idx), which holds because one sid-0 fragment
+      // is one FEC source symbol: the drone cuts
+      // fragments to the symbol's packet space less Fragmenter::kHdrLen, so
+      // a full fragment fills the symbol and no second packet can join it; a
+      // frame's short last fragment is sealed alone by the frame-end flush.
       ni.tail = [&]() -> std::optional<mabur::NackTailView> {
-        if (!nack_tail_ok) return std::nullopt;
         auto tv = fstream.tail_view(0);
         if (!tv) return std::nullopt;
         return mabur::NackTailView{tv->count, tv->max_idx, tv->seq_at_max,
@@ -571,7 +605,18 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       ni.util = [&] { return vrx.ctl().util(); };
       ni.down_util = vrx.ladder().down_util;
       ni.gap_timeout_ms = fstream.gap_ms(0);
+      // Ask the moment a base frame is dead, and not while it can still heal.
+      if (cfg.link.exact_loss)
+        ni.verdict = [&](uint32_t s) { return agg.ledger().verdict(0, s); };
       if (auto n = nack.poll(drained_ms, ni)) {
+        if (host.event) {
+          int syms = 0;
+          for (int i = 0; i < n->n; ++i) syms += __builtin_popcount(n->e[i].bitmap);
+          host.event(maburgs::strf("N %llu %u %d %d %u %d %llu",
+                                   static_cast<unsigned long long>(drained_ms), n->counter, syms,
+                                   n->flags & mabur::rc::kNackFlagRepeat ? 1 : 0, n->e[0].first_seq,
+                                   nack.settle_ms(), static_cast<unsigned long long>(fstream.gap_ms(0))));
+        }
         mabur::rc::TagCtx ctx = sctx;
         ctx.seq32 = n->counter;
         maburgs::SlotFrame sf{mabur::rc::pack_nack(*n, cfg.link.key, ctx), 0,
@@ -776,6 +821,31 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                                                      vrx.ctl().probe_rung()});
   if (lh.probe_tail_ms) rcf_slot.set_probe_tail_ms(*lh.probe_tail_ms);
   last_health = lh.health;
+  // Held until a step reads it: the ladder decides once per feedback period.
+  // Exact loss: a frame that could not heal on its own is the loss, known
+  // when the send order proves it. One heard at another rate than the one
+  // now commanded was sent before the last change took effect and is not
+  // this rung's loss.
+  if (cfg.link.exact_loss)
+    for (const auto& d : agg.ledger().take_dead()) {
+      const bool cur = d.mcs == 255 || d.mcs == vrx.cur_op().mcs;
+      if (cur) ++dead_cur[d.sid & 1];
+      if (host.event)
+        host.event(maburgs::strf("X %llu %d %llu %d %d %d",
+                                 static_cast<unsigned long long>(drained_ms), d.sid,
+                                 static_cast<unsigned long long>(d.frame), d.n, d.mcs, cur ? 1 : 0));
+    }
+  const uint64_t enh_lost_now = cfg.link.exact_loss ? dead_cur[1] : fstream.enh_lost();
+  const bool new_enh = cfg.link.enh_lost_demote && enh_lost_now != enh_lost_seen;
+  if (new_enh) last_health.s3_residual_loss = std::max(last_health.s3_residual_loss, 1e-3);
+  // One early decision per loss: the windows hold a loss long after it is new.
+  bool new_base = last_health.residual_loss > 0.0 && !base_loss_seen;
+  if (cfg.link.exact_loss && dead_cur[0] != base_dead_seen) {
+    last_health.residual_loss = std::max(last_health.residual_loss, 1e-3);
+    new_base = true;
+  }
+  if (cfg.link.decide_on_loss) last_health.decide_now = new_enh || new_base;
+  log_event_counters(drained_ms);
   const maburgs::LinkHealth& health = last_health;
   // Loss episodes (fec.log): drained every tick whether or not the log is
   // open, so the decoder's closed-episode queue never fills. Stamped with
@@ -798,10 +868,20 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                       f.evm_db[1], f.first_ms);
     }
 
+  const int rung_before = vrx.ctl().rung();
   if (auto out = vrx.step(now_ms, health)) {
+    if (host.event && !out->is_disc && health.decide_now)
+      host.event(maburgs::strf("D %llu %s %d %d", static_cast<unsigned long long>(drained_ms),
+                               new_enh && new_base ? "both" : new_enh ? "enh" : "base", rung_before,
+                               vrx.ctl().rung()));
     // Window boundary (window == RCF period): the starvation gate's
     // packet snapshot and the RF staleness snapshot, link_health.cpp.
-    if (!out->is_disc) lha.on_step_sent(agg);
+    if (!out->is_disc) {
+      lha.on_step_sent(agg);
+      enh_lost_seen = enh_lost_now;
+      base_dead_seen = dead_cur[0];
+      base_loss_seen = health.residual_loss > 0.0;
+    }
     std::vector<maburgs::CardSnapshot> snaps;
     for (int i = 0; i < n_cards; ++i) {
       const auto& t = agg.card(i);
@@ -960,7 +1040,7 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       if (st.bodies == 0) continue;  // idle streams: keep the line short
       stats_line += maburgs::strf(
                                   " s%d[p=%llu abn=%llu rec=%llu ra=%llu si=%llu st=%llu"
-                                  " bc=%llu sbf=%llu cor=%llu sal=%llu fl=%zu]",
+                                  " bc=%llu sbf=%llu cor=%llu fl=%zu]",
                                   s, static_cast<unsigned long long>(st.packets_out),
                                   static_cast<unsigned long long>(st.syms_abandoned),
                                   static_cast<unsigned long long>(st.syms_recovered),
@@ -970,7 +1050,6 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                                   static_cast<unsigned long long>(st.symbols_bad_cfg),
                                   static_cast<unsigned long long>(st.subblocks_failed),
                                   static_cast<unsigned long long>(st.bodies_corrupt),
-                                  static_cast<unsigned long long>(st.subblocks_salvaged),
                                   st.rows_in_flight);
     }
     stats_line += maburgs::strf(" mis=%llu",
@@ -981,6 +1060,23 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                                 static_cast<unsigned long long>(fstream.frames_dropped()),
                                 static_cast<unsigned long long>(fstream.bad_fragments()),
                                 static_cast<unsigned long long>(fstream.stall_resets()));
+    if (cfg.video.enh_skip_ms > 0)
+      stats_line += maburgs::strf(" enhskip[skip/group]=%llu/%llu",
+                                  static_cast<unsigned long long>(fstream.enh_skipped()),
+                                  static_cast<unsigned long long>(fstream.enh_group_dropped()));
+    if (cfg.link.exact_loss) {
+      const auto& lg = agg.ledger();
+      stats_line += maburgs::strf(" ledger[dead0/dead1/lost/late/missing/reset]=%llu/%llu/%llu/%llu/%llu/%llu",
+                                  static_cast<unsigned long long>(lg.dead_count(0)),
+                                  static_cast<unsigned long long>(lg.dead_count(1)),
+                                  static_cast<unsigned long long>(lg.lost_packets()),
+                                  static_cast<unsigned long long>(lg.late_packets()),
+                                  static_cast<unsigned long long>(lg.missing_frames()),
+                                  static_cast<unsigned long long>(lg.resets()));
+    }
+    stats_line += maburgs::strf(" base[nacksaved/lost]=%llu/%llu",
+                                static_cast<unsigned long long>(fstream.base_nack_saved()),
+                                static_cast<unsigned long long>(fstream.base_lost()));
     // Only while a one-card scout is actually costing us sends.
     if (const uint64_t gated = chan.scout_gated_sends())
       stats_line += maburgs::strf(" scoutgate=%llu", static_cast<unsigned long long>(gated));

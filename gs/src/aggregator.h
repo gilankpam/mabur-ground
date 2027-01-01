@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "mabur/node.h"
+#include "frame_ledger.h"
 #include "mabur/uep_decoder.h"
 #ifdef MABUR_LOSS_SIM
 #include "loss_sim.h"
@@ -118,6 +119,9 @@ class Aggregator {
   Aggregator(const std::array<mabur::UepLayerCfg, 2>& layers,
              uint32_t seq_horizon, int n_cards, uint32_t arrival_guard = 0);
 
+  // Arrival of the newest intact base-layer (sid 0) body, any card. 0 = none.
+  uint64_t last_base_us() const { return last_base_us_; }
+  uint64_t last_enh_us() const { return last_enh_us_; }   // the same for sid 1
   void set_frag_sink(FragSink s) { frag_sink_ = std::move(s); }
   void set_rc_sink(RcSink s) { rc_sink_ = std::move(s); }
   void set_msp_sink(MspSink s) { msp_sink_ = std::move(s); }
@@ -130,6 +134,8 @@ class Aggregator {
 
   const CardTrack& card(int id) const { return cards_[static_cast<size_t>(id)]; }
   int n_cards() const { return static_cast<int>(cards_.size()); }
+  FrameLedger& ledger() { return ledger_; }
+  const FrameLedger& ledger() const { return ledger_; }
   mabur::UepDecoder& decoder() { return dec_; }
   const mabur::UepDecoder& decoder() const { return dec_; }
   uint16_t last_video_seq() const { return last_video_seq_; }
@@ -145,6 +151,8 @@ class Aggregator {
  private:
   std::function<void(const std::string&)> gaplog_;
   mabur::UepDecoder dec_;
+  FrameLedger ledger_;
+  uint64_t last_base_us_ = 0, last_enh_us_ = 0;
 #ifdef MABUR_LOSS_SIM
   LossSim loss_sim_;
 #endif

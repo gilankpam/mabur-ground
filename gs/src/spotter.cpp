@@ -4,15 +4,16 @@
 #include <utility>
 
 #include "card_rows.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
+#include "strf.h"
 
 namespace maburgs {
 
 Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
                  std::vector<maburgs::LinkCard*> cards, EngineIo io, Opts opts)
     : io_(std::move(io)),
-      lha_(link_health_cfg(cfg)),
-      rx_(cfg, 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
+      lha_(LinkHealthCfg{}),
+      rx_(loss_rules_for(cfg, cards, io_.on_log), 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
           {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: the engine hands out whole AUs, no streamed decode*/) {
              cur_ = Au{};
              cur_.pts_us = h.pts_us;
@@ -126,7 +127,7 @@ void Spotter::on_rx(const mabur::node::RxBody& m, uint64_t batch_drain_us) {
   // MCS readout, off the air: base-stream bodies only (enh can differ, the
   // probe rides the next rung's candidate MCS); 255 = no rate on this body
   // (legacy/VHT, or a relay frame without one), keep the last.
-  if (mabur::sbi_peek_stream_id(m.body.data(), m.body.size()) == 0 && m.mcs != 255)
+  if (mabur::sw::peek_sid(m.body.data(), m.body.size()) == 0 && m.mcs != 255)
     air_mcs_ = m.mcs;
 }
 

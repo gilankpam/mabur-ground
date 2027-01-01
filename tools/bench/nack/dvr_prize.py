@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """The FEC "prize" in a DVR session dir: sideport span/RSSI/rungs, au.log
-truncations and fid gaps, fec.log abandoned episodes (feclog 1/2/3)."""
+truncations and fid gaps, fec.log abandoned episodes (feclog 1/2/3).
+usage: dvr_prize.py [--block-bytes N] SESSION...  (the drone's FEC block size:
+1376, the default, 680 or 332 for 1, 2 or 4 blocks per packet)"""
 import json,os,sys,statistics as st
 from collections import Counter,defaultdict
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from flightreport import load_feclog  # noqa: E402  (tools/flightreport.py)
 def pct(v,p):
     v=sorted(v); return v[min(len(v)-1,int(p*len(v)))] if v else None
-for d in sys.argv[1:]:
+dirs, block_bytes = sys.argv[1:], 1376
+if dirs[:1] == ["--block-bytes"]:
+    block_bytes, dirs = int(dirs[1]), dirs[2:]
+for d in dirs:
     print(f"\n===== session {d}")
     # --- sideport: flight or bench?
     rows=[json.loads(l) for l in open(f"{d}/flight.jsonl") if l.strip()]
@@ -63,6 +68,6 @@ for d in sys.argv[1:]:
         a=[e["ab"] for e in ab]; m=[e["m"] for e in ab]; r=[e["r"] for e in ab]
         print(f"  symbols short (ab) p50 {pct(a,.5)} p90 {pct(a,.9)} max {max(a)}; missing m p50 {pct(m,.5)} p90 {pct(m,.9)}; repairs r p50 {pct(r,.5)}")
         print(f"  ab<=8: {sum(1 for x in a if x<=8)}, <=24: {sum(1 for x in a if x<=24)}, <=64: {sum(1 for x in a if x<=64)}, >64: {sum(1 for x in a if x>64)}")
-        print(f"  abandoned symbols total {sum(a)} = {sum(a)*332/1e3:.0f} kB over {tsec:.0f}s")
+        print(f"  abandoned symbols total {sum(a)} = {sum(a)*block_bytes/1e3:.0f} kB over {tsec:.0f}s")
     m_rec=[e["m"] for e in ep if e["ab"]==0]
     if m_rec: print(f"  recovered episodes m p50 {pct(m_rec,.5)} p90 {pct(m_rec,.9)} max {max(m_rec)}")

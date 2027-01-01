@@ -30,6 +30,16 @@ TEST(unseeded_and_first_sample_stay_at_floor) {
   CHECK(p.timeout_ms(0) == 50);
 }
 
+// One second in, the wait already fits the stream: averaged in from 0, the
+// rate would read low for seconds and stretch the wait to the cap.
+TEST(the_first_rate_sample_is_taken_as_is) {
+  GapTimeoutPolicy p(50, 150);
+  p.update(0, 1'000'000, 32, 0);
+  p.update(0, 1'000'470, 32, 1000);
+  CHECK(p.us_per_symbol(0) == 2127);   // 1e6 / 470
+  CHECK(p.timeout_ms(0) == 83);        // 32 symbols at 470/s + 15 ms
+}
+
 TEST(high_rate_clamps_to_floor) {
   GapTimeoutPolicy p(50, 150);
   p.update(0, 1'000'000, 32, 0);

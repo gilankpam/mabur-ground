@@ -1088,3 +1088,24 @@ TEST(update_ctx_only_in_mismatch) {
   CHECK(!vrx.version_mismatch());
   CHECK(vrx.update_ctx().vtx_nonce == 0);
 }
+
+// decide_now cuts the wait for the feedback period, not below 10 ms, and only
+// for the step it is raised on.
+TEST(a_lost_frame_does_not_wait_for_the_feedback_period) {
+  auto vrx = make();
+  link(vrx, 0, 0xBEEF0001);
+  LinkHealth h{true, 0.0, 0.0, false}, now = h;
+  now.decide_now = true;
+  double t = 10;
+  auto fb = [&](const LinkHealth& in) {
+    vrx.on_video(t);
+    auto out = vrx.step(t, in);
+    return out && !out->is_disc;
+  };
+  for (; t < 1000 && !fb(h); ++t) {}
+  const double t0 = t;
+  for (t = t0 + 1; t < t0 + 10; ++t) CHECK(!fb(now));
+  CHECK(fb(now));                     // t0 + 10
+  t += 11;
+  CHECK(!fb(h));                      // the ordinary period again
+}

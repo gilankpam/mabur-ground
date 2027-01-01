@@ -207,7 +207,8 @@ class RelayOnlyDaemon(unittest.TestCase):
         # timeout adapts away from its configured floor as frames arrive.
         self.assertTrue(b['link']['streams'], b['link'])
         floor = int(re.search(r'^frame_gap_timeout_ms\s*=\s*(\d+)', self.cfg_text, re.M).group(1))
-        self.assertNotEqual(b['link']['video']['gap_ms'][0], floor)
+        # Its rate needs two looks a second apart, both after the first body.
+        self.wait_for(lambda: self.last_stats()['link']['video']['gap_ms'][0] != floor, 3)
         self.assertNotRegex(self.err(), r'au_ring \S+ unusable; disabled')
 
     def test_survives_garbage_frames(self):

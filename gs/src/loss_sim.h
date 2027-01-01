@@ -1,4 +1,7 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace maburgs {
@@ -155,7 +158,50 @@ class LossSim {
     return drop;
   }
 
+  // A fade on the shared air. One event per period_ms (start jittered
+  // by the seed); inside it every video and probe body at or above the MCS the
+  // link ran when it began, less depth - 1, is lost with p, ramping over
+  // ramp_ms. The body's bytes decide its fate, so every card loses the same
+  // bodies, and dropping `depth` rungs ends the loss. on_ms > 0 gates p to
+  // the first on_ms of every rep_ms. depth 0 = every MCS.
+  struct Fade {
+    double p = 0;
+    int ramp_ms = 0, hold_ms = 0, period_ms = 0, on_ms = 0, rep_ms = 0, depth = 1;
+    uint32_t seed = 1;
+  };
+  void set_fade(const Fade& f, uint64_t now_us) { fade_ = f; fade_t0_us_ = now_us; fade_ev_ = -1; }
+  uint64_t fade_dropped() const { return fade_dropped_; }
+  bool fade_drop(const uint8_t* b, size_t n, int sid, int mcs, uint64_t now_us) {
+    if (fade_.p <= 0 || fade_.period_ms <= 0 || (sid != 0 && sid != 1 && sid != 5)) return false;
+    if (now_us < fade_t0_us_) return false;
+    const double t = (now_us - fade_t0_us_) / 1000.0;
+    const int64_t ev = static_cast<int64_t>(t / fade_.period_ms);
+    const double x = t - static_cast<double>(ev) * fade_.period_ms -
+                     static_cast<double>(mix(fade_.seed * 7919u + static_cast<uint32_t>(ev)) % 500);
+    if (x < 0 || x >= fade_.hold_ms) {
+      if (sid <= 1) op_mcs_ = mcs;
+      return false;
+    }
+    if (ev != fade_ev_) { fade_ev_ = ev; fade_mcs_ = op_mcs_; }
+    if (fade_.depth > 0 && mcs < fade_mcs_ - (fade_.depth - 1)) return false;
+    if (fade_.on_ms > 0 && std::fmod(x, fade_.rep_ms) >= fade_.on_ms) return false;
+    const double p = fade_.ramp_ms > 0 ? fade_.p * std::min(1.0, x / fade_.ramp_ms) : fade_.p;
+    uint32_t h = 2166136261u ^ fade_.seed;
+    for (size_t i = 0; i < n; i += i < 64 ? 1 : 37) h = (h ^ b[i]) * 16777619u;
+    if ((mix(h) >> 8) / 16777216.0 >= p) return false;
+    ++fade_dropped_;
+    return true;
+  }
+
  private:
+  static uint32_t mix(uint32_t h) {
+    h ^= h >> 16; h *= 0x85ebca6bu; h ^= h >> 13; h *= 0xc2b2ae35u; return h ^ (h >> 16);
+  }
+  Fade fade_;
+  uint64_t fade_t0_us_ = 0, fade_dropped_ = 0;
+  int64_t fade_ev_ = -1;
+  int fade_mcs_ = 0, op_mcs_ = 0;
+
   struct Cfg { double loss = 0.0, burst = 1.0, p = 0.0, r = 1.0; };
   struct St  { bool bad = false, seeded = false; uint32_t lcg = 0; };
 

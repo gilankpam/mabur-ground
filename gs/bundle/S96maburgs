@@ -23,6 +23,13 @@ case "$1" in
     # devourer owns the cards via libusb; drop the kernel driver so it can't
     # re-bind them after the USB reset in claim_interface_then_reset.
     rmmod 8812eu 2>/dev/null
+    # Keep the CPUs at full clock and out of deep idle: maburgs has the cards
+    # hand over every packet at once, and a core that is slow to wake takes
+    # each of those small USB transfers late (gs/src/radio_frontend.cpp).
+    for c in /sys/devices/system/cpu/cpu[0-9]*; do
+      echo performance > "$c/cpufreq/scaling_governor"
+      for s in "$c"/cpuidle/state[1-9]*; do echo 1 > "$s/disable"; done
+    done 2>/dev/null
     loop &
     echo $! > "$PIDFILE"
     ;;

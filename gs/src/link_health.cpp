@@ -8,13 +8,14 @@
 #include "mabur/probe_wire.h"
 #include "mabur/profile.h"
 #include "mabur/rc_proto.h"
+#include "mabur/uep_encoder.h"
 #include "snr_units.h"
 
 namespace maburgs {
 
 LinkHealthAssembler::LinkHealthAssembler(const LinkHealthCfg& cfg)
     : cfg_(cfg),
-      probe_track_(ProbeTrackCfg{cfg.probe_bpb, 100, cfg.n_cards}),
+      probe_track_(ProbeTrackCfg{1, 100, cfg.n_cards}),
       probe_card_loss_(static_cast<size_t>(cfg.n_cards)),
       prev_pool_frames_(static_cast<size_t>(cfg.n_cards), 0),
       label_card_inputs_(static_cast<size_t>(cfg.n_cards)) {}
@@ -28,7 +29,7 @@ void LinkHealthAssembler::on_au_begin(uint8_t sid, uint16_t frame_id,
   probe_track_.on_au(sid, frame_id, now_ms);
 }
 
-// Probe stream bodies (SBI stream 5): every body is scored per-card;
+// Probe stream bodies (stream id 5): every body is scored per-card;
 // ProbeTrack merges the cards into the union the ladder reads. The RF labels
 // are this body's own, not the card's EMA -- a probe sample must carry the
 // radio conditions it actually flew through. The slotter's "burst off air"
@@ -38,7 +39,7 @@ void LinkHealthAssembler::on_probe_body(uint8_t card,
                                         const mabur::node::RxBody& m) {
   mabur::probe::ProbeRx rx;
   if (!mabur::probe::parse_probe_body(m.body.data(), m.body.size(),
-                                      cfg_.probe_block_payload, &rx))
+                                      mabur::kVideoSymbolSize, &rx))
     return;
   const double snr = (m.phy_valid && snr_ok(card))
                           ? std::max(m.snr[0], m.snr[1]) * maburgs::kSnrRawToDb
@@ -188,7 +189,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
       mabur::rc::decode_profile(pc, pm, pmcs, pbw);
       const auto spec = mabur::rc::ladder_from(pm, pmcs, pbw)[1];
       const double rate = mabur::rc::phy_rate_mbps(spec);
-      const double us = rate > 0 ? mabur::probe::probe_body_len(cfg_.probe_bpb, cfg_.probe_block_payload) * 8.0 / rate : 0.0;
+      const double us = rate > 0 ? mabur::probe::probe_body_len(mabur::kVideoSymbolSize) * 8.0 / rate : 0.0;
       tail = static_cast<int>(std::ceil(us / 1000.0));
       if (tail < 1) tail = 1;
     }
@@ -265,9 +266,9 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   health.probe_valid = probe_sample.valid;
   health.probe_loss = probe_sample.valid ? probe_sample.loss : 0.0;
   health.probe_expected_syms = probe_loss_.expected_in_window(now_ms);
-  // Cumulative expected bodies for the body-count clean streak. Expected
-  // books bpb blocks per AU (ProbeTrack), so this is exact.
-  health.probe_bodies_total = pu.expected_blocks / static_cast<uint64_t>(cfg_.probe_bpb);
+  // Cumulative expected bodies for the body-count clean streak: ProbeTrack
+  // books one per AU.
+  health.probe_bodies_total = pu.expected_blocks;
   health.probe_rung = in.probe_rung;
   health.rf_snr_db = rf_snr_db;
   health.rf_evm_db = rf_evm_db;

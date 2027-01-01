@@ -3,10 +3,13 @@
 #include <functional>
 
 #include <libusb.h>
+#include <pthread.h>
+#include <sched.h>
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <ios>
 #include <memory>
@@ -106,15 +109,10 @@ bool RadioFrontend::open_and_start() {
 
   devourer::DeviceConfig dev_cfg;
   dev_cfg.rx.enable_with_tx = true;  // TX+RX duplex: mandatory on the 8822E
-  // Keep FCS-failed frames (RCR ACRC32|AICV on the 8822E). A corrupt body
-  // still yields its intact SBI sub-blocks -- each carries its own CRC16 --
-  // and that salvage path was unreachable until devourer honoured this on
-  // Jaguar3: the WMAC dropped the frames before the host saw
-  // them, which is why per-card crc_fail sat at 0 for the project's whole
-  // history. Cost measured on the bench: ~19 foreign junk frames in 4 min
-  // against ~150k real frames/card/min. on_packet() below lets crc_err
-  // frames past the SA filter; the aggregator counts them (crc_fail) and
-  // keeps them out of the seq walk; UepDecoder::add_body salvages.
+  // Keep FCS-failed frames (RCR ACRC32|AICV on the 8822E) so they can be
+  // counted per card (crc_fail) and per stream; nothing in them is decoded.
+  // on_packet() below lets crc_err frames past the SA filter; the aggregator
+  // counts them and keeps them out of the seq walk.
   dev_cfg.rx.keep_corrupted = true;
   // Absolute idle floor (jgr3-nhm-abs-floor): only the with_nhm=true read
   // pays for it (the scout's dwell read and the one-off caps read). The
@@ -142,6 +140,13 @@ bool RadioFrontend::open_and_start() {
   // and RX stays on the heap path, not zerocopy.
   dev_cfg.tx.no_cancel_multipkt = true;
   dev_cfg.usb.rx_zerocopy = false;
+  // The card hands a received packet over at once and does not hold it for
+  // about 1 ms to batch it: the loss record (frame_ledger.h) waits for the
+  // other card only as long as two cards can differ in handing one packet
+  // over. This needs a host that wakes fast (the receive thread's priority
+  // below, the CPU settings in the start script): on a slow-waking host the
+  // many small transfers spread the cards further apart, not closer.
+  dev_cfg.rx.agg_timeout = 1;
   // (The 0x41e8 protect_pathb_agc knob was chased here too — exonerated:
   // the real path-B killer was the DPDT pin-mux, fixed by devourer's eFEM
   // pinmux port; see DEVOURER_DPDT_MODE in RtlJaguar3Device.)
@@ -213,6 +218,14 @@ bool RadioFrontend::open_and_start() {
   ready_.store(true, std::memory_order_release);
   alive_.store(true, std::memory_order_release);
   rx_thread_ = std::thread([this] {
+    // Real-time, so a packet is stamped and queued when its card hands it
+    // over, not when the scheduler gets to this thread. Refused without the
+    // right to (a test host): the thread then runs at normal priority.
+    sched_param sp{};
+    sp.sched_priority = 5;
+    if (const int rc = ::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &sp))
+      std::fprintf(stderr, "maburgs radio card %d: real-time receive thread refused (%s)\n",
+                   static_cast<int>(cfg_.card_id), std::strerror(rc));
     device_->StartRxLoop([this](const Packet& pkt) { on_packet(pkt); });
     alive_.store(false, std::memory_order_release);
   });

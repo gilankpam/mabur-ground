@@ -125,7 +125,13 @@ committed `docs/` page instead. Never cite them from code comments.
 mabur has none: one drone, one GS, one operator, and both ends always run
 the latest build. The full policy, and the three things it does not
 excuse (deploy is never atomic, config-before-binary, recordings outlive
-the code), are in mabur's `CLAUDE.md`. The part that lands here: the
+the code), are in mabur's `CLAUDE.md`. Two parts land here. A new release
+starts on the settings file the release before left: the commit that
+removes or renames a key in `gs/src/config.cpp` adds the old name to
+`kIgnoredKeys` there, so the loader skips it and the start log names it;
+the file is never rewritten and names stay in the list. `maburplay.toml`
+(`gs/player/src/player_config.cpp`) has no such list yet: the first
+removed player key brings one. And the
 sideport schema and the debug-log session layout are NOT additive-only,
 and their in-repo consumers — `tools/maburtop.py`, `tools/flightreport.py`
 (which reads both the sideport jsonl and the session directory's log

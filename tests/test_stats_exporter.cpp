@@ -265,35 +265,19 @@ TEST(recovered_arrived_exported_with_rate) {
         j["link"]["streams"][0]["recovered_arrived_s"].get<double>() < 9.1);
 }
 
-TEST(corrupt_bodies_and_salvaged_subblocks_exported) {
-  // rx.keep_corrupted: FCS-corrupt bodies reach the decoder and
-  // their CRC16-clean sub-blocks are salvaged. Both cumulative counters ride
-  // every datagram so a flight recording can say what salvage bought.
+TEST(corrupt_and_unparsed_bodies_exported) {
+  // rx.keep_corrupted: FCS-corrupt bodies reach the decoder's counter and go
+  // no further. Nothing is taken out of them, so no salvage key goes out.
   Capture cap;
   StatsExporter ex(1, 500, cap.fn());
   StatsInput in = base_input();
   in.streams[0].bodies_corrupt = 3;
-  in.streams[0].subblocks_salvaged = 7;
   in.streams[0].subblocks_failed = 5;
   ex.poll(1000, in);
-  json j = cap.last();
-  CHECK(j["link"]["streams"][0]["corrupt"] == 3);
-  CHECK(j["link"]["streams"][0]["salvaged"] == 7);
-  CHECK(j["link"]["streams"][0]["sub_fail"] == 5);
-}
-
-TEST(salvage_only_exported_next_to_salvaged) {
-  // arr_salvage_only: seqs whose only arrival was a salvaged
-  // sub-block -- the measured value of salvage, vs `salvaged` its bound.
-  Capture cap;
-  StatsExporter ex(1, 500, cap.fn());
-  StatsInput in = base_input();
-  in.streams[0].subblocks_salvaged = 7;
-  in.streams[0].arr_salvage_only = 4;
-  ex.poll(1000, in);
-  json j = cap.last();
-  CHECK(j["link"]["streams"][0]["salvaged"] == 7);
-  CHECK(j["link"]["streams"][0]["salvage_only"] == 4);
+  const json s0 = cap.last()["link"]["streams"][0];
+  CHECK(s0["corrupt"] == 3);
+  CHECK(s0["sub_fail"] == 5);
+  CHECK(!s0.contains("salvaged") && !s0.contains("salvage_only"));
 }
 
 TEST(loss_pct_null_when_no_expected_and_clamp_negative) {
@@ -607,6 +591,7 @@ TEST(drone_section_null_then_rates) {
   t.rx_own = 13; t.rx_foreign = 14; t.rx_crcfail = 15;
   t.flags = 0x90;  // congestion_shed + low_power
   t.rec_status = 0x0E;  // state 2 (error), err 3 (no card)
+  t.igi_floor = 0x28;
   in.telem = t; in.telem_rx_ms = 1400;
   ex.poll(1500, in);
   json j = cap.last();
@@ -625,6 +610,7 @@ TEST(drone_section_null_then_rates) {
   CHECK(j["drone"]["radio"]["rx"]["own"] == 13);
   CHECK(j["drone"]["radio"]["rx"]["foreign"] == 14);
   CHECK(j["drone"]["radio"]["rx"]["crcfail"] == 15);
+  CHECK(j["drone"]["radio"]["igi_floor"] == 0x28);
   t.tlm_seq = 2; t.rcf_rx = 120; t.txq_drops = 10;
   t.flags = 0;  // shed lifted -- bits clear
   in.telem = t; in.telem_rx_ms = 2400;               // 1000 ms later

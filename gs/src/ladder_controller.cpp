@@ -4,6 +4,8 @@
 #include <cassert>
 #include <cmath>
 
+#include "block_limits.h"
+
 namespace maburgs {
 
 const char* to_string(CtlReason r) {
@@ -74,7 +76,7 @@ double LadderController::s3_util_threshold() const {
 // nothing about the candidate MCS.
 bool LadderController::s3_usable(const LinkHealth& h) const {
   return h.s3_valid &&
-         h.s3_expected_syms >= static_cast<uint64_t>(cfg_.s3_min_syms);
+         h.s3_expected_syms >= block_limits().s3_min_syms;
 }
 
 void LadderController::mark_transition(double now_ms) {
@@ -136,7 +138,7 @@ void LadderController::update_probe_gate(const LinkHealth& h, double now_ms) {
   // probe_loss.blank_until() set at the switch edge (gs/src/link_health.cpp) plus
   // mark_transition()'s streak reset.
   const bool usable = h.probe_valid && h.probe_rung == pr &&
-                      h.probe_expected_syms >= static_cast<uint64_t>(cfg_.probe.min_syms);
+                      h.probe_expected_syms >= block_limits().probe_min_syms;
   if (usable) {
     const double b = budget_enh_for(idx_ + 1);  // the CANDIDATE's enh budget
     probe_u_ = b > 0.0 ? h.probe_loss / b : (h.probe_loss > 0.0 ? 1e9 : 0.0);

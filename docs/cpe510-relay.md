@@ -2,8 +2,8 @@
 
 A TP-Link CPE510 (AR9344, ath9k, 2×2 5 GHz panel) running `mabur-relay` acts
 as a **remote radio card** for mabur: it hears the drone's downlink on its
-panel antenna and forwards every mabur frame (FCS-failed ones included, for
-SBI salvage) over Ethernet to a ground station, injects uplink RCFs for the
+panel antenna and forwards every mabur frame (FCS-failed ones included, so
+they are counted) over Ethernet to a ground station, injects uplink RCFs for the
 owning client, and detects interference on the op channel and sweeps +
 ranks the channel set for a hop ("Interference + hop on a relay", below).
 Two consumers: the web GS (radio picker: USB card | CPE relay — see
@@ -92,6 +92,16 @@ with); see "Interference + hop on a relay" below for what it gets instead.
 (`inet_pton`; a hostname fails boot, because the UDP transport's
 `getaddrinfo` runs on the core thread on every 2 s reopen and a dead
 resolver would stall video) — port 1..65535, duplicates rejected; no baked-in default address.
+
+**Loss rules.** A GS with a relay card runs without the four loss rules
+(`link.exact_loss`, `link.enh_lost_demote`, `link.decide_on_loss`,
+`video.enh_skip_ms`), whatever the settings say, and logs one line at start
+(`relay card: … are not used`). The loss record calls a packet lost 1 ms
+after a card passed it; a relay hands its packets over later than that and
+stamps them in whole milliseconds, so every packet only the relay heard
+would be called lost. Losses are then decided by the gap timeout and the
+NACK's settle time. The rule is `loss_rules_for` (`gs/src/rx_path.h`), so the
+web GS, the spotter and the Quest follow it too.
 
 **Roster.** USB cards first (scan order, or `[[radio.cards]]` order),
 indices `0..n_usb-1`; relays follow in config order, `n_usb..n_cards-1`

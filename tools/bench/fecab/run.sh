@@ -169,8 +169,8 @@ arm() {
   # The drone's own stderr log for this arm, read now -- the init wrapper
   # truncates /tmp/mabur.log on every maburd respawn, so it must be read
   # before the NEXT arm's bind swap and killall, not after this script
-  # exits. analyze.py parses this for the fec_worker backlog_drops/
-  # frame_end_us gauges (tools/bench/fecab/analyze.py).
+  # exits. analyze.py parses this for the `maburd fec` line's
+  # frame_end_us gauge (tools/bench/fecab/analyze.py).
   R "$D" "cat /tmp/mabur.log" > "$OUT/$name.dlog"
 }
 

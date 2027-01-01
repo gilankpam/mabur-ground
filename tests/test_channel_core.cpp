@@ -57,7 +57,7 @@ struct Rig {
   // The set and the width go into the config before the core is built.
   Rig(int n_usb, int n_relays, bool pinned, uint8_t start, std::vector<uint8_t> channels,
       uint8_t width)
-      : agg(bundle().uep_layers(), 32, n_usb + n_relays, 0) {
+      : agg(mabur::video_layers(0.5), 32, n_usb + n_relays, 0) {
     this->width = width;
     cfg.radio.channels = std::move(channels);
     // A 40 MHz rig flies the five-rung 40 MHz ladder; the hop-restore tests
@@ -499,7 +499,7 @@ static int occ_lead(const Rig& g) { return g.cfg.hop.verdict.occupied_windows - 
 // still decodes some of the drone's frames; the window fill gives a card
 // that decoded nothing no busy reading at all (its own airtime cannot be
 // told from what the air carried), so every jammed window below decodes.
-// The body misroutes (not SBI, not RC): no FEC loss, no recovered symbols.
+// The body misroutes (not a packet, not RC): no FEC loss, no recovered symbols.
 static mabur::node::RxBody junk_body(uint8_t card, uint16_t seq);
 static void decode_one(Rig& g) {
   if (g.seq_next.size() < g.cards.size()) g.seq_next.resize(g.cards.size(), 100);
@@ -1221,7 +1221,7 @@ TEST(shutdown_joins_threads_and_is_idempotent) {
   std::vector<LinkCard*> ptrs{&a, &b};
   VrxController vrx(vrx_cfg_from(cfg, 40));
   RecordingSink sink;
-  Aggregator agg(cfg.uep_layers(), 32, 2, 0);
+  Aggregator agg(mabur::video_layers(0.5), 32, 2, 0);
   ChannelCoreCfg cc; cc.radio = cfg.radio; cc.hop = cfg.hop; cc.start_ch = 40; cc.n_usb = 2;
   cc.width_mhz = 40;
   auto now_ms = [] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
@@ -1273,7 +1273,7 @@ TEST(threaded_two_card_burst_runs_off_the_core_thread) {
   std::vector<LinkCard*> ptrs{&a, &b};
   VrxController vrx(vrx_cfg_from(cfg, 40));
   RecordingSink sink;
-  Aggregator agg(cfg.uep_layers(), 32, 2, 0);
+  Aggregator agg(mabur::video_layers(0.5), 32, 2, 0);
   ChannelCoreCfg cc; cc.radio = cfg.radio; cc.hop = cfg.hop; cc.start_ch = 40; cc.n_usb = 2;
   cc.width_mhz = 40;
   auto now_ms = [] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
@@ -1773,7 +1773,7 @@ static mabur::node::RxBody junk_body(uint8_t card, uint16_t seq) {
   m.card_id = card; m.mac_seq = seq; m.crc_ok = true;
   m.rssi[0] = 38; m.rssi[1] = 40; m.snr[0] = 10; m.snr[1] = 25;
   m.mono_us = 1000u * seq;
-  m.body.assign(20, 0);   // not SBI, not RC: misroutes, still walks the seq
+  m.body.assign(20, 0);   // not a packet, not RC: misroutes, still walks the seq
   return m;
 }
 
@@ -3817,7 +3817,7 @@ TEST(lease_one_card_feeds_no_hop_ranker_visit) {
 // 10 ms tick, so the decoder's arrival counters -- the hop verdict's own
 // loss windows -- see what the air delivered.
 struct VideoAir {
-  mabur::UepEncoder enc{bundle().uep_layers(), 1'000'000'000};
+  mabur::UepEncoder enc{mabur::video_layers(0.5)};
   std::vector<uint8_t> unit = std::vector<uint8_t>(3000, 0x5A);
   uint64_t t = 0;
   // One frame; its bodies reach card 0 when `deliver`, else the air lost them.

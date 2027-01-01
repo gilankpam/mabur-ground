@@ -382,6 +382,13 @@ TEST(recovered_min_zero_disables_floor) {
   CHECK(o.evidence & kEvImpaired);
 }
 
+// Each recovered packet counts 4, the unit of recovered_min; a total that went
+// back is a new decoder's, not a delta.
+TEST(recovered_counts_four_per_packet_and_survives_a_restart) {
+  CHECK(hop_recovered(10, 4) == 24);
+  CHECK(hop_recovered(3, 100) == 0);
+}
+
 // new_session() clears only the blocked streak
 // (reset_and_new_session_clear_the_occupied_count); the recovered trailing
 // reference is untouched -- a session that resumes mid-stream has no reason

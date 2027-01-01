@@ -93,15 +93,21 @@ player's GS OSD (:8302), `tools/flightreport.py` (over `flight.jsonl`).
 in one window; `link.ctl.pre_fec_loss` is the base-only sample the ladder
 acted on, and the player reads it only as the fallback for a null pooled
 window (`gs/player/src/gs_snapshot.cpp`). Booked missing means: a seq
-counts missing once a later seq arrives `link.arrival_guard_syms` ahead of
-it, and a symbol heard after that counts `streams[*].arr_late` and is never
+counts missing once a later seq arrives one arrival guard ahead of it, and
+a symbol heard after that counts `streams[*].arr_late` and is never
 un-booked. The drone's parallel USB TX pool reorders bodies on air, so a
-short guard reads reorder as loss; the shipped guard is 192
-(`gs/bundle/maburgs.default.toml`; guard sweep:
-[`docs/findings/2026-09-23-cca-on.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-09-23-cca-on.md)). To read real air loss use
+short guard reads reorder as loss. The guard is not a setting: it is
+48 packets (`gs/src/block_limits.h`; guard sweep:
+[`docs/findings/2026-09-23-cca-on.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-09-23-cca-on.md)). An old config file that still sets it
+starts, and the startup line `config: <n> old key(s) ignored` names the key. To read real air loss use
 `streams[*].recovered` + `abandoned` per second, or `fec.log`.
 
-### `link.streams[]` — per-layer FEC, arrival accounting, salvage
+Block and symbol counts (`fec.log`, `ctl.log`, `probe.log`, the sideport)
+count packets, one FEC block each. Recordings made with four blocks to a packet
+read 4x higher
+([`docs/data-provenance.md`](https://github.com/gilankpam/mabur/blob/master/docs/data-provenance.md)).
+
+### `link.streams[]` — per-layer FEC, arrival accounting, damaged packets
 
 One entry per video layer (`stream` 0 base, 1 enh) once that layer has
 been seen: the commanded `ov`, FEC `recovered`/`abandoned` (and their
@@ -114,20 +120,15 @@ been seen: the commanded `ov`, FEC `recovered`/`abandoned` (and their
   old rung, `late` symbols heard after their seq was already booked missing
   (healthy = 0; a rising `late` means reorder deeper than the guard).
   Current-only loss = `1 − Δ(arrived−arrived_stale)/Δ(expected−expected_stale)`.
-- `corrupt`, `salvaged`, `sub_fail`, `salvage_only` — corrupt-frame
-  salvage. The GS asks devourer to keep FCS-failed frames
-  (`rx.keep_corrupted`, set unconditionally in `gs/src/radio_frontend.cpp`),
-  so a corrupt frame reaches the aggregator, bumps that card's `crc_fail`,
-  stays out of the seq walk, and hands its body to the UEP decoder, which
-  keeps the SBI sub-blocks whose own CRC16 still passes. `corrupt` =
-  FCS-corrupt bodies delivered, `salvaged` = CRC16-clean sub-blocks taken
-  out of them, `sub_fail` = sub-blocks that failed (from any body),
-  `salvage_only` = seqs whose ONLY arrival inside the arrival guard was a
-  salvaged sub-block. `salvaged` is the upper bound and `salvage_only` the
-  value: the other card's clean copy of the same body shadows most salvaged
-  sub-blocks, and a salvaged repair symbol never counts because it carries
-  no seq of its own (flights: [`docs/findings/2026-09-09-sbi-salvage-flights.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-09-09-sbi-salvage-flights.md)).
-  `flightreport.py` prints these as its SALVAGE section.
+- `corrupt`, `sub_fail` — damaged packets. The GS asks devourer to keep
+  FCS-failed frames (`rx.keep_corrupted`, set unconditionally in
+  `gs/src/radio_frontend.cpp`), so a corrupt frame reaches the aggregator,
+  bumps that card's `crc_fail` and stays out of the seq walk. `corrupt`
+  counts the ones that looked like this layer's; nothing is decoded from
+  them. `sub_fail` counts packets that passed the FCS and still do not parse
+  as a video packet. `flightreport.py` prints both as its SALVAGE section,
+  which also reads the `salvaged` and `salvage_only` keys older recordings
+  carry.
 
 ### `link.video` — delivery, latency, slices
 
@@ -355,7 +356,7 @@ draws a `refresh:` line in the LADDER panel, right after `nack:`, folding
 
 - `id`, `up`, `kind` (`"usb"` | `"relay"`; relays follow the USB cards),
   `frames`, `crc_fail`, rates, and `classes` (per-RF-class RSSI/SNR/EVM).
-- `crc_fail` counts FCS-failed frames (see salvage above). Foreign traffic
+- `crc_fail` counts FCS-failed frames (see `corrupt` above). Foreign traffic
   that fails FCS is counted too (the SA filter cannot trust a corrupt
   address), so a busy channel shows a slow creep with the drone off;
   `MABUR_GAPLOG=1` prints one `crcfail card=… seq=…` stderr line per event.
@@ -461,6 +462,10 @@ fields once per `drone.tlm_seq` (`flightreport.py` does).
   Telem period.
 - `rcf.{age_ms, rx_pps}`, `enc.cmd_kbps`, `txq_wait_ms` (per-period max
   TxQueue wait), `txq.{drops, drop_pps}`, `radio.usb_fail`.
+- `radio.igi_floor` — the 40 MHz IGI floor the drone's radio holds now
+  (Telem `igi_floor`, raw register value, 34 = 0x22). It starts at the
+  image's base and moves only when the drone's IGI floor watchdog raises
+  it; a higher floor makes the drone hear a weak uplink less well.
 - `rcf.delivery_pct`, `rcf.uplink` — uplink delivery
   (`gs/src/uplink_delivery.h`):
   - **`delivery_pct`:** the drone's accepted RCFs (Δ`Telem.rcf_rx`) over the GS's sent RCFs, across a trailing ~10 s window. It's an integer 0–100, or `null` until a window spans 9 s or after a maburd restart. The denominator is RCFs only, never DISC: dividing by all control sends reads a healthy uplink as ~30 % once video stops and the GS falls back to DISC. Recorded flights sit at 94–95 %.
@@ -517,8 +522,8 @@ hands on the buttons — `key`, `view`, `snap` — detailed in
 
 maburgs writes a per-session directory when `debug_log.enable` is set
 (shipped default `false` — the bench GS turns it on): `<debug_log.dir>/NNNN/`
-holding `flight.jsonl`, `ctl.log`, `probe.log`, `au.log`, `fec.log` and
-`scan.log` (`au.log` only while `[au_ring] enable`); maburplay writes
+holding `flight.jsonl`, `ctl.log`, `probe.log`, `au.log`, `fec.log`,
+`events.log` and `scan.log` (`au.log` only while `[au_ring] enable`); maburplay writes
 `lat.log` and `frame.log` into the same directory by following the
 `/tmp/mabur-session` marker and holds no logging config of its own
 (`gs/src/debug_session.h`). Nothing is written until the knob is set, and
@@ -532,7 +537,7 @@ holding `flight.jsonl`, `ctl.log`, `probe.log`, `au.log`, `fec.log` and
 - **A new link session is a new directory.** When the GS adopts a new
   drone `vtx_nonce` — a maburd restart, a maburgs restart, or a re-link after
   the GS was silent for the drone's `failsafe_ms` (3 s by default) — maburgs
-  rotates in place — next NNNN, marker rewritten, all six files reopened under it
+  rotates in place — next NNNN, marker rewritten, every file reopened under it
   with their format marker at the top — with no process restart and no video
   blink; maburplay's `lat.log` and `frame.log` follow the marker within 5 s. Cumulative
   sideport counters do NOT reset at a rotation (same maburgs process), so the
@@ -545,7 +550,7 @@ holding `flight.jsonl`, `ctl.log`, `probe.log`, `au.log`, `fec.log` and
   loss of 3 s or more mid-flight therefore splits that flight, by design.
 - **One clock.** Every file stamps CLOCK_MONOTONIC, so any two rows join
   directly.
-- **One writer thread.** All six maburgs files go through one writer thread
+- **One writer thread.** All maburgs files go through one writer thread
   (`gs/src/log_writer.h`) whose per-stream ring can fill under load; when it
   does, the writer counts the dropped lines and at its next 1 Hz flush
   appends `# dropped N` into the affected file, so a gap is visible in the
@@ -577,7 +582,8 @@ adaptive from a live static pin is a re-entry too, reason `unpin` (its
 - `S` — dwell sample every `debug_log.ctl_period_ms`: rung, util `u`/`u3`
   (arrival-booked pre-FEC loss), residuals, RF labels, fade deltas, and three
   trailing probe columns `probe_rung probe_u probe_n` (`-1 nan 0` when
-  nothing is commanded).
+  nothing is commanded). `probe_n` counts probe packets (FEC
+  blocks in older files, up to 4 to a packet).
 - `E` — rung transition with reason.
 - `P` — probe gate STATE EDGE (`clean|lossy|noinfo`) — a gate edge, not a
   probe outcome.
@@ -607,7 +613,10 @@ an "s3-settle-refire canary" (demotes landing 300–360 ms after an
 
 One row per finalized received probe body — roughly one per AU, far denser
 than the ctl log's `S` lines (`gs/src/probe_log.h`). Header
-`probelog 3 bpb=<bpb>`, then
+`probelog 3 bpb=1` — a probe packet is one FEC block, so `blocks_ok` is 0
+or 1. Older files carry other counts, and may repeat the header with a new
+one mid-file: there a row's `blocks_ok` is out of the `bpb` of the last
+header above it. Then
 `<t_ms> <seq> <mcs> <bw> <enh_fid> <blocks_ok> <card_mask> <snr_c0> <snr_c1> <evm_c0> <evm_c1> <first_ms>`.
 `t_ms` is the finalize tick (~10 ms coarse), `first_ms` the radio's arrival
 stamp of the body's first sight on any card (mono ms to 3 decimals, same
@@ -634,7 +643,7 @@ Twenty columns:
 
 `t_us` is CLOCK_MONOTONIC µs. `t_first`/`t_complete` are the AU's mono-µs
 latency stamps (first body / finish()). `enc`/`dq` are the drone's
-SBI-latched `enc_us`/`drone_q_ms` (venc encode time, true TxQueue wait —
+own `enc_us`/`drone_q_ms` from the packet header (venc encode time, true TxQueue wait —
 ~0 when healthy) carried on the AU's first fragment. `air` is the drone's
 modelled air backlog at that frame (`AirClock`, [`docs/link-adaptation.md`](https://github.com/gilankpam/mabur/blob/master/docs/link-adaptation.md)
 "Drone air clock"). `slices kept filled after_hole` are slice salvage
@@ -696,6 +705,37 @@ and `flightreport.py`'s REFRESH section (requests by reason, retries,
 heal_ms distribution, and how many requests fall within 2 s of a ladder
 demote / a FEC episode) prints from it — on a bare `fec.log` argument and
 in session mode alike.
+
+### `events.log` (`eventlog 2`)
+
+The timeline of what a lost frame set off. The header names the settings in
+effect: `eventlog 2 enh_skip_ms=<n> enh_lost_demote=<0|1> decide_on_loss=<0|1>
+exact_loss=<0|1> feedback_ms=<n>` (all four loss rules read off with a relay
+card). Every row is a letter, the mono ms and its fields:
+
+| Row | Fields | When |
+|---|---|---|
+| `X` | `sid frame n mcs counted` | the send order proved a frame dead: its layer, number, source count and the MCS it was heard at; `counted` 1 = it is the ladder's loss, 0 = it left at another rate than the one commanded now. Only with `exact_loss` |
+| `D` | `enh\|base\|both from to` | a ladder step brought forward by a lost frame, rung before and after (they may be equal) |
+| `C` | `rcf\|nack\|other held_ms card ok seq` | a control frame was sent, after waiting `held_ms` for its slot |
+| `M` | `old new` | the video's MCS changed on the air |
+| `N` | `counter syms repeat first_seq settle_ms gap_ms` | a re-send was asked for; `repeat` 1 = it holds a second try |
+| `F` | `enh_lost base_lost base_saved_by_nack enh_skipped enh_group_dropped` | what this tick added to each frame counter |
+| `Y` | `filled late wasted deadline suppressed lead_skipped` | what this tick added to each re-send outcome ([`docs/fec-nack.md`](https://github.com/gilankpam/mabur/blob/master/docs/fec-nack.md)) |
+
+### `MABUR_PKTLOG`
+
+`MABUR_PKTLOG=<file>` in the environment of `maburgs` writes one line per drone
+packet each card hands over, for offline work on the send order. It is not part
+of the session directory and grows without limit. Columns:
+
+    card mono_us tsfl mac_seq crc_ok mcs sid_byte len repair seq window_len repair_key whole
+
+`sid_byte` has bit 7 set on a re-sent packet (−1 on a body too short to hold
+one); `repair` is −1, and `seq`, `window_len` and `repair_key` are 0, when the
+header does not parse; `whole` is 1 when it parses and the symbol is complete.
+`window_len` and `repair_key` carry the frame fields
+([`docs/rc-protocol.md`](https://github.com/gilankpam/mabur/blob/master/docs/rc-protocol.md)).
 
 ### `scan.log` (`scanlog 8`)
 
@@ -1355,7 +1395,7 @@ all.
   with `bitrate_max_kbps` set, and drives the GS loss-sim rig above
   through three steps (`sched.py`: `clean`, `l2b1`, `l5b3`) while
   snapshotting the drone's per-thread CPU (`snap.sh`); `analyze.py OUTDIR
-  SESSROOT` reads `au.log`/`frame.log` per arm x step and prints
+  SESSROOT [BLOCK_BYTES]` reads `au.log`/`frame.log` per arm x step and prints
   completion-excess percentiles, truncation, display e2e and per-thread
   CPU. `build-losssim-arm64.sh` cross-builds the musl-static
   `maburgs-losssim` these runs need.
@@ -1434,16 +1474,10 @@ trim's own rate); `rc: low_power ENTER/EXIT` lines mark transitions,
 the phase lock's first offset, clamps and refusals) and the 5 s
 `frame_ring:` line (below).
 
-Also on that 5 s cadence, one `fec_worker sid=<n>:` line per UEP stream
-when its counters moved: `jobs=`/`build_us/job=` and `joins=`/
-`join_wait_us mean=/max=` cover the async repair worker,
-`qdepth_max=`/`backlog_drops=` its queue depth and drops, and `inline=`
-counts only queue-full inline fallbacks (the async path building a repair
-on the hot thread because the worker queue was full) — never the
-frame-end batch. `frame_end=` is the repairs a declared video frame's
-flush() built and sank inline at the frame's end (held tail credit spent
-as its own small batch, [`docs/airtime-model.md`](https://github.com/gilankpam/mabur/blob/master/docs/airtime-model.md) "Repairs at the frame
-end"), and `frame_end_us/rep=` their mean build-plus-sink µs.
+Also on that 5 s cadence, one `maburd fec sid=<n>:` line per UEP stream that
+built repairs: `frame_end=` is how many, `frame_end_us/rep=` the mean µs to
+build one and hand it to the sender. Repairs are built on the hot thread when
+their frame ends ([`docs/airtime-model.md`](https://github.com/gilankpam/mabur/blob/master/docs/airtime-model.md)).
 
 The MAVLink parameter component (T_MAV, `drone/src/mav_component.h`) logs
 to the same stderr. At boot: `maburd mav: component sys 1 comp 191,

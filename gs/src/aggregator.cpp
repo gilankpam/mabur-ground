@@ -1,7 +1,11 @@
 #include "aggregator.h"
 
+#include <cstdio>
+#include <cstdlib>
+
+#include "block_limits.h"
 #include "mabur/rc_proto.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "strf.h"
 
 
@@ -68,13 +72,15 @@ static void fold_rf(Track& t, double rssi, double snr, const uint8_t* rssi_ab,
 bool is_video_body(const uint8_t* body, size_t len) {
   if (mabur::rc::frame_type(body, len) >= 0 || mabur::rc::is_foreign_rc_version(body, len))
     return false;
-  const int sid = mabur::sbi_peek_stream_id(body, len);
+  const int sid = mabur::sw::peek_sid(body, len);
   return sid != mabur::kMspStreamId && sid != mabur::kProbeStreamId;
 }
 
 Aggregator::Aggregator(const std::array<mabur::UepLayerCfg, 2>& layers,
                        uint32_t seq_horizon, int n_cards, uint32_t arrival_guard)
-    : dec_(layers, seq_horizon, arrival_guard), cards_(static_cast<size_t>(n_cards)) {}
+    : dec_(layers, seq_horizon, arrival_guard),
+      ledger_(n_cards),
+      cards_(static_cast<size_t>(n_cards)) {}
 
 void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   if (m.card_id >= cards_.size()) {
@@ -122,7 +128,30 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
     return;
   }
 
-  const int stream_id = mabur::sbi_peek_stream_id(m.body.data(), m.body.size());
+  const int stream_id = mabur::sw::peek_sid(m.body.data(), m.body.size());
+
+  // MABUR_PKTLOG=<file>: one line per drone body, for offline analysis
+  // (docs/observability.md). sid is the raw byte (bit 7 = retransmit).
+  static FILE* pktlog = [] {
+    const char* p = std::getenv("MABUR_PKTLOG");
+    FILE* f = p ? std::fopen(p, "w") : nullptr;
+    if (f) std::setvbuf(f, nullptr, _IOFBF, 1 << 20);
+    return f;
+  }();
+  if (pktlog) {
+    mabur::sw::SwHeader h;
+    const bool sw = mabur::sw::parse_header(m.body.data(), m.body.size(), &h);
+    mabur::sw::SwHeader hv;  // last column: the packet parses and is whole
+    const bool whole = mabur::sw::verify(m.body.data(), m.body.size(), &hv);
+    std::fprintf(pktlog, "%u %llu %u %u %d %u %d %zu %d %u %u %u %d\n",
+                 static_cast<unsigned>(m.card_id),
+                 static_cast<unsigned long long>(m.mono_us), m.tsfl,
+                 static_cast<unsigned>(m.mac_seq), m.crc_ok ? 1 : 0,
+                 static_cast<unsigned>(m.mcs),
+                 m.body.size() > 8 ? m.body[8] : -1, m.body.size(),
+                 sw ? (h.repair ? 1 : 0) : -1, sw ? h.seq : 0,
+                 sw ? h.window_len : 0, sw ? h.repair_key : 0, whole ? 1 : 0);
+  }
 
 #ifdef MABUR_LOSS_SIM
   // BENCH RIG (MABUR_LOSS_SIM): injected loss, --loss-sim.
@@ -134,11 +163,19 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   // crc_ok gate: a corrupt body's peeked stream_id is untrustworthy, and
   // injecting on it would drop a randomly-misidentified stream.
   if (m.crc_ok && loss_sim_.should_drop(m.card_id, stream_id)) return;
+  // MABUR_FADE_CARD=<n>: the fade hits that card alone (one card fading
+  // while the other hears).
+  static const int fade_card = [] { const char* e = std::getenv("MABUR_FADE_CARD"); return e ? std::atoi(e) : -1; }();
+  if (m.crc_ok && (fade_card < 0 || fade_card == m.card_id) &&
+      loss_sim_.fade_drop(m.body.data(), m.body.size(), stream_id,
+                          static_cast<int>(m.mcs), m.mono_us)) return;
 #endif
 
   ++c.frames;
   c.rx_bytes += m.body.size();
   c.last_frame_us = m.mono_us;
+  if (m.crc_ok && stream_id == 0) last_base_us_ = m.mono_us;
+  if (m.crc_ok && stream_id == 1) last_enh_us_ = m.mono_us;
 
   if (!m.crc_ok) {
     ++c.crc_fail;
@@ -292,20 +329,40 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
   // path reads it, and it is never video. crc_ok: the two-byte magic alone
   // matches about one corrupt video body in 65536.
   if (m.crc_ok && mabur::rc::is_foreign_rc_version(m.body.data(), m.body.size())) return;
+  // A packet has no checksum of its own: one the radio flagged as damaged
+  // was counted above (crc_fail) and goes no further than the decoder's
+  // own per-stream count.
   if (stream_id == mabur::kMspStreamId) {
-    if (msp_sink_) msp_sink_(m.body.data(), m.body.size(), m.mono_us);
+    if (m.crc_ok && msp_sink_) msp_sink_(m.body.data(), m.body.size(), m.mono_us);
     return;
   }
   if (stream_id == mabur::kProbeStreamId) {
     // Probe stream: scored by ProbeTrack, never decoded.
-    // FCS-failed bodies still reach the sink — parse_probe_body salvages
-    // CRC-clean sub-blocks exactly as the video decoder does, so probe loss
-    // stays comparable to video loss.
-    if (probe_sink_) probe_sink_(m.card_id, m);
+    if (m.crc_ok && probe_sink_) probe_sink_(m.card_id, m);
     return;
   }
   ++c.video_bodies;
   last_video_us_ = m.mono_us;
+  // The send-order record, fed before the decoder so a fragment the
+  // decoder hands out already sees this packet's consequences.
+  if (m.crc_ok && (stream_id == 0 || stream_id == 1)) {
+    mabur::sw::SwHeader h;
+    if (mabur::sw::verify(m.body.data(), m.body.size(), &h) && h.frame) {
+      FrameLedger::Pkt p;
+      p.card = m.card_id;
+      p.sid = static_cast<uint8_t>(stream_id);
+      p.repair = h.repair;
+      p.retx = h.retx;
+      p.frame_no = static_cast<uint16_t>(h.repair_key >> 16);
+      p.idx = static_cast<uint8_t>(h.repair_key >> 8);
+      p.r = static_cast<uint8_t>(h.repair_key);
+      p.n = h.window_len;
+      p.seq = h.seq;
+      p.mcs = m.mcs;
+      p.us = m.mono_us;
+      ledger_.on_packet(p);
+    }
+  }
   for (const auto& r :
        dec_.add_body(m.body.data(), m.body.size(), m.mono_us / 1000, m.mcs,
                      m.mono_us, m.crc_ok))

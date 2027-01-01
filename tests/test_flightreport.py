@@ -237,6 +237,31 @@ def test_salvage_section_totals_and_per_rung():
     assert re.search(r"rung 2:.*corrupt=1\b.*salvaged=2\b.*sub_fail=2\b.*abandoned=10\b", sec), sec
 
 
+def test_salvage_section_reads_a_recording_without_the_salvage_keys():
+    """A receiver that takes nothing out of a damaged packet exports corrupt,
+    sub_fail and abandoned only: the section prints those and names neither
+    absent counter."""
+    rows = [
+        _mk_salvage_row(0,    0, crc_fail=0, corrupt=0, salvaged=0, sub_fail=0, abandoned=0),
+        _mk_salvage_row(500,  0, crc_fail=2, corrupt=2, salvaged=0, sub_fail=3, abandoned=4),
+        _mk_salvage_row(1000, 2, crc_fail=4, corrupt=3, salvaged=0, sub_fail=5, abandoned=14),
+    ]
+    for r in rows:
+        for s in r["link"]["streams"]:
+            s.pop("salvaged")
+            s.pop("salvage_only", None)
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "flight.jsonl"
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        result = subprocess.run([sys.executable, "tools/flightreport.py", str(p)],
+                                capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    sec = result.stdout[result.stdout.find("SALVAGE"):]
+    assert re.search(r"stream 0:.*corrupt=3\b.*sub_fail=5\b.*abandoned=14\b", sec), sec
+    assert re.search(r"rung 2:.*corrupt=1\b.*sub_fail=2\b.*abandoned=10\b", sec), sec
+    assert "salvaged=" not in sec and "salvage_only=" not in sec, sec
+
+
 def test_salvage_section_reports_salvage_only_per_stream_and_rung():
     """salvage_only: seqs whose only arrival was a salvaged sub-block.
     Differenced and attributed like the other counters: rung 0 moves 2, rung 2
@@ -1334,6 +1359,32 @@ class CtlLog10Test(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("mcs3/20: bodies=1", out)
         self.assertIn("mcs3/40: bodies=2", out)
+
+    def _block_loss(self, text):
+        d = tempfile.mkdtemp(); p = os.path.join(d, "probe.log")
+        with open(p, "w") as f: f.write(text)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            flightreport.print_probe_report({"E": [], "P": []}, flightreport.load_probelog(p))
+        return re.search(r"block_loss=(\S+)", buf.getvalue()).group(1)
+
+    def test_probelog_rows_count_blocks_by_the_header_above_them(self):
+        """The drone can restart with another block count: the log then
+        carries a second header, and each row is scored by the one above it."""
+        h1, h2 = "probelog 3 bpb=1\n", "probelog 3 bpb=2\n"
+        row = "%d %d 3 20 %d %d 1 30.0 nan -23.0 nan %d.000\n"
+        two = row % (1000, 10, 5, 2, 1000) + row % (1033, 11, 6, 2, 1033)
+        self.assertEqual(self._block_loss(h1 + h2 + two), "0.000")
+        # The header can also come last: a restarted drone's first packet
+        # lands before the log moves to the new session's directory.
+        self.assertEqual(self._block_loss(h2 + two + h1), "0.000")
+        one = row % (1066, 12, 7, 1, 1066)
+        self.assertEqual(self._block_loss(h2 + two + h1 + one), "0.000")
+        self.assertEqual(self._block_loss(h2 + two + one), "0.167")   # 5 of 6
+        # A lost body counts at its own size: 2 + 1 of 2 + 1 + 1.
+        after_gap = row % (1099, 12, 8, 1, 1099)
+        self.assertEqual(
+            self._block_loss(h2 + row % (1033, 10, 6, 2, 1033) + h1 + after_gap), "0.250")
 
     def test_probelog_v2_rows_default_bw_20(self):
         d = tempfile.mkdtemp(); p = os.path.join(d, "probe.log")
@@ -2550,6 +2601,7 @@ if __name__ == "__main__":
     test_find_episodes_gap_boundary_closes_run()
     test_s3_settle_refire_canary()
     test_salvage_section_totals_and_per_rung()
+    test_salvage_section_reads_a_recording_without_the_salvage_keys()
     test_salvage_section_reports_salvage_only_per_stream_and_rung()
     test_salvage_section_absent_on_old_recordings()
     test_salvage_section_survives_counter_reset_on_restart()

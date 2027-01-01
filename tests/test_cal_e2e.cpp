@@ -102,9 +102,6 @@ power_mode = "none"      # set to offset to fly the measured walls
 legacy_wall_rel   = 63
 wall_margin_db    = 1.0
 
-[fec]
-symbol_size = 332
-
 [air_clock]
 shed_ms       = 25
 efficiency_20 = [0.93, 0.88, 0.84, 0.8, 0.76, 0.76, 0.78, 0.76]
@@ -339,8 +336,7 @@ struct Kit {
   static mabur::CalSweepCfg make_cal_cfg(const mabur::Config& c) {
     mabur::CalSweepCfg s;
     s.ldpc = true;  // radio.ldpc as the link flies it
-    s.capacity_frame_len = 13 + static_cast<size_t>(c.fec.blocks_per_body[1]) *
-                                    (16 + static_cast<size_t>(c.fec.symbol_size[1]));
+    s.capacity_frame_len = mabur::sw::kSwHeaderLen + static_cast<size_t>(c.fec.symbol_size());
     return s;
   }
 

@@ -102,24 +102,9 @@ echo "== fixture -> maburd bodies -> maburgs -> AU ring (same chain as gs_au_e2e
 "$MABURD" -c "$MABUR_DIR/bundle/mabur.default.toml" --dry-run --in "$FIX" --out "$TMP/bodies.bin" \
   --rc-in "$TMP/rc.bin"
 
-# Same symbol_size 332 pin as run_gs_au_e2e.sh: now redundant with PR #11's
-# encode-time default, but it documents the encode geometry contract this
-# test relies on (the gs bundle default is stale vs the drone bundle).
-#
-# Range-anchored sed, not a bare one: `symbol_size` also appears under [msp].
-sed -e "/^\[fec\]/,/^\[/ s|^symbol_size = .*|symbol_size = 332|" \
-    -e "/^\[au_ring\]/,/^\[/ s|^path *= .*|path = \"$TMP/au-ring\"|" \
+sed -e "/^\[au_ring\]/,/^\[/ s|^path *= .*|path = \"$TMP/au-ring\"|" \
     -e "/^\[au_ring\]/,/^\[/ s|^socket *= .*|socket = \"$TMP/au-ring.sock\"|" \
     gs/bundle/maburgs.default.toml > "$TMP/gs.toml"
-
-# The sed above is layout-sensitive (bare `^symbol_size = ` anchor): if the
-# bundle's [fec] section is ever reworded or re-indented, it silently stops
-# matching and the test would still pass, just against whatever symbol_size
-# the bundle shipped with. Assert the pin actually landed.
-sed -n '/^\[fec\]/,/^\[/p' "$TMP/gs.toml" | grep -q '^symbol_size = 332$' || {
-  echo "FAIL: fec.symbol_size sed did not match in $TMP/gs.toml -- bundle layout changed" >&2
-  exit 1
-}
 
 "$MABURGS" -c "$TMP/gs.toml" --dry-run --in "$TMP/bodies.bin"
 

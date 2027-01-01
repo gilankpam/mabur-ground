@@ -58,8 +58,6 @@ void fill_stream_row(StatsStreamIn& o, const LayerStats& st) {
   o.bodies = st.bodies;
   o.subblocks_failed = st.subblocks_failed;
   o.bodies_corrupt = st.bodies_corrupt;
-  o.subblocks_salvaged = st.subblocks_salvaged;
-  o.arr_salvage_only = st.arr_salvage_only;
   o.syms_recovered = st.syms_recovered;
   o.syms_recovered_arrived = st.syms_recovered_arrived;
   o.syms_abandoned = st.syms_abandoned;

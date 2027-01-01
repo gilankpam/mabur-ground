@@ -4,9 +4,10 @@
 
 namespace maburgs {
 
-ProbeLog::ProbeLog(LogWriter& w, const std::string& dir, int bpb)
-    : w_(w), s_(w.open(dir, "probe.log",
-                       "probelog 3 bpb=" + std::to_string(bpb))) {}
+ProbeLog::ProbeLog(LogWriter& w, const std::string& dir)
+    : w_(w), s_(w.open(dir, "probe.log", "probelog 3 bpb=1")) {}
+
+void ProbeLog::rotate(const std::string& dir) { w_.reopen(s_, dir); }
 
 void ProbeLog::row(double t_ms, uint32_t seq, int mcs, int bw, uint16_t enh_fid,
                     int blocks_ok, uint32_t card_mask, double snr0,

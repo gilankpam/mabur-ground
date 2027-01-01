@@ -10,7 +10,7 @@
 #include "mtest.h"
 #include "ladder_residual.h"
 #include "mabur/frame_wire.h"
-#include "mabur/sbi.h"
+#include "mabur/sw_wire.h"
 #include "mabur/uep_decoder.h"
 #include "mabur/uep_encoder.h"
 using namespace mabur;
@@ -49,7 +49,6 @@ std::array<UepLayerCfg, 2> one_symbol_layers() {
   std::array<UepLayerCfg, 2> layers{};
   for (int s = 0; s < 2; ++s) {
     layers[static_cast<size_t>(s)].fec = SwConfig{512, 8, 0.5};
-    layers[static_cast<size_t>(s)].blocks_per_body = 1;
   }
   return layers;
 }
@@ -62,7 +61,7 @@ std::array<UepLayerCfg, 2> one_symbol_layers() {
 // 2 all arrive here; nothing is dropped; the demote input must read clean.
 TEST(reorder_completion_is_not_residual_loss) {
   auto layers = one_symbol_layers();
-  UepEncoder enc(layers, /*flush_ms=*/15);
+  UepEncoder enc(layers);
   UepDecoder dec(layers);
   std::mt19937 rng(7);
   uint64_t now = 1000;
@@ -95,7 +94,7 @@ TEST(reorder_completion_is_not_residual_loss) {
 // being immune to arrival order.
 TEST(dropped_unit_is_residual_loss) {
   auto layers = one_symbol_layers();
-  UepEncoder enc(layers, /*flush_ms=*/15);
+  UepEncoder enc(layers);
   UepDecoder dec(layers);
   std::mt19937 rng(7);
   uint64_t now = 1000;
@@ -120,7 +119,7 @@ TEST(dropped_unit_is_residual_loss) {
 // the video only.
 TEST(retx_filled_symbol_is_still_residual_loss) {
   auto layers = one_symbol_layers();
-  UepEncoder enc(layers, /*flush_ms=*/15);
+  UepEncoder enc(layers);
   UepDecoder dec(layers);
   std::mt19937 rng(7);
   uint64_t now = 1000;
@@ -135,7 +134,7 @@ TEST(retx_filled_symbol_is_still_residual_loss) {
       // retransmit shows up right away, re-marked exactly as
       // uep_decoder_marks_retx_bodies_and_reports_sw_seq builds one.
       auto marked = bodies[0].body;
-      marked[3] |= mabur::kSbiRetxMark;
+      mabur::sw::mark_retx(marked.data(), marked.size());
       dec.add_body(marked.data(), marked.size(), now);
       continue;
     }
@@ -154,7 +153,7 @@ TEST(retx_filled_symbol_is_still_residual_loss) {
 // sideport/OSD number must not silently be base-only, nor double-count.
 TEST(pooled_residual_counts_sum_both_layers) {
   auto layers = one_symbol_layers();
-  UepEncoder enc(layers, /*flush_ms=*/15);
+  UepEncoder enc(layers);
   UepDecoder dec(layers);
   std::mt19937 rng(11);
   uint64_t now = 1000;

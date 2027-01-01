@@ -20,6 +20,7 @@
 #include <deque>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -42,6 +43,8 @@
 #include "mabur/link_key.h"
 #include "mabur/mav.h"
 #include "mabur/rc_proto.h"
+#include "mabur/sw_wire.h"
+#include "mabur/sw_wire.h"
 #include "mav_component.h"
 #include "mtest.h"
 #include "probe_log.h"
@@ -67,7 +70,8 @@ struct LoopActuator : mabur::Actuator {
   bool set_roi_qp(int) override { return true; }
   bool set_fps(int) override { return true; }
   void request_idr() override {}
-  void retune(uint8_t, const char*) override {}
+  uint8_t ch = 0;  // the last channel the agent moved to
+  void retune(uint8_t c, const char*) override { ch = c; }
   bool set_record(bool on) override {
     record_calls.push_back(on);
     return true;
@@ -225,7 +229,7 @@ struct ScratchLogs {
   ScratchLogs(const char* root, const std::string& ctl_header)
       : dir(fresh_dir(root)),
         ctl(writer, dir, ctl_header),
-        probe(writer, dir, 4),
+        probe(writer, dir),
         fec(writer, dir),
         scan(writer, dir, "channels=136,149,161 mode=pinned") {}
   maburgs::GsLogs pointers() {
@@ -267,10 +271,15 @@ struct Rig {
   // radio.channel auto.
   const int n_cards_arg;
   const bool pinned_arg;
+  bool fast_demote_arg = false;
+  bool exact_arg = false;
+  bool relay_arg = false;   // card 1 is a relay
   FakeClock clk;
   maburgs::Config cfg = [this] {
     maburgs::Config c = gs_config();
     if (!pinned_arg) c.radio.pin.reset();
+    c.link.enh_lost_demote = c.link.decide_on_loss = fast_demote_arg;
+    c.link.exact_loss = exact_arg;
     return c;
   }();
   const uint8_t width = maburgs::derived_width(cfg.link);
@@ -281,11 +290,13 @@ struct Rig {
       c.width_mhz = width;
       c.clk = &clk;
     }
+    cards[1].relay = relay_arg;
     return 0;
   }();
 
   // Host captures.
   std::vector<std::string> lines;
+  std::vector<std::string> events;  // events.log rows
   Rec rec;
   std::vector<std::vector<uint8_t>> to_peer;
   int msp_out = 0, link_sessions = 0;
@@ -294,8 +305,11 @@ struct Rig {
   maburgs::GsHost host = make_host();
   maburgs::GsLogs logs;
   uint32_t rz_nonce_arg;
-  explicit Rig(uint32_t rz_nonce = 0, int n_cards = 2, bool pinned = true)
-      : n_cards_arg(n_cards), pinned_arg(pinned), rz_nonce_arg(rz_nonce) {}
+  explicit Rig(uint32_t rz_nonce = 0, int n_cards = 2, bool pinned = true,
+               bool fast_demote = false, bool exact = false, bool relay = false)
+      : n_cards_arg(n_cards), pinned_arg(pinned), fast_demote_arg(fast_demote),
+        exact_arg(exact), relay_arg(relay),
+        rz_nonce_arg(rz_nonce) {}
   maburgs::GsOpts opts = [this] {
     maburgs::GsOpts o;
     o.threaded = false;
@@ -330,6 +344,9 @@ struct Rig {
   int mute_card = -1;          // the air reaches the GS on the other card only
   bool gs_deaf = false;        // nothing reaches the GS; the drone still hears it
   bool dump_next = false;      // the next tick runs with dump_now
+  // The air has channels: a card and the drone (at act.ch) hear each other
+  // only on the same one.
+  bool on_channels = false;
 
   // The air.
   std::deque<std::vector<uint8_t>> to_gs;      // drone frames, delivered next pass
@@ -345,6 +362,7 @@ struct Rig {
   maburgs::GsHost make_host() {
     maburgs::GsHost h;
     h.log = [this](const std::string& l) { lines.push_back(l); };
+    h.event = [this](const std::string& l) { events.push_back(l); };
     h.video.begin_frame = [this](const mabur::framewire::FrameHdr&, uint8_t, uint8_t) {
       ++rec.begins;
       rec.aus.emplace_back();
@@ -510,10 +528,11 @@ struct Rig {
     m.body = std::move(body);
     return m;
   }
+  bool in_range(int c) { return !on_channels || card(c).channel() == act.ch; }
   void deliver(const mabur::node::RxBody& m) {
     if (gs_deaf) return;
     for (int c = 0; c < n_cards_arg; ++c) {
-      if (c == mute_card) continue;
+      if (c == mute_card || !in_range(c)) continue;
       mabur::node::RxBody copy = m;
       copy.card_id = static_cast<uint8_t>(c);
       copy.rx_channel = card(c).channel();
@@ -555,7 +574,7 @@ struct Rig {
     for (int c = 0; c < n_cards_arg; ++c) {
       auto& sent = card(c).sent;
       for (; forwarded[static_cast<size_t>(c)] < sent.size(); ++forwarded[static_cast<size_t>(c)])
-        if (c != mute_card) to_drone(sent[forwarded[static_cast<size_t>(c)]], clk.now_ms());
+        if (c != mute_card && in_range(c)) to_drone(sent[forwarded[static_cast<size_t>(c)]], clk.now_ms());
     }
     drone_step(clk.now_ms());
     if (silent) sends_while_radio_silent += static_cast<int>(sent_total() - sent_before);
@@ -592,20 +611,22 @@ struct Rig {
       if (lines[i].find(s) != std::string::npos) return i;
     return lines.size();
   }
-  bool has_line(const std::string& s) const {
-    for (const auto& l : lines)
-      if (l.find(s) != std::string::npos) return true;
-    return false;
+  bool has_line(const std::string& s) const { return line_at(s, 0) < lines.size(); }
+  int count_lines(const std::string& s) const {
+    int n = 0;
+    for (const auto& l : lines) n += l.find(s) != std::string::npos ? 1 : 0;
+    return n;
   }
 
   // gen_bodies(n, 10, drop_every) from now on, both cards; the last AU's
-  // timeout has run when it returns.
+  // timeout has run when it returns. A lossy feed's AUs are twice the size, 6
+  // bodies: at 3, every 2nd body lost leaves each base AU all it needs.
   void feed_video(int n, int drop_every = 0) {
     fed_aus = n;
     const uint64_t t0 = clk.now_us();
     const uint8_t flags = video_discont ? mabur::framewire::kFlagDiscont : 0;
     video_discont = false;
-    for (auto m : gen_bodies(n, 10, drop_every, 2400, flags)) {
+    for (auto m : gen_bodies(n, 10, drop_every, drop_every ? 4800 : 2400, flags)) {
       m.mono_us += t0;
       m.rx_channel = card(0).channel();
       video.push_back(std::move(m));
@@ -651,6 +672,24 @@ TEST(no_video_before_the_session_then_every_au_leaves_complete) {
   CHECK(r.rec.n_complete() == 40);
   CHECK(r.rec.aus.back().size() == 2406);  // 6 header bytes + the 2400-byte payload
   CHECK(r.stats().frames_clean == 40);
+}
+
+// The link forms where the drone is found and hops to the pin: video is
+// decoded at both ends of the way.
+TEST(video_is_decoded_where_the_link_goes) {
+  Rig r;
+  r.agent = std::make_unique<RcAgent>(r.dcfg, r.act, nullptr, /*start_ch=*/149);
+  r.act.ch = 149;
+  r.link_up();  // the DISC finds it whatever the channel: an unthreaded scout sends none
+  r.on_channels = true;
+  REQUIRE(r.has_line("drone found on 149 (op 136)"));
+  // The relocation is an ordinary hop: video on the pin confirms it.
+  r.feed_video(300);
+  CHECK(r.has_line("relocate 149 -> 136 placed"));
+  REQUIRE(r.act.ch == 136 && r.card(0).channel() == 136 && r.card(1).channel() == 136);
+  REQUIRE(!r.rec.complete.empty() && r.rec.aus.front().size() == 2406);
+  CHECK(r.rec.complete.front() && r.rec.aus.front()[4] == 19 << 1);  // the IDR, sent on 149
+  CHECK(r.rec.n_complete() > 200);
 }
 
 TEST(record_wish_and_refresh_request_reach_the_drone) {
@@ -827,6 +866,32 @@ TEST(drone_restart_drops_the_half_frame_and_relinks) {
   CHECK(r.link_sessions == 2);  // link_up and the new drone
 }
 
+// The hop verdict's recovered count (scan.log V rows) is in 332 B blocks: one
+// repaired packet counts as 4.
+TEST(hop_verdict_counts_recovered_in_small_blocks) {
+  Rig r;
+  std::string scan_log;
+  {
+    ScratchLogs l(MABUR_TEST_SCRATCH_DIR, r.core.ctl_header());
+    r.logs = l.pointers();
+    scan_log = l.dir + "/scan.log";
+    r.link_up();
+    r.feed_video(120, /*drop_every=*/7);
+    r.logs = {};
+  }
+  std::ifstream f(scan_log);
+  int with_repairs = 0;
+  for (std::string line; std::getline(f, line);) {
+    std::istringstream in(line);
+    std::string kind, t, verdict, evidence, ref, loss;
+    unsigned recovered = 0;
+    if (!(in >> kind >> t >> verdict >> evidence >> ref >> loss >> recovered) || kind != "V") continue;
+    CHECK(recovered % 4 == 0);
+    with_repairs += recovered > 0 ? 1 : 0;
+  }
+  CHECK(with_repairs > 0);
+}
+
 // A drone silent for longer than link_lost_ms (a maburd restart): the link
 // drops to BEACONING, the video tail goes off and on again.
 TEST(a_silent_drone_restart_drops_the_session_and_relinks) {
@@ -923,7 +988,7 @@ TEST(reads_follow_the_link) {
   // The ladder input is per tick window: NaN once a window holds no frames,
   // so look at it while the bodies (snr 40) are still arriving.
   const uint64_t t0 = r.clk.now_us();
-  for (auto m : gen_bodies(20, 10, 0, 2400, 0)) {
+  for (auto m : gen_bodies(20, 10, 0)) {
     m.mono_us += t0;
     m.rx_channel = r.card(0).channel();
     r.video.push_back(std::move(m));
@@ -1010,14 +1075,39 @@ void clear_sent(Rig& r) {
   for (auto& c : r.cards) c.sent.clear();
   r.forwarded = {};
 }
+// The wire seqs the NACKs sent so far name.
+std::vector<uint32_t> nacked_seqs(const Rig& r) {
+  std::vector<uint32_t> out;
+  for (const auto& n : nacks_on(r))
+    for (int i = 0; i < n.n; ++i)
+      for (uint32_t k = 0; k < 32; ++k)
+        if (n.e[i].bitmap & (1u << k)) out.push_back(n.e[i].first_seq + k);
+  return out;
+}
+// The base-layer source seqs one body carries.
+std::vector<uint32_t> base_seqs(const mabur::node::RxBody& m) {
+  std::vector<uint32_t> out;
+  mabur::sw::SwHeader h;
+  if (mabur::sw::verify(m.body.data(), m.body.size(), &h) && h.sid == 0 && !h.repair)
+    out.push_back(h.seq);
+  return out;
+}
+// A pinned rung: the ladder's util stays 0, so the NACK's stop rule never
+// decides what these tests look at.
+void pin_rung(Rig& r) {
+  maburgs::Config c = r.cfg;
+  c.link.static_mcs = 2;
+  c.link.static_bw = 20;
+  r.core.set_static(c);
+}
 }  // namespace
 
 TEST(nack_requests_unrepairable_base_loss_with_a_tagged_counter_from_1) {
   Rig r;
   REQUIRE(r.cfg.link.nack.enable);
   r.link_up();
-  // Every 2nd body gone: 50 % loss against 0.5 overhead leaves holes the
-  // sliding window never fills, so they age past settle and get requested.
+  // Every 2nd body gone: 50 % loss against 0.5 overhead leaves holes no
+  // repair fills, so they age past settle and get requested.
   r.feed_video(120, /*drop_every=*/2);
   const auto nacks = nacks_on(r);
   REQUIRE(!nacks.empty());
@@ -1032,6 +1122,108 @@ TEST(nack_requests_unrepairable_base_loss_with_a_tagged_counter_from_1) {
   CHECK(rc::verify_control(f->data(), f->size(), r.cfg.link.key, ctx));
   if (nacks.size() > 1) CHECK(nacks[1].counter == 2);
   CHECK(r.core.tx_counts().nack == nacks.size());
+}
+
+// After a long base outage the NACK asks back 64 packets.
+TEST(nack_looks_back_64_packets) {
+  {
+    Rig r;
+    pin_rung(r);
+    r.link_up();
+    const uint64_t t0 = r.clk.now_us();
+    constexpr uint64_t kLostFrom = 400'000, kLostTo = 1'000'000;  // 30 base AUs, 4 packets each
+    uint32_t newest_after = 0;  // the newest seq once the first AU after the outage is in
+    for (auto m : gen_bodies(140, 10, 0, 4800)) {
+      const auto seqs = base_seqs(m);
+      const bool base = mabur::sw::peek_sid(m.body.data(), m.body.size()) == 0;
+      if (base && m.mono_us >= kLostFrom && m.mono_us < kLostTo) continue;
+      if (m.mono_us == kLostTo && !seqs.empty()) newest_after = seqs.back();
+      m.mono_us += t0;
+      r.video.push_back(std::move(m));
+    }
+    r.run_until([&] { return !nacks_on(r).empty(); }, 2000);
+    const auto asked = nacked_seqs(r);
+    REQUIRE(!asked.empty());
+    CHECK(newest_after - asked.front() == 64u);
+  }
+}
+
+// events.log is what a flight is analysed from: the air's MCS, what each tick
+// did to base and enhance frames, and every NACK with its outcome.
+TEST(event_rows_cover_a_lossy_stretch) {
+  Rig r(0, 2, true, /*fast_demote=*/true);
+  r.link_up();
+  r.feed_video(120, /*drop_every=*/2);
+  // That only ever holes the base: now every other enhance body is lost.
+  int enh = 0;
+  for (auto m : gen_bodies(60, 10, 0)) {
+    if (mabur::sw::peek_sid(m.body.data(), m.body.size()) == 1 && ++enh % 2) continue;
+    m.mono_us += r.clk.now_us();
+    m.rx_channel = r.card(0).channel();
+    r.video.push_back(std::move(m));
+  }
+  while (!r.video.empty()) r.step();
+  std::map<char, int> n;
+  int nack_sends = 0;
+  for (const auto& e : r.events) {
+    ++n[e[0]];
+    nack_sends += e[0] == 'C' && e.find(" nack ") != std::string::npos;
+  }
+  CHECK(n['D'] > 0);
+  CHECK(n['M'] > 0);
+  CHECK(n['F'] > 0);
+  CHECK(n['Y'] > 0);
+  CHECK(n['N'] == static_cast<int>(nacks_on(r).size()));
+  CHECK(nack_sends == n['N']);
+}
+
+// Exact loss: a hole the frame's own repairs cover is never asked for,
+// and a frame that cannot heal is asked for and logged as dead.
+TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
+  Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
+  r.link_up();
+  r.feed_video(120, /*drop_every=*/10);
+  CHECK(nacks_on(r).empty());
+  int dead = 0;
+  for (const auto& e : r.events) dead += e[0] == 'X';
+  CHECK(dead == 0);
+  r.feed_video(120, /*drop_every=*/2);
+  CHECK(!nacks_on(r).empty());
+  for (const auto& e : r.events) dead += e[0] == 'X';
+  CHECK(dead > 0);
+  CHECK(r.core.ledger().late_packets() == 0);
+  CHECK(r.core.ledger().lost_packets() > 0);
+}
+
+// A relay hands its packets over later than the loss record waits: whatever
+// the settings say, a core with a relay card runs without the loss rules.
+TEST(a_relay_card_puts_the_loss_rules_out_of_effect) {
+  maburgs::Config c = gs_config();
+  c.link.exact_loss = c.link.enh_lost_demote = c.link.decide_on_loss = true;
+  c.video.enh_skip_ms = 8;
+  FakeCard usb, relay;
+  relay.relay = true;
+  const auto kept = maburgs::loss_rules_for(c, {&usb, &usb});
+  CHECK(kept.link.exact_loss && kept.link.enh_lost_demote && kept.link.decide_on_loss);
+  CHECK(kept.video.enh_skip_ms == 8);
+  const auto off = maburgs::loss_rules_for(c, {&usb, &relay});
+  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote && !off.link.decide_on_loss);
+  CHECK(off.video.enh_skip_ms == 0);
+}
+
+TEST(a_core_with_a_relay_card_says_it_runs_without_the_loss_rules) {
+  const auto says = [](const Rig& r) {
+    int n = 0;
+    for (const auto& l : r.lines) n += l.find("link.exact_loss") != std::string::npos;
+    return n;
+  };
+  Rig with(0, 2, true, /*fast_demote=*/true, /*exact=*/true, /*relay=*/true);
+  CHECK(!with.core.config().link.exact_loss);
+  CHECK(with.core.config().video.enh_skip_ms == 0);
+  CHECK(says(with) == 1);
+  Rig without(0, 2, true, true, true);
+  CHECK(without.core.config().link.exact_loss);
+  CHECK(says(without) == 0);
 }
 
 TEST(nack_off_never_sends_one) {

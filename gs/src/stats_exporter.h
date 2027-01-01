@@ -85,8 +85,7 @@ struct StatsStreamIn {  // copied from mabur::UepDecoder::LayerStats
   uint64_t syms_abandoned_stale = 0;
   uint64_t arr_expected = 0, arr_arrived = 0, arr_expected_stale = 0,
            arr_arrived_stale = 0, arr_late = 0;  // ArrivalTracker
-  uint64_t bodies_corrupt = 0, subblocks_salvaged = 0;  // rx.keep_corrupted
-  uint64_t arr_salvage_only = 0;  // seqs only a salvaged sub-block delivered
+  uint64_t bodies_corrupt = 0;  // rx.keep_corrupted
 };
 
 // One rung of the per-rung EWMA store, copied plain from

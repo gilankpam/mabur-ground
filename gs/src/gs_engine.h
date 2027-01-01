@@ -97,10 +97,6 @@ std::string engine_extras_json(const EngineStats& s);
 // static columns, every value null, every row "idle".
 std::string params_json(const maburgs::ParamClient* pc, uint64_t now_ms);
 
-// The LinkHealthAssembler's config for one card (the enh layer's blocks per
-// body and symbol size), shared by GsEngine and Spotter.
-maburgs::LinkHealthCfg link_health_cfg(const maburgs::Config& cfg);
-
 // Validates the page's channel set/start/width with the shared rules: width
 // 20|40; the set 1-8 unique members in [1,177], at width 40 every member an
 // HT40 pair primary on one offset (mabur::channel_set_issue); start_ch a
