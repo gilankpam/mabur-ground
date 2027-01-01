@@ -1609,12 +1609,25 @@ TEST(radio_relays_entries_are_validated) {
   CHECK(w.find("radio.relays[0]") != std::string::npos);
 }
 
-TEST(exact_loss_is_refused_with_a_relay) {
-  const auto w = what_of([] {
-    maburgs::load_config(write_tmp("[radio]\nrelays = [\"10.83.11.1:8310\"]\n[link]\nexact_loss = true\n"));
-  });
-  CHECK(w.find("link.exact_loss") != std::string::npos && w.find("radio.relays") != std::string::npos);
-  CHECK(maburgs::load_config(write_tmp("[link]\nexact_loss = true\n")).link.exact_loss);
+// The loss rules are on unless the file turns them off.
+TEST(loss_rules_default_on) {
+  const auto c = maburgs::load_config(write_tmp(""));
+  CHECK(c.link.exact_loss);
+  CHECK(c.link.enh_lost_demote);
+  CHECK(c.link.decide_on_loss);
+  CHECK(c.video.enh_skip_ms == 8);
+  const auto off = maburgs::load_config(write_tmp(
+      "[link]\nexact_loss = false\nenh_lost_demote = false\ndecide_on_loss = false\n[video]\nenh_skip_ms = 0\n"));
+  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote && !off.link.decide_on_loss);
+  CHECK(off.video.enh_skip_ms == 0);
+}
+
+// A relay's settings file starts whether or not it names the loss rules: the
+// core, which sees the cards, puts them out of effect (loss_rules_for).
+TEST(a_relay_settings_file_loads_with_the_loss_rules_named_or_not) {
+  const std::string relay = "[radio]\nrelays = [\"10.83.11.1:8310\"]\n";
+  CHECK(!maburgs::load_config(write_tmp(relay)).radio.relays.empty());
+  CHECK(maburgs::load_config(write_tmp(relay + "[link]\nexact_loss = true\n")).link.exact_loss);
 }
 
 TEST(tx_card_may_name_a_relay_after_the_explicit_cards) {

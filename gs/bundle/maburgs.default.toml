@@ -85,9 +85,10 @@ starved_confirm_ms     = 300    # no video this long = fall to the most robust r
 # A second loss check on the droppable enhance-layer frames, which show
 # trouble earlier than the base layer.
 s3_demote              = true   # step down on enhance-layer loss too
-enh_lost_demote        = false  # SPIKE: step down as soon as an enhance frame is given up (needs video.enh_skip_ms)
-decide_on_loss         = false  # SPIKE: decide on a lost frame at once, not at the next feedback period
-exact_loss             = false  # SPIKE: read loss from the send order: skip a dead enhance frame, ask for a base re-send and count the loss without a wait
+enh_lost_demote        = true   # step down as soon as an enhance frame is given up (needs video.enh_skip_ms)
+decide_on_loss         = true   # decide on a lost frame at once, not at the next feedback period
+exact_loss             = true   # read loss from the drone's send order: give up a dead enhance frame, ask for a base re-send and count the loss without a wait
+                                # (these three and video.enh_skip_ms are not used with a relay card)
 s3_down_util           = 0.15   # enhance-layer loss level that triggers a step down
 s3_settle_ms           = 300    # ignore this check just after a rung change
 
@@ -174,7 +175,7 @@ half_life_samples = 600    # samples for old data to count half (600 = about 30 
 frame_gap_timeout_ms     = 50   # how long to wait for a missing piece of a frame
 frame_gap_timeout_max_ms = 100  # the same, upper limit at slow link rates
 frame_lookahead          = 8    # frames that may arrive ahead of a stuck one before it is given up
-enh_skip_ms              = 0    # SPIKE: ms before a holed enhance frame is given up once a later frame arrives; 0 = off
+enh_skip_ms              = 8    # ms before a holed enhance frame is given up once a later frame arrives; 0 = off
 
 # Flight-controller OSD relayed from the drone, forwarded to maburplay.
 [msp]

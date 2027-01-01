@@ -512,14 +512,9 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     // get_bool reports its own default when absent (no wrapping "section"
     // to collapse -- s3_demote is a single scalar, not a sub-table).
     lc.s3_demote = get_bool(r, "s3_demote", lc.s3_demote, "link");
-    c.link.enh_lost_demote = get_bool(r, "enh_lost_demote", false, "link");
-    c.link.decide_on_loss = get_bool(r, "decide_on_loss", false, "link");
-    c.link.exact_loss = get_bool(r, "exact_loss", false, "link");
-    // A relay hands a packet over later than the loss record waits for a
-    // card, and stamps it in whole milliseconds: every packet only the relay
-    // heard would be called lost.
-    if (c.link.exact_loss && !c.radio.relays.empty())
-      fail("link.exact_loss", "not supported with radio.relays");
+    c.link.enh_lost_demote = get_bool(r, "enh_lost_demote", c.link.enh_lost_demote, "link");
+    c.link.decide_on_loss = get_bool(r, "decide_on_loss", c.link.decide_on_loss, "link");
+    c.link.exact_loss = get_bool(r, "exact_loss", c.link.exact_loss, "link");
     if (r.contains("s3_down_util"))
       lc.s3_down_util = get_num(r, "s3_down_util", 0.35, 0.01, 2.0, "link");
     else
@@ -624,7 +619,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     c.video.frame_lookahead = static_cast<int>(
         get_int(r, "frame_lookahead", 8, 2, 64, "video"));
     c.video.enh_skip_ms = static_cast<int>(
-        get_int(r, "enh_skip_ms", 0, 0, 100, "video"));
+        get_int(r, "enh_skip_ms", c.video.enh_skip_ms, 0, 100, "video"));
   }
 
   if (j.contains("msp")) {

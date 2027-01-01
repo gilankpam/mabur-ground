@@ -157,17 +157,19 @@ struct LinkCfg {
   // Software NACK, base layer (docs/fec-nack.md). Optional
   // [link.nack]: absent = off.
   mabur::NackCfg nack;
-  // SPIKE: a lost enhance frame steps the ladder down when the player gives it
-  // up, not when its symbols leave fec.seq_horizon. Needs video.enh_skip_ms.
-  bool enh_lost_demote = false;
-  // SPIKE: decide on a lost frame at once instead of at the next feedback
-  // period. The command still waits for its slot (rcf_slot.h).
-  bool decide_on_loss = false;
-  // SPIKE: loss is read from the send order (FrameLedger): quick skip of a
-  // dead enhance frame, a re-send request the moment a base frame is dead,
-  // and dead frames as the ladder's loss, each without a wait. Refused with
-  // radio.relays.
-  bool exact_loss = false;
+  // The loss rules: these three and video.enh_skip_ms. With a relay card the
+  // core runs without them, whatever they say here (loss_rules_for, gs_core.h).
+  //
+  // A lost enhance frame steps the ladder down when the player gives it up,
+  // not when its packets pass the decoder's horizon. Needs video.enh_skip_ms.
+  bool enh_lost_demote = true;
+  // Decide on a lost frame at once instead of at the next feedback period.
+  // The command still waits for its slot (rcf_slot.h).
+  bool decide_on_loss = true;
+  // Loss is read from the send order (FrameLedger): quick skip of a dead
+  // enhance frame, a re-send request the moment a base frame is dead, and
+  // dead frames as the ladder's loss, each without a wait.
+  bool exact_loss = true;
   // Static-link mode: when static_mcs >= 0 the adaptive controller is
   // bypassed entirely and every RCF commands exactly this MCS/FEC overhead
   // (HT, 20 MHz). Rendezvous/keep-alive/failsafe machinery is unaffected.
@@ -229,9 +231,9 @@ struct VideoCfg {
   // 500 ms stall-reset backstop; the config range enforces that.
   int frame_gap_timeout_max_ms = 150;
   int frame_lookahead = 8;
-  // SPIKE: give a holed enhance frame up this long after a later frame starts
+  // Give a holed enhance frame up this long after a later frame starts
   // arriving, instead of after the gap timeout. 0 = off.
-  int enh_skip_ms = 0;
+  int enh_skip_ms = 8;
 };
 
 /// MSP DisplayPort OSD side-channel output: whole reassembled snapshots go
