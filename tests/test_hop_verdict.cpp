@@ -382,13 +382,11 @@ TEST(recovered_min_zero_disables_floor) {
   CHECK(o.evidence & kEvImpaired);
 }
 
-// The recovered count in 332 B blocks, so one lost packet weighs the same at
-// every block count; a total that went back is a new decoder's, not a delta.
-TEST(recovered_is_block_size_neutral_and_survives_a_restart) {
-  CHECK(hop_recovered(10, 4, 4) == 6);
-  CHECK(hop_recovered(10, 4, 2) == 12);
-  CHECK(hop_recovered(10, 4, 1) == 24);
-  CHECK(hop_recovered(3, 100, 1) == 0);
+// Each recovered packet counts 4, the unit of recovered_min; a total that went
+// back is a new decoder's, not a delta.
+TEST(recovered_counts_four_per_packet_and_survives_a_restart) {
+  CHECK(hop_recovered(10, 4) == 24);
+  CHECK(hop_recovered(3, 100) == 0);
 }
 
 // new_session() clears only the blocked streak

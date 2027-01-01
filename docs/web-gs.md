@@ -1338,8 +1338,7 @@ The flight controller's MSP DisplayPort OSD is drawn over the video in both
 modes. It is receive-only, so Spotter's no-send guarantee is untouched, and
 it does not wait for the GS session. The path is `maburgs`'s: the GS core
 (`GsCore::msp_start`) and `Spotter` feed
-stream-id 4 bodies to the same `maburgs::MspSink` (SBI unpack + sliding-
-window FEC). `symbol_size`/`window` come from the embedded config's `[msp]`
+stream-id 4 bodies to the same `maburgs::MspSink` (sliding-window FEC). `symbol_size`/`window` come from the embedded config's `[msp]`
 and must match the drone. `[msp] enable = false` turns it off, and
 `[msp.out]` is ignored (there is no UDP here). Neither engine holds a
 screen: each hands out one whole MSP DisplayPort snapshot per `EngineIo::on_msp`

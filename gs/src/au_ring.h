@@ -57,9 +57,9 @@ namespace maburgs {
 //                              first body of the AU (0 = unknown)
 //   40 u64 t_complete_us     — mono µs at finish(); writer stamps now() if
 //                              the caller passed 0
-//   48 u16 drone_q_ms        — from SBI q_ms via the AU's first fragment
-//   50 u16 enc_us            — from SBI enc_us, same latch
-//   52 u16 drone_air_ms      — from SBI air_ms, same latch (SlotHdr v3)
+//   48 u16 drone_q_ms        — from header q_ms via the AU's first fragment
+//   50 u16 enc_us            — from header enc_us, same latch
+//   52 u16 drone_air_ms      — from header air_ms, same latch (SlotHdr v3)
 //   54 u8  state             — v4: SlotState (closed/empty, open, aborted)
 //   55 u8  nslices           — v4: slices of the picture, 0/1 = whole AU
 //   56 u32 valid_len         — v4: payload [0, valid_len) is final; store-
@@ -146,9 +146,9 @@ struct AuLatMeta {
   // wait, batch + FEC work, and emit. au.log columns only.
   uint64_t t_drain_us = 0;
   uint64_t t_push_us = 0;
-  uint16_t drone_q_ms = 0;    // from SBI q_ms via the AU's first fragment
-  uint16_t enc_us = 0;        // from SBI enc_us, same latch
-  uint16_t drone_air_ms = 0;  // from SBI air_ms, same latch as drone_q_ms
+  uint16_t drone_q_ms = 0;    // from header q_ms via the AU's first fragment
+  uint16_t enc_us = 0;        // from header enc_us, same latch
+  uint16_t drone_air_ms = 0;  // from header air_ms, same latch as drone_q_ms
   // fragment 0 of this AU arrived retx-marked (fec-nack): a NACK
   // retransmit filled the AU's header fragment, so the latency-anchor guard
   // must not trust this AU's arrival time as a clean anchor sample.

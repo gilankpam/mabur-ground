@@ -62,8 +62,7 @@ struct HopVerdictCfg {
   double recovered_x = 3.0;
   // Floor on the recovered-symbols impaired term: fewer recovered symbols
   // than this never mark a window impaired, whatever the trailing mean.
-  // Counted in 332 B blocks, 4 to a full packet, whatever block size the
-  // drone sends (hop_recovered). 0 disables. Bench session 0232: 97 % of
+  // Each recovered packet counts 4 (hop_recovered). 0 disables. Bench session 0232: 97 % of
   // recovered-only impaired windows at <= 3 % loss had 1-8 recovered.
   int recovered_min = 8;
   int weak_rssi_dbm = -78;
@@ -158,7 +157,7 @@ struct LinkCfg {
   // [link.nack]: absent = off.
   mabur::NackCfg nack;
   // The loss rules: these three and video.enh_skip_ms. With a relay card the
-  // core runs without them, whatever they say here (loss_rules_for, gs_core.h).
+  // core runs without them, whatever they say here (loss_rules_for, rx_path.h).
   //
   // A lost enhance frame steps the ladder down when the player gives it up,
   // not when its packets pass the decoder's horizon. Needs video.enh_skip_ms.

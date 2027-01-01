@@ -36,6 +36,10 @@ before the daemon is gone, and copying over a running binary fails with
   channel is `/etc/maburgs.channel`.
 - Never load the 8812eu kernel module on the GS cards; `S96maburgs`
   unloads it on start.
+- `S96maburgs` also sets every CPU's frequency governor to `performance` and
+  turns off its deep idle states, until the next boot. `maburgs` has the cards
+  hand over each packet at once, and a core that is slow to wake takes those
+  small USB transfers late.
 - `maburgs` is glibc-DYNAMIC, built per board against that image's
   Buildroot sysroot (`tools/build-arm64.sh` stage 6 → `out/arm64/maburgs`,
   stage 7 → `out/arm64/maburgs-opi`). NEEDED: `libusb-1.0.so.0` plus

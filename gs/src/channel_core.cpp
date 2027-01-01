@@ -762,9 +762,7 @@ void ChannelCore::step_hop_edge_and_window_(const ChannelTickIn& in) {
   const uint64_t recovered_now = in.agg ? in.agg->decoder().stats(0).syms_recovered +
                                               in.agg->decoder().stats(1).syms_recovered
                                         : 0;
-  vl.recovered = in.agg ? hop_recovered(recovered_now, recovered_prev_window_,
-                                        1)
-                        : 0;
+  vl.recovered = in.agg ? hop_recovered(recovered_now, recovered_prev_window_) : 0;
   recovered_prev_window_ = recovered_now;
   const auto vo = verdict_.window(now_ms, vc, vl, vrx_.ctl().rung());
   if (vo.v != Verdict::Healthy || vo.v != last_verdict_) sink_.verdict(now_ms, vo, vc, vl);

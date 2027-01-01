@@ -56,7 +56,7 @@ class LinkHealthAssembler {
 
   // FrameStream begin_frame: one probe expectation per video AU.
   void on_au_begin(uint8_t sid, uint16_t frame_id, double now_ms);
-  // Aggregator probe sink (SBI stream 5), minus the slotter's
+  // Aggregator probe sink (stream id 5), minus the slotter's
   // on_probe_tail() release, which stays with the caller.
   void on_probe_body(uint8_t card, const mabur::node::RxBody& m);
 

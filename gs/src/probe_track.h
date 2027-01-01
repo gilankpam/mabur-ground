@@ -1,5 +1,5 @@
 #pragma once
-// ProbeTrack — score the probe stream (SBI stream 5) against the enh AU
+// ProbeTrack — score the probe stream (stream id 5) against the enh AU
 // cadence.
 //
 // Why expected comes from the AU count, not the probe seq: the probe

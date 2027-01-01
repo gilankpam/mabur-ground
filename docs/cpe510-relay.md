@@ -2,8 +2,8 @@
 
 A TP-Link CPE510 (AR9344, ath9k, 2×2 5 GHz panel) running `mabur-relay` acts
 as a **remote radio card** for mabur: it hears the drone's downlink on its
-panel antenna and forwards every mabur frame (FCS-failed ones included, for
-SBI salvage) over Ethernet to a ground station, injects uplink RCFs for the
+panel antenna and forwards every mabur frame (FCS-failed ones included, so
+they are counted) over Ethernet to a ground station, injects uplink RCFs for the
 owning client, and detects interference on the op channel and sweeps +
 ranks the channel set for a hop ("Interference + hop on a relay", below).
 Two consumers: the web GS (radio picker: USB card | CPE relay — see

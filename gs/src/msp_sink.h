@@ -6,8 +6,8 @@
 
 namespace maburgs {
 
-// GS-side MSP OSD sink: receives SBI bodies tagged stream_id == kMspStreamId,
-// SBI-unpacks them, feeds the sliding-window decoder, and emits each recovered
+// GS-side MSP OSD sink: receives packets tagged stream_id == kMspStreamId,
+// feeds the sliding-window decoder, and emits each recovered
 // snapshot (one full MSP DisplayPort byte sequence) via emit() — typically a
 // UDP datagram to the external renderer (msposd). Single-threaded (core
 // thread).

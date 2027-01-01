@@ -95,13 +95,6 @@ refreshes the rendezvous silence timer (`ChannelPlan::is_link_video`, keyed
 on `rx_channel`; 0 = unknown still counts), so a scout dwell catching the
 drone on another member cannot hold the GS in SESSION.
 
-Packets heard on a visit still reach the decoder, but only those from the
-same places (op, or the hop target) may change the FEC block count it
-follows (`GsCore::on_rx`): another drone on a visited channel, sending
-another count, is not decoded. There 0 does not count once a video packet
-has carried its channel, since a card also stamps 0 while it retunes back
-from a visit; it counts from a source that stamps nothing else (a replay).
-
 A second `hop_order()` while one is in flight makes `ChannelPlan` self-emit
 a `hop_withdraw` M-line for the abandoned attempt before starting the new
 one, so the log carries every attempt.
@@ -178,8 +171,7 @@ a one-card GS after `OneCardRetune` has no valid card (`unknown`, no
 `kEvBlocked`).
 
 Link-level inputs: the pre-FEC loss of the worse video layer and the FEC
-recovered-symbol delta (both layers), counted in 332 B blocks whatever
-block size the drone sends, so a repaired packet is always 4
+recovered-symbol delta (both layers), each repaired packet counting 4
 (`hop_recovered()` in `gs/src/hop_verdict.h`). The loss input is the
 verdict's own pair of 500 ms windows, one per layer (`ChannelCore::s1_hop_loss_` on the
 base stream, `enh_hop_loss_` on the enhancement stream), combined by

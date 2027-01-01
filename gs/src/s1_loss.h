@@ -8,7 +8,7 @@ namespace maburgs {
 
 // Sliding window over MONOTONIC per-stream FEC counters. Feed absolute
 // totals; emits windowed loss. expected/arrived semantics: expected =
-// symbols the SBI/seq framing says should have arrived; arrived = symbols
+// symbols the seq framing says should have arrived; arrived = symbols
 // actually received (pre-repair).
 class S1LossWindow {
  public:

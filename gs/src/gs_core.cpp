@@ -323,7 +323,7 @@ void GsCore::msp_stop() {
   msp_sink.reset();
 }
 
-// Probe stream bodies (SBI stream 5). Same core-thread contract as the MSP
+// Probe stream bodies (stream id 5). Same core-thread contract as the MSP
 // sink: the aggregator calls this from the drain loop below. Every body is
 // scored per-card; ProbeTrack merges the cards into the union the ladder
 // reads. The RF labels are this body's own, not the card's EMA -- a probe
@@ -589,7 +589,7 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       ni.state = [&](uint32_t s) { return agg.decoder().source_state(0, s); };
       // The tail trigger maps fragment k of the newest frame to wire seq
       // seq_at_max + (k - max_idx), which holds because one sid-0 fragment
-      // is one FEC source symbol at every block size: the drone cuts
+      // is one FEC source symbol: the drone cuts
       // fragments to the symbol's packet space less Fragmenter::kHdrLen, so
       // a full fragment fills the symbol and no second packet can join it; a
       // frame's short last fragment is sealed alone by the frame-end flush.

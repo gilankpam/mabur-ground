@@ -29,7 +29,7 @@ void LinkHealthAssembler::on_au_begin(uint8_t sid, uint16_t frame_id,
   probe_track_.on_au(sid, frame_id, now_ms);
 }
 
-// Probe stream bodies (SBI stream 5): every body is scored per-card;
+// Probe stream bodies (stream id 5): every body is scored per-card;
 // ProbeTrack merges the cards into the union the ladder reads. The RF labels
 // are this body's own, not the card's EMA -- a probe sample must carry the
 // radio conditions it actually flew through. The slotter's "burst off air"
