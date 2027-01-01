@@ -233,4 +233,19 @@ TEST(a_new_encoder_starts_the_record_over) {
   CHECK(L.lost_packets() == 0);
 }
 
+// The header's n and r are a byte each and nothing authenticates them: a pair
+// no encoder sends must not put places on record that the record cannot hold.
+TEST(a_forged_frame_larger_than_any_encoder_sends_is_ignored) {
+  FrameLedger L(1);
+  L.on_packet(pk(0, 7, 100, 255, 255));
+  CHECK(L.verdict(0, 800) == -1);
+  L.on_packet(pk(0, 8, 0));
+  CHECK(L.lost_packets() == 0);
+  CHECK(L.dead_count(0) == 0);
+  // The largest frame the code can build is still on record.
+  L.on_packet(pk(0, 9, 0, 128, 128));
+  L.on_packet(pk(0, 10, 0));
+  CHECK(L.dead(0, 900));
+}
+
 MTEST_MAIN

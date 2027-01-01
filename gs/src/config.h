@@ -160,7 +160,8 @@ struct LinkCfg {
   // core runs without them, whatever they say here (loss_rules_for, rx_path.h).
   //
   // A lost enhance frame steps the ladder down when the player gives it up,
-  // not when its packets pass the decoder's horizon. Needs video.enh_skip_ms.
+  // not when its packets pass the decoder's horizon. Without exact_loss it
+  // needs video.enh_skip_ms.
   bool enh_lost_demote = true;
   // Decide on a lost frame at once instead of at the next feedback period.
   // The command still waits for its slot (rcf_slot.h).

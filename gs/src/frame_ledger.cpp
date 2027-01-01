@@ -29,7 +29,9 @@ const FrameLedger::Frame* FrameLedger::find_seq(uint8_t sid, uint32_t seq) const
 }
 
 void FrameLedger::on_packet(const Pkt& p) {
-  if (p.n == 0 || p.card >= pos_.size()) return;
+  // n and r come off an unauthenticated header: a frame larger than any encoder
+  // can build is not one.
+  if (p.n == 0 || p.n + p.r > kMaxPkts || p.card >= pos_.size()) return;
   const uint32_t first_seq = p.repair ? p.seq : p.seq - p.idx;
   // Unwrap the 16-bit frame number around the newest frame seen.
   uint64_t id = p.frame_no;
@@ -71,7 +73,7 @@ void FrameLedger::on_packet(const Pkt& p) {
     if (!f) return;
   }
   const int place = p.repair ? f->n + p.idx : p.idx;
-  if (place >= f->n + f->r || place >= kMaxPkts) return;   // not a place this frame has
+  if (place >= f->n + f->r) return;   // not a place this frame has
   if (!f->got[static_cast<size_t>(place)]) {
     f->got[static_cast<size_t>(place)] = true;
     ++f->got_n;

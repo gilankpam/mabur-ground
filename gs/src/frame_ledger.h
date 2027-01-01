@@ -80,7 +80,7 @@ class FrameLedger {
   uint64_t resets() const { return resets_; }
 
  private:
-  static constexpr int kMaxPkts = 128 + 255;
+  static constexpr int kMaxPkts = 256;      // most packets one frame's code covers, repairs included
   static constexpr size_t kKeep = 64;       // frames remembered
   static constexpr size_t kMaxNewDead = 256;
   struct Frame {
