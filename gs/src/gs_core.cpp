@@ -1254,7 +1254,6 @@ void GsCore::fill_stats(StatsInput& sin, uint64_t drained_ms) {
     ci.probe_holds = cnt.probe_holds;
     ci.demotes_s3_residual = cnt.demotes_s3_residual;
     ci.demotes_s3_util = cnt.demotes_s3_util;
-    ci.demotes_fade = cnt.demotes_fade;
     ci.fade_active = c.fade_active(now_ms);
     ci.fade_drssi = c.fade_drssi();
     ci.fade_dsnr = c.fade_dsnr();

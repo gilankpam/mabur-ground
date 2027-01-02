@@ -18,12 +18,11 @@ struct CardLabelInput {
 
 // Picks the card whose RF labels (SNR/EVM/RSSI) go to the ladder
 // controller this window, or -1 for "no card measured s1 or s3 this window"
-// — the caller then NaNs all three labels, which leaves the predictive fade
-// trigger inert.
+// — the caller then NaNs all three labels.
 //
 // The freshness term is the point: ClassTrack's EMAs are never decayed, they
 // simply freeze at their last value when frames stop arriving — exactly what
-// a deep fade does. A frozen EMA must never reach the trigger as if it were a
+// a deep fade does. A frozen EMA must never be logged as if it were a
 // live measurement, and it must not win this argmax either: a wedged
 // front-end whose pooled EMA froze high would otherwise outrank a live
 // sibling card forever, blanking the labels on a multi-card GS for as long as

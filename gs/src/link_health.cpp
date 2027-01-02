@@ -215,7 +215,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   // not a filter after it (select_label_card, rf_labels.h): a card whose
   // front-end wedged keeps a frozen-high EMA and would otherwise outrank
   // a live sibling forever. -1 = nothing measured this window, so all
-  // three labels stay NaN -- inert for the fade trigger, null on the wire.
+  // three labels stay NaN -- null on the wire.
   for (int i = 0; i < cfg_.n_cards; ++i) {
     const auto& ct = agg.card(i).rf_pool;
     label_card_inputs_[static_cast<size_t>(i)] = maburgs::CardLabelInput{
@@ -223,7 +223,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
         ct.snr_ema, snr_ok(i)};
   }
   const int best_card = maburgs::select_label_card(label_card_inputs_);
-  // SNR (label + fade input) and EVM (label only) come from that ONE card,
+  // SNR and EVM (labels only) come from that ONE card,
   // never independently-best across cards, so the three are a coherent
   // single-card snapshot of the same radio at the same instant.
   double rf_snr_db = std::numeric_limits<double>::quiet_NaN();

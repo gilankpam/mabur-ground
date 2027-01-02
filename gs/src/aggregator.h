@@ -82,7 +82,7 @@ struct CardTrack {
   // above REMAIN untouched (TxSelector + stderr consume them).
   std::array<ClassTrack, kNumRfClasses> cls{};
   // base+enh pooled RF track (scoped to the airtime-balance-uep split-rate
-  // ladder). The RF label source and the predictive fade trigger read THIS,
+  // ladder). The RF label source reads THIS,
   // not cls[S0]/cls[S1] alone. base and enh share one PHY rate (the rung
   // mcs, same-rate fixed pairs), and RSSI/SNR/EVM are channel properties
   // anyway, with TX power constant across MCS — so the two streams stay

@@ -147,7 +147,7 @@ class LinkHealthAssembler {
   // Per-layer delivery percent (sideport link.layer_delivery_pct), windowed
   // for the same reason.
   std::array<S1LossWindow, 2> layer_resid_;
-  // Fade-trigger staleness gate (source: the s1+s3 pool): per-card pooled
+  // RF label staleness gate (source: the s1+s3 pool): per-card pooled
   // frame counts snapshotted
   // once per feedback window (same cadence as the prev_pkts_out snapshot
   // below), so "zero

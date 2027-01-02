@@ -1223,32 +1223,20 @@ TEST(stale_link_attrib_key_throws) {
   CHECK(threw);
 }
 
-// link.fade: config surface for fade-aware demotes.
+// link.fade: the fade regime's config surface.
 TEST(link_fade_defaults) {
   auto cfg = maburgs::load_config(write_tmp("[link]\n"));
   CHECK(cfg.link.ladder_cfg.fade.cascade == true);
-  CHECK(cfg.link.ladder_cfg.fade.predict == true);
   CHECK(cfg.link.ladder_cfg.fade.hold_ms == 2500);
   CHECK(cfg.link.ladder_cfg.fade.confirm_ms == 100);
-  CHECK(cfg.link.ladder_cfg.fade.rssi_db == 8.0);
-  CHECK(cfg.link.ladder_cfg.fade.snr_db == 4.0);
-  CHECK(cfg.link.ladder_cfg.fade.trigger_ms == 300);
-  CHECK(cfg.link.ladder_cfg.fade.min_rung == 2);
 }
 
-TEST(link_fade_explicit_values_and_kill_switches) {
+TEST(link_fade_explicit_values_and_kill_switch) {
   auto cfg = maburgs::load_config(write_tmp(
-      "[link.fade]\ncascade = false\npredict = false\n"
-      "hold_ms = 1000\nconfirm_ms = 50\nrssi_db = 6.0\nsnr_db = 3.0\n"
-      "trigger_ms = 200\nmin_rung = 1\n"));
+      "[link.fade]\ncascade = false\nhold_ms = 1000\nconfirm_ms = 50\n"));
   CHECK(cfg.link.ladder_cfg.fade.cascade == false);
-  CHECK(cfg.link.ladder_cfg.fade.predict == false);
   CHECK(cfg.link.ladder_cfg.fade.hold_ms == 1000);
   CHECK(cfg.link.ladder_cfg.fade.confirm_ms == 50);
-  CHECK(cfg.link.ladder_cfg.fade.rssi_db == 6.0);
-  CHECK(cfg.link.ladder_cfg.fade.snr_db == 3.0);
-  CHECK(cfg.link.ladder_cfg.fade.trigger_ms == 200);
-  CHECK(cfg.link.ladder_cfg.fade.min_rung == 1);
 }
 
 TEST(link_fade_rejects_unknown_key_and_bad_ranges) {
@@ -1257,16 +1245,27 @@ TEST(link_fade_rejects_unknown_key_and_bad_ranges) {
     maburgs::load_config(write_tmp("[link.fade]\nbogus = 1\n"));
     CHECK(false);
   } catch (const std::exception&) {}
-  // bounds: confirm_ms 20-1000, trigger_ms 50-5000, hold_ms 0-60000,
-  // min_rung 0-15, rssi_db/snr_db 0.5-40
+  // bounds: confirm_ms 20-1000, hold_ms 0-60000
   try {
     maburgs::load_config(write_tmp("[link.fade]\nconfirm_ms = 5\n"));
     CHECK(false);
   } catch (const std::exception&) {}
   try {
-    maburgs::load_config(write_tmp("[link.fade]\nrssi_db = 0.1\n"));
+    maburgs::load_config(write_tmp("[link.fade]\nhold_ms = -1\n"));
     CHECK(false);
   } catch (const std::exception&) {}
+}
+
+// The fade predictor's keys and the enhance-skip wait are gone: a file that
+// still carries them starts, they set nothing, and the start log names them.
+TEST(removed_fade_and_skip_keys_start_and_do_nothing) {
+  const auto c = maburgs::load_config(write_tmp(
+      "[link.fade]\ncascade = true\npredict = true\nrssi_db = 14.0\nsnr_db = 6.0\n"
+      "trigger_ms = 300\nmin_rung = 2\n[video]\nenh_skip_ms = 8\n"));
+  CHECK(c.ignored_keys == std::vector<std::string>({
+      "link.fade.predict", "link.fade.rssi_db", "link.fade.snr_db",
+      "link.fade.trigger_ms", "link.fade.min_rung", "video.enh_skip_ms"}));
+  CHECK(c.link.ladder_cfg.fade.cascade);
 }
 
 // --- link.rcf_slot_hold_ms (gs-uplink-self-blanking) ------------------------

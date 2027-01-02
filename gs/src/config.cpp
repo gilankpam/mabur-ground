@@ -51,7 +51,8 @@ int g_line = 0;
 constexpr const char* kIgnoredKeys[] = {
     "fec.symbol_size",  "fec.seq_horizon",     "link.arrival_guard_syms",
     "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback",
-    "video.enh_skip_ms"};
+    "video.enh_skip_ms", "link.fade.predict",  "link.fade.rssi_db",
+    "link.fade.snr_db", "link.fade.trigger_ms", "link.fade.min_rung"};
 std::multimap<int, std::string> g_ignored;
 
 void check_keys(const Value& o, const std::string& where,
@@ -522,21 +523,15 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
       note_default("link", "s3_down_util", "(defaults to link.down_util)");
     lc.s3_settle_ms = static_cast<int>(get_int(r, "s3_settle_ms", 300, 0, 5000, "link"));
 
-    // Fade-aware demotes (LadderController's fade cascade and predictor).
+    // The fade regime (LadderController's faster confirms after a demote).
     if (r.contains("fade")) {
       const Value& fj = r["fade"];
       check_keys(fj, "link.fade",
-                 {"cascade", "predict", "hold_ms", "confirm_ms", "rssi_db",
-                  "snr_db", "trigger_ms", "min_rung"});
+                 {"cascade", "hold_ms", "confirm_ms"});
       auto& fc = lc.fade;
       fc.cascade = get_bool(fj, "cascade", fc.cascade, "link.fade");
-      fc.predict = get_bool(fj, "predict", fc.predict, "link.fade");
       fc.hold_ms = static_cast<int>(get_int(fj, "hold_ms", 2500, 0, 60000, "link.fade"));
       fc.confirm_ms = static_cast<int>(get_int(fj, "confirm_ms", 100, 20, 1000, "link.fade"));
-      fc.rssi_db = get_num(fj, "rssi_db", 8.0, 0.5, 40.0, "link.fade");
-      fc.snr_db = get_num(fj, "snr_db", 4.0, 0.5, 40.0, "link.fade");
-      fc.trigger_ms = static_cast<int>(get_int(fj, "trigger_ms", 300, 50, 5000, "link.fade"));
-      fc.min_rung = static_cast<int>(get_int(fj, "min_rung", 2, 0, 15, "link.fade"));
     } else {
       note_default("link", "fade", "(section absent)");
     }

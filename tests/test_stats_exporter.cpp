@@ -1091,12 +1091,11 @@ TEST(exporter_attrib_block_and_stream_stale) {
   CHECK(found);
 }
 
-TEST(exporter_ctl_fade_block_and_counter) {
+TEST(exporter_ctl_fade_block) {
   std::string sent;
   StatsExporter ex(1, 0, [&](const std::string& s) { sent = s; return true; });
   StatsInput in;
   StatsCtlIn ci;
-  ci.demotes_fade = 4;
   ci.fade_active = true;
   ci.fade_drssi = 9.5;
   ci.fade_dsnr = std::numeric_limits<double>::quiet_NaN();  // -> null
@@ -1104,7 +1103,7 @@ TEST(exporter_ctl_fade_block_and_counter) {
   ex.poll(1000, in);
   REQUIRE(!sent.empty());
   auto j = nlohmann::json::parse(sent);
-  CHECK(j["link"]["ctl"]["counters"]["demotes_fade"] == 4);
+  CHECK(!j["link"]["ctl"]["counters"].contains("demotes_fade"));
   CHECK(j["link"]["ctl"]["fade"]["active"] == true);
   CHECK(j["link"]["ctl"]["fade"]["drssi"] == 9.5);
   // is_null() alone is non-discriminating here: non-const operator[] on a

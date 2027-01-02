@@ -148,16 +148,11 @@ clean_bodies = 90          # clean probes needed in a row (1.5 s at 60 fps)
 silence_ms   = 500         # no probe results this long = the probe counts as failed
 pin_mcs      = -1          # -1 = normal; 0..7 always probes this MCS (bench testing)
 
-# Fade handling: step down early when the signal is fading, before loss hits.
+# Fade handling: after a loss-driven step down, react faster for a while.
 [link.fade]
 cascade    = true          # after a loss-driven step down, react faster for hold_ms
-predict    = true          # step down on a sudden RSSI + SNR drop
 hold_ms    = 2500          # how long the faster reaction lasts
 confirm_ms = 100           # loss must persist this long to step down during it
-rssi_db    = 14.0          # RSSI drop that counts as a fade...
-snr_db     = 6.0           # ...together with this SNR drop...
-trigger_ms = 300           # ...sustained this long
-min_rung   = 2             # never predict-step below this rung
 
 # Software NACK (base layer): ask the drone to re-send symbols FEC could not
 # recover.

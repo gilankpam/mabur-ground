@@ -41,7 +41,7 @@ namespace maburgs {
 // against symbols the ladder could still have acted on (excludes stale
 // abandons attributable to a transition already past), added in ctllog 2.
 //
-// drssi/dsnr are the fade-trigger deltas (baseline-minus-fast, raw dB;
+// drssi/dsnr are the RSSI/SNR drop labels (baseline-minus-fast, raw dB;
 // LadderController::fade_drssi()/fade_dsnr()), added in ctllog 3.
 // Each reads nan until its underlying signal has ever been sampled -- nan is
 // a normal steady-state value on a GS whose RF labels are stale, not a bug.

@@ -1168,203 +1168,44 @@ TEST(fade_cascade_kill_switch_is_legacy) {
   CHECK(!ctl.fade_active(d2 + cfg.fade.hold_ms));
 }
 
-// --- Part B: predictive fade trigger ---
+// --- RSSI/SNR drop labels ---
 
-TEST(fade_predict_fires_on_joint_ramp) {
+// The ladder steps on measured loss only: a deep RSSI + SNR drop with clean
+// video moves nothing.
+TEST(an_rf_drop_without_loss_never_demotes) {
   LadderCfg cfg = make_cfg_noprobe();
-  // Keep rung 3's probation open across the whole test so the "no penalty
-  // path" assertions below are load-bearing: a fade demote booked like the
-  // residual/util ones would charge a probation failure and penalize the rung.
-  cfg.probation_ms = 8000;
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 3);
-  // Establish baselines: 3 s of steady RF.
   fade_baseline(ctl, t, 3200, 33.0, -55.0);
-  REQUIRE(ctl.probation_ms_left(t) > 0);
   const auto before = ctl.counters();
-  // Joint fade: RSSI -12 dB, SNR -6 dB — over both thresholds (8/4) once the
-  // fast EWMA (tau 300 ms) catches up; must fire with reason fade.
-  bool fired = false;
-  double fire_t = -1;
-  const double fade_start = t;
-  for (double end = t + 2000; t < end && !fired; t += 50)
-    if (ctl.update(rf(0.0, 27.0, -67.0), t)) { fired = true; fire_t = t; }
-  REQUIRE(fired);
-  CHECK(ctl.rung() == 2);
-  CHECK(ctl.last_event().reason == CtlReason::Fade);
-  CHECK(ctl.counters().demotes_fade == before.demotes_fade + 1);
-  CHECK(ctl.counters().probation_fails == before.probation_fails);  // no penalty path
-  CHECK(ctl.penalized(t).empty());
-  // Sustain requirement: cannot fire before trigger_ms (300) of sustained
-  // over-threshold, and the fast EWMA needs ~2-3 taus to cross — so the
-  // fire lands well after fade_start + trigger_ms.
-  CHECK(fire_t - fade_start >= cfg.fade.trigger_ms);
-  // Regime armed by the fade demote:
-  CHECK(ctl.fade_active(t));
-}
-
-TEST(fade_predict_requires_both_signals) {
-  LadderCfg cfg = make_cfg_noprobe();
-  LadderController ctl(cfg);
-  double t = 0;
-  promote_to(ctl, t, 3);
-  fade_baseline(ctl, t, 3200, 33.0, -55.0);
-  REQUIRE(ctl.probation_ms_left(t) == 0);
-  // RSSI-only drop: never fires.
-  for (double end = t + 2000; t < end; t += 50)
-    CHECK(!ctl.update(rf(0.0, 33.0, -70.0), t));
-  CHECK(ctl.rung() == 3);
-  // SNR-only drop: never fires.
-  for (double end = t + 2000; t < end; t += 50)
-    CHECK(!ctl.update(rf(0.0, 25.0, -55.0), t));
-  CHECK(ctl.rung() == 3);
-}
-
-TEST(fade_predict_nan_breaks_sustain_run) {
-  LadderCfg cfg = make_cfg_noprobe();
-  cfg.fade.trigger_ms = 300;
-  LadderController ctl(cfg);
-  double t = 0;
-  promote_to(ctl, t, 3);
-  fade_baseline(ctl, t, 3200, 33.0, -55.0);
-  REQUIRE(ctl.probation_ms_left(t) == 0);
-  // Joint fade but a NaN window every 200 ms: the 300 ms sustain can never
-  // complete, so it never fires.
-  int i = 0;
-  for (double end = t + 3000; t < end; t += 50, ++i) {
-    LinkHealth h = (i % 4 == 3) ? ok(0.0)  // NaN RF fields (ok() leaves them NaN)
-                                 : rf(0.0, 27.0, -67.0);
-    CHECK(!ctl.update(h, t));
-  }
-  CHECK(ctl.rung() == 3);
-}
-
-TEST(fade_predict_gates_min_rung_and_kill_switch) {
-  LadderCfg cfg = make_cfg_noprobe();
-  cfg.fade.min_rung = 3;
-  LadderController ctl(cfg);
-  double t = 0;
-  promote_to(ctl, t, 2);  // below min_rung
-  fade_baseline(ctl, t, 3200, 33.0, -55.0);
-  REQUIRE(ctl.probation_ms_left(t) == 0);
-  for (double end = t + 2000; t < end; t += 50)
+  for (double end = t + 3000; t < end; t += 50)
     CHECK(!ctl.update(rf(0.0, 27.0, -67.0), t));
-  CHECK(ctl.rung() == 2);
-
-  LadderCfg cfg2 = make_cfg_noprobe();
-  cfg2.fade.predict = false;
-  LadderController ctl2(cfg2);
-  double t2 = 0;
-  promote_to(ctl2, t2, 3);
-  fade_baseline(ctl2, t2, 3200, 33.0, -55.0);
-  REQUIRE(ctl2.probation_ms_left(t2) == 0);
-  for (double end = t2 + 2000; t2 < end; t2 += 50)
-    CHECK(!ctl2.update(rf(0.0, 27.0, -67.0), t2));
-  CHECK(ctl2.rung() == 3);
+  CHECK(ctl.rung() == 3);
+  CHECK(ctl.counters().demotes_residual == before.demotes_residual);
+  CHECK(ctl.counters().demotes_util == before.demotes_util);
+  CHECK(!ctl.fade_active(t));
 }
 
 TEST(fade_baseline_asymmetry_survives_3s_fade) {
   LadderCfg cfg = make_cfg_noprobe();
-  cfg.fade.min_rung = 99;  // block firing; test the EWMAs only
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 3);
   fade_baseline(ctl, t, 5000, 33.0, -55.0);
-  // 3 s deep fade: baseline (fall tau 20 s) must NOT erode below threshold —
-  // delta stays >= rssi_db the whole time after the fast EWMA settles.
+  // 3 s deep fade: the baseline (fall tau 20 s) must NOT erode, so the
+  // deltas still show most of the 12 dB / 6 dB drop.
   t += 50;
   for (double end = t + 3000; t < end; t += 50) ctl.update(rf(0.0, 27.0, -67.0), t);
-  CHECK(ctl.fade_drssi() >= cfg.fade.rssi_db);
-  CHECK(ctl.fade_dsnr() >= cfg.fade.snr_db);
-}
-
-TEST(fade_predict_fires_once_per_fade_event) {
-  LadderCfg cfg = make_cfg_noprobe();
-  LadderController ctl(cfg);
-  double t = 0;
-  promote_to(ctl, t, 5);
-  fade_baseline(ctl, t, 3200, 33.0, -55.0);
-  REQUIRE(ctl.probation_ms_left(t) == 0);
-  // 6 s of ONE sustained joint fade. The slow baseline falls at tau 20 s, so
-  // delta() stays over threshold for the whole run; without a latch the
-  // sustain run simply re-accrues and steps down again every trigger_ms
-  // (300) — min_between_changes_ms (150) is no spacing gate at all. One fade
-  // event must cost exactly one rung; anything further is Part A's job, on
-  // MEASURED loss.
-  // Utilization is neutral (0.3) rather than 0 so no clean window accrues:
-  // a promote partway through would confound the rung count.
-  int fires = 0;
-  for (double end = t + 6000; t < end; t += 50)
-    if (ctl.update(rf(0.3 * ctl.budget_base(), 27.0, -67.0), t)) ++fires;
-  CHECK(fires == 1);
-  CHECK(ctl.counters().demotes_fade == 1);
-  CHECK(ctl.rung() == 4);
-  CHECK(ctl.last_event().reason == CtlReason::Fade);
-}
-
-TEST(fade_predict_rearms_after_recovery) {
-  LadderCfg cfg = make_cfg_noprobe();
-  LadderController ctl(cfg);
-  double t = 0;
-  promote_to(ctl, t, 5);
-  fade_baseline(ctl, t, 3200, 33.0, -55.0);
-  REQUIRE(ctl.probation_ms_left(t) == 0);
-  // Fade event 1.
-  for (double end = t + 2000; t < end; t += 50)
-    ctl.update(rf(0.3 * ctl.budget_base(), 27.0, -67.0), t);
-  CHECK(ctl.counters().demotes_fade == 1);
-  const int after_first = ctl.rung();
-  // Recovery: RF back to baseline. delta() dropping back under threshold is
-  // what re-arms the latch — a latch that never re-armed would be a worse bug
-  // than the repeated firing it fixes.
-  fade_baseline(ctl, t, 3200, 33.0, -55.0);
-  REQUIRE(ctl.fade_drssi() < cfg.fade.rssi_db);
-  REQUIRE(ctl.fade_dsnr() < cfg.fade.snr_db);
-  // Fade event 2: a genuinely new event fires again, once.
-  int fires = 0;
-  for (double end = t + 2000; t < end; t += 50)
-    if (ctl.update(rf(0.3 * ctl.budget_base(), 27.0, -67.0), t)) ++fires;
-  CHECK(fires == 1);
-  CHECK(ctl.counters().demotes_fade == 2);
-  CHECK(ctl.rung() == after_first - 1);
-}
-
-TEST(fade_predict_latch_survives_nan_blip) {
-  LadderCfg cfg = make_cfg_noprobe();
-  LadderController ctl(cfg);
-  double t = 0;
-  promote_to(ctl, t, 5);
-  fade_baseline(ctl, t, 3200, 33.0, -55.0);
-  REQUIRE(ctl.probation_ms_left(t) == 0);
-  // Fade event fires once.
-  for (double end = t + 2000; t < end; t += 50)
-    ctl.update(rf(0.3 * ctl.budget_base(), 27.0, -67.0), t);
-  REQUIRE(ctl.counters().demotes_fade == 1);
-  const int after_first = ctl.rung();
-  // A NaN telemetry blip mid-fade is absence of evidence, not evidence of
-  // recovery — the RF condition is still genuinely over threshold either side
-  // of it (the staleness gate NaNs these labels deliberately). Breaking
-  // the sustain run on it is conservative; releasing the latch would not be.
-  CHECK(!ctl.update(ok(0.3 * ctl.budget_base()), t));  // ok() leaves the RF labels NaN
-  t += 50;
-  REQUIRE(ctl.fade_drssi() >= cfg.fade.rssi_db);
-  REQUIRE(ctl.fade_dsnr() >= cfg.fade.snr_db);
-  // The same fade continues: the latch must still hold.
-  int fires = 0;
-  for (double end = t + 2000; t < end; t += 50)
-    if (ctl.update(rf(0.3 * ctl.budget_base(), 27.0, -67.0), t)) ++fires;
-  CHECK(fires == 0);
-  CHECK(ctl.counters().demotes_fade == 1);
-  CHECK(ctl.rung() == after_first);
+  CHECK(ctl.fade_drssi() >= 8.0);
+  CHECK(ctl.fade_dsnr() >= 4.0);
 }
 
 // --- fade EWMA feed ---
 
-// The EWMA feed used to sit below block 4's residual-demote
-// return, so it was skipped during exactly the loss phase of a fade and
-// fade_drssi/fade_dsnr (sideport link.ctl.fade, ctl-log S line) froze at
-// stale values through the episodes the feature will be tuned from.
+// The labels are fed above the residual demote's early return: the loss
+// phase of a fade is exactly when fade_drssi/fade_dsnr (sideport
+// link.ctl.fade, ctl-log S line) must keep moving.
 TEST(fade_ewmas_feed_on_a_residual_demote_tick) {
   LadderCfg cfg = make_cfg_noprobe();
   LadderController ctl(cfg);
@@ -1375,7 +1216,7 @@ TEST(fade_ewmas_feed_on_a_residual_demote_tick) {
   const double before = ctl.fade_drssi();
   REQUIRE(before < 1.0);
   LinkHealth h = rf(0.0, 25.0, -70.0);
-  h.residual_loss = 0.01;  // instant residual demote: returns before block 4b
+  h.residual_loss = 0.01;  // instant residual demote: returns early
   REQUIRE(ctl.update(h, t));
   CHECK(ctl.last_event().reason == CtlReason::Residual);
   CHECK(ctl.fade_drssi() > before + 1.0);

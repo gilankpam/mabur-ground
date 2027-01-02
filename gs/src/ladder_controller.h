@@ -30,37 +30,14 @@ struct Rung {
   int bw = 20;
 };
 
-// --- fade-aware demotes ---
+// --- fade regime ---
+// After a loss-driven step down the ladder reacts faster for a while: the
+// same fade usually takes the next rung too.
 struct FadeCfg {
-  bool cascade = true;   // regime cascade (Part A)
-  bool predict = true;   // predictive RSSI+SNR trigger (Part B)
+  bool cascade = true;   // shorten the confirms while the regime is open
   int hold_ms = 2500;    // regime duration after a loss-driven demote
   int confirm_ms = 100;  // in-regime replacement for confirm_ms (s1 util)
                           // and the s3 util confirm
-  // Trigger thresholds on delta = slow - fast (see FadeEwma below). These are
-  // thresholds on a HIGH-PASS RESPONSE, not on the fade depth, so they are
-  // NOT the trip points — read them with the transfer function:
-  //
-  //   step of depth D dB  ->  delta(t) = D * (e^(-t/20000) - e^(-t/300))
-  //
-  // which peaks at 0.924*D at t = 1.28 s and has decayed to 0.74*D by 6 s.
-  // With the trigger_ms sustain on top, the smallest step that fires is
-  // ~1.08x the configured threshold: `rssi_db: 8.0` trips on a ~8.7 dB step,
-  // `snr_db: 4.0` on a ~4.3 dB one, and a fade of exactly the configured
-  // depth never fires at all. A fade that stops going down goes back under
-  // threshold as the 20 s baseline catches up, so this detects fading, not
-  // faded. On a steady ramp the response is slope-driven — delta settles at
-  // ~19.7 dB per dB/s — so ramps slower than ~0.45 dB/s never reach
-  // rssi_db 8 however far they eventually fall. (Harness/model figures,
-  // matching the whole-branch review's measured 6 s deltas exactly; NOT
-  // flight results.) Note also that trigger_ms is not what sets the reaction
-  // time: the delta needs ~0.8-1.3 s to climb to its peak, so the 300 ms fast
-  // tau dominates. Do not tighten these without bench data (a tuning
-  // invariant) — the whole-branch review deliberately left them alone.
-  double rssi_db = 8.0;  // baseline-minus-fast RSSI drop to trigger
-  double snr_db = 4.0;   // baseline-minus-fast SNR drop to trigger
-  int trigger_ms = 300;  // sustain requirement
-  int min_rung = 2;      // no predictive fires below this rung
 };
 
 // --- always-on probe stream ---
@@ -116,8 +93,7 @@ struct LadderCfg {
   // --- per-rung EWMA store (observe-only) ---
   RungStoreCfg rung_stats;
 
-  // --- fade-aware demotes: cascade/hold_ms/confirm_ms
-  // (Part A) and the predictive trigger (Part B) are all live. ---
+  // --- fade regime: cascade/hold_ms/confirm_ms ---
   FadeCfg fade;
 };
 
@@ -140,9 +116,8 @@ struct LinkHealth {
   double s3_residual_loss = 0.0;  // abandoned/expected over the window
   uint64_t s3_expected_syms = 0;  // expected s3 blocks in the window
   // Carried onto CtlEvent/ProbeEdge so the ctl log can say what the RF
-  // looked like when a decision fired, AND — since the Part B predictive fade
-  // trigger — a decision input in its own right. NaN is a
-  // legal value (no SNR known this window) and leaves the trigger inert.
+  // looked like when a decision fired. A label, not a decision input. NaN
+  // is a legal value (no SNR known this window).
   double rf_snr_db = std::numeric_limits<double>::quiet_NaN();
   // Label only: the RF EVM (dB, s1+s3 pooled) of the card that supplied
   // rf_snr_db. NaN when unsampled. Deliberately NOT a decision input — raw
@@ -168,7 +143,7 @@ struct LinkHealth {
 
 enum class CtlReason {
   None, Residual, Util, Probation, Starved, Timeout, Promote,
-  S3Residual, S3Util, Fade, PromoteProbed, HopRestore, LadderSwap, Unpin
+  S3Residual, S3Util, PromoteProbed, HopRestore, LadderSwap, Unpin
 };
 const char* to_string(CtlReason r);
 
@@ -226,7 +201,6 @@ struct CtlCounters {
   // continuous run of held promotes, not one per sample).
   uint64_t promotes_probed = 0, probe_holds = 0;
   uint64_t demotes_s3_residual = 0, demotes_s3_util = 0;
-  uint64_t demotes_fade = 0;
 };
 
 // Measured-loss ladder controller: walks a fixed, pre-filtered list of rungs
@@ -336,8 +310,9 @@ class LadderController {
   // what the link is doing even when the cascade effect is killed.
   bool fade_active(double now_ms) const { return now_ms < fade_until_ms_; }
 
-  // Fade-trigger deltas (baseline - fast; the threshold-tuning surface for
-  // the sideport). NaN until the corresponding signal has ever been sampled.
+  // How far RSSI and SNR sit under their slow baseline (baseline - fast):
+  // logged labels, nothing decides on them. NaN until the signal has ever
+  // been sampled.
   double fade_drssi() const { return fade_rssi_.delta(); }
   double fade_dsnr() const { return fade_snr_.delta(); }
 
@@ -386,8 +361,7 @@ class LadderController {
     return in_fade_regime(now_ms) ? cfg_.fade.confirm_ms : cfg_.confirm_ms;
   }
 
-  // --- Part B predictive fade trigger ---
-  // Dual-timescale EWMA per RF signal. Time-constant form (per-sample alpha
+  // Dual-timescale EWMA per RF signal, behind fade_drssi()/fade_dsnr(). Time-constant form (per-sample alpha
   // from dt) so 50 ms and 100 ms feedback configs behave identically. The
   // baseline is asymmetric: rises fast (tau 2 s), falls slowly (tau 20 s) —
   // a 3 s fade must not drag its own baseline down and erase the delta.
@@ -436,20 +410,10 @@ class LadderController {
   double clean_start_ms_ = -1.0;    // -1 = no active under-up_util window
 
   // Fade regime expiry: armed to now + fade.hold_ms by every loss-driven
-  // demote (residual / util / s3_residual / s3_util) and by the predictive
-  // fade demote itself. -1e18 = never armed.
+  // demote (residual / util / s3_residual / s3_util). -1e18 = never armed.
   double fade_until_ms_ = -1e18;
 
   FadeEwma fade_rssi_, fade_snr_;
-  double fade_trig_start_ms_ = -1.0;  // -1 = no sustained run
-  // One predictive fire per fade EVENT. The slow baseline falls at tau 20 s,
-  // so delta() stays over threshold for many seconds after a fade demote and
-  // the sustain run would otherwise re-accrue every trigger_ms (300) —
-  // min_between_changes_ms (150) is no spacing gate. Cleared ONLY by an
-  // observed recovery — a measurable tick with both deltas back under
-  // threshold — never by a NaN tick, which says nothing either way.
-  bool fade_latched_ = false;
-
   bool probation_active_ = false;
   double probation_until_ms_ = -1e18;
   int probation_rung_ = -1;

@@ -1086,7 +1086,6 @@ def _ladder_footer_rows(ctl, t_ms):
     c = ctl.get("counters") or {}
     line3 = (f" ↑{_s(c.get('promotes'))} ↓res{_s(c.get('demotes_residual'))}"
              f" ↓util{_s(c.get('demotes_util'))}"
-             f" ↓fade{_s(c.get('demotes_fade'))}"
              f" prob✗{_s(c.get('probation_fails'))}"
              f" stv{_s(c.get('starved_drops'))} to{_s(c.get('timeout_drops'))}"
              f" ↑p{_s(c.get('promotes_probed'))} hold{_s(c.get('probe_holds'))}")

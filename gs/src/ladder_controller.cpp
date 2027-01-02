@@ -22,7 +22,6 @@ const char* to_string(CtlReason r) {
     case CtlReason::Promote: return "promote";
     case CtlReason::S3Residual: return "s3_residual";
     case CtlReason::S3Util: return "s3_util";
-    case CtlReason::Fade: return "fade";
     case CtlReason::PromoteProbed: return "promote_probed";
     case CtlReason::HopRestore: return "hop_restore";
     case CtlReason::LadderSwap: return "ladder_swap";
@@ -301,21 +300,11 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
   // the link is on right now, not to whatever a demote below steps us to.
   measured_rung_ = idx_;
 
-  // Part B EWMA feed. Kept HERE, above every decision block, and not next to
-  // the trigger in 4b: the residual demote in block 4 returns early, which is
-  // exactly the loss phase of a fade, and a feed that only happens on ticks
-  // that reach 4b freezes fade_drssi/fade_dsnr (sideport link.ctl.fade, the
-  // ctl-log S line) through the episodes this feature will be tuned from —
-  // then applies the whole multi-second gap as one dt step (review
-  // finding). Nothing between here and 4b reads the EWMAs, so the decision
-  // ordering contract in 4b is untouched.
-  //
-  // The starved and !sample_valid paths above still do not feed. Both withhold
-  // every decision, both usually carry NaN labels anyway (the per-window RF
-  // staleness gate NaNs them when no card measured s1), and feed()'s alphas
-  // are dt-derived, so skipping a run of ticks and applying the next sample
-  // with the larger dt is the same continuous-time EWMA answer.
-  //
+  // The RSSI/SNR delta labels. Fed HERE, above every decision block: the
+  // residual demote below returns early, which is exactly the loss phase of
+  // a fade, and a feed after it would freeze the labels through the episodes
+  // they are logged for. The starved and !sample_valid paths above do not
+  // feed: the alphas are dt-derived, so the next sample catches up.
   if (!std::isnan(h.rf_rssi_dbm)) fade_rssi_.feed(h.rf_rssi_dbm, now_ms);
   if (!std::isnan(h.rf_snr_db)) fade_snr_.feed(h.rf_snr_db, now_ms);
 
@@ -360,58 +349,6 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
     fade_until_ms_ = now_ms + cfg_.fade.hold_ms;
     set_event(now_ms, from, idx_, CtlReason::Residual, u_, snr_now_);
     return true;
-  }
-
-  // 4b. Part B: predictive fade demote. Both signals must drop together,
-  // sustained continuously — a window where either condition fails OR either
-  // signal is NaN breaks the run (errs toward not demoting). Latched to
-  // exactly one rung per fade EVENT; the regime (Part A) carries the cascade
-  // from there on measured pressure, at the shortened in-regime confirms.
-  // Never books probation-fail or penalty: this is rung-independent RF
-  // evidence, not proof the rung was marginal.
-  // Ordering is a contract: after block 4 (residual wins the tick) and
-  // before 5a (fade beats the confirm-window tiers). The EWMA feed itself
-  // lives above block 4 — see the comment there.
-  if (cfg_.fade.predict) {
-    const bool measurable =
-        !std::isnan(h.rf_rssi_dbm) && !std::isnan(h.rf_snr_db) &&
-        fade_rssi_.has && fade_snr_.has;
-    const bool over = measurable && fade_rssi_.delta() >= cfg_.fade.rssi_db &&
-                      fade_snr_.delta() >= cfg_.fade.snr_db;
-    // OBSERVED recovery — both deltas measurably back under threshold — is the
-    // only thing that re-arms the latch, and it is deliberately NOT the !over
-    // branch below. !over is also true on a NaN tick, and absence of evidence
-    // is not evidence of recovery: one telemetry gap mid-fade (the
-    // staleness gate NaNs these labels on purpose) would release the brake and
-    // let the same ongoing fade fire a second demote trigger_ms later.
-    // Breaking the pre-fire sustain run on !over errs toward NOT demoting;
-    // clearing the post-fire latch there would invert that conservatism.
-    if (measurable && fade_rssi_.delta() < cfg_.fade.rssi_db &&
-        fade_snr_.delta() < cfg_.fade.snr_db) {
-      fade_latched_ = false;
-    }
-    if (!over) {
-      fade_trig_start_ms_ = -1.0;
-    } else {
-      if (fade_trig_start_ms_ < 0.0) fade_trig_start_ms_ = now_ms;
-      if (!fade_latched_ && idx_ > 0 && idx_ >= cfg_.fade.min_rung &&
-          now_ms - fade_trig_start_ms_ >= cfg_.fade.trigger_ms &&
-          now_ms - last_change_ms_ >= cfg_.min_between_changes_ms) {
-        const int from = idx_;
-        probation_active_ = false;  // cleared, but NO probation-fail booked
-        idx_ = from - 1;
-        last_down_ms_ = now_ms;
-        last_change_ms_ = now_ms;
-        reset_windows();
-        mark_transition(now_ms);
-        fade_until_ms_ = now_ms + cfg_.fade.hold_ms;  // enter the regime
-        ++counters_.demotes_fade;
-        set_event(now_ms, from, idx_, CtlReason::Fade, u_, snr_now_);
-        fade_trig_start_ms_ = -1.0;
-        fade_latched_ = true;  // one fire per fade event
-        return true;
-      }
-    }
   }
 
   // 5a. s3 steady-state measurement and early warning: s3's smaller FEC
