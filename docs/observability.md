@@ -1454,7 +1454,7 @@ http://127.0.0.1:8301/venc'`:
 - `GET /snapshot.jpg` → a JPEG straight off the encoder's snapshot channel
   at `venc.snapshot_quality`. Answers 503 on a build without the venc core,
   500 on a capture failure — deliberately distinguishable.
-- `POST /venc/set?k=v`, whitelist `bitrate` / `qp_delta` / `roi_qp` /
+- `POST /venc/set?k=v`, whitelist `bitrate` / `qp_delta` /
   `max_ipprop` / `superframe_p_pct` / `min_iqp` / `max_iqp` / `fps` /
   `ov_base_pct` / `ov_enh_pct` (`max_ipprop`/`superframe_p_pct` are
   volatile encoder pokes, [`docs/airtime-model.md`](https://github.com/gilankpam/mabur/blob/master/docs/airtime-model.md) §3; `ov_*_pct` is a
@@ -1546,8 +1546,7 @@ famine, not ring depth, so the honest knob is `encoder.bitrate_max_kbps`.
 maburd detects it from the pts step between consecutive ring reads
 (`drone/src/frame_pipeline.h`, shed-immune: shedding happens downstream of
 the ring read) and prints the counts on the 5 s `frame_ring:` stderr line:
-`vanished=<base>/<enh> self_idr_refused=<n>`. They are not on the sideport.
-`self_idr_refused` counts base vanishes inside the IDR-adjacency guard; the
-self-IDR consumer is deliberately not wired (an earlier attempt amplified
-CPU overload into an IDR storm). Findings:
+`vanished=<base>/<enh>`. They are not on the sideport. The drone never asks
+itself for an IDR on a vanish (an earlier attempt amplified CPU overload
+into an IDR storm). Findings:
 [`docs/findings/2026-08-12-venc-ring-vanish.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-08-12-venc-ring-vanish.md).
