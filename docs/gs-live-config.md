@@ -329,10 +329,10 @@ the previous config to the process itself fails, `... revert failed:
 refused post-publish logs `... restoring the previous file failed:
 <reason>`, and the reply carries it too (see `radio.channel`).
 
-## The ladder header rule (`ctllog 13`)
+## The ladder header rule (`ctllog 14`)
 
 A `set link.ladder` rebuilds the ladder controller inside the session
-(`ChannelCore::replace_ladder`) and writes a fresh `ctllog 13
+(`ChannelCore::replace_ladder`) and writes a fresh `ctllog 14
 <header_info>` line into `ctl.log` as the very next line, right after the
 apply — so every row logged after the swap is read against the new
 ladder's header, not the boot one. `CtlLog::header()`

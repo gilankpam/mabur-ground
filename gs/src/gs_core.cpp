@@ -234,7 +234,7 @@ void GsCore::emit_rung_lines(double t_ms) {
         rs.last_sample_ms < 0 ? -1.0 : (t_ms - rs.last_sample_ms) / 1000.0;
     const double sd = rs.evm_n ? std::sqrt(rs.evm_var_db2)
                                : std::numeric_limits<double>::quiet_NaN();
-    logs.ctl->rung(t_ms, i, rs.u.v, rs.resid.v, rs.u3.v, rs.s3_resid.v,
+    logs.ctl->rung(t_ms, i, rs.u.v, rs.resid.v, rs.u_enh.v, rs.enh_resid.v,
                     rs.evm_db, sd, rs.u.n, age_s, rs.probe_u.v,
                     rs.probe_u.n);
   }
@@ -846,7 +846,7 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
     }
   const uint64_t enh_lost_now = cfg.link.exact_loss ? dead_cur[1] : fstream.enh_lost();
   const bool new_enh = cfg.link.enh_lost_demote && enh_lost_now != enh_lost_seen;
-  if (new_enh) last_health.s3_residual_loss = std::max(last_health.s3_residual_loss, 1e-3);
+  if (new_enh) last_health.enh_residual_loss = std::max(last_health.enh_residual_loss, 1e-3);
   // One early decision per loss: the windows hold a loss long after it is new.
   bool new_base = last_health.residual_loss > 0.0 && !base_loss_seen;
   if (cfg.link.exact_loss && dead_cur[0] != base_dead_seen) {
@@ -1001,8 +1001,8 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
     // count, so a post-mortem can tell "clean probe" from "no probe data".
     const auto pg = vrx.ctl().probe_gate(now_ms);
     logs.ctl->sample(now_ms, c.measured_rung(), c.util(), health.rf_snr_db,
-                      lha.residual().value_or(0.0), c.util3(),
-                      health.s3_residual_loss, health.rf_evm_db,
+                      lha.residual().value_or(0.0), c.util_enh(),
+                      health.enh_residual_loss, health.rf_evm_db,
                       lha.residual_cur().value_or(0.0), c.fade_drssi(),
                       c.fade_dsnr(), health.rf_rssi_dbm, pg.rung,
                       (pg.state == maburgs::ProbeGateState::Clean ||
@@ -1259,11 +1259,11 @@ void GsCore::fill_stats(StatsInput& sin, uint64_t drained_ms) {
     ci.last_event_u = e.u;
     ci.last_event_snr_db = e.snr_db;
     ci.last_event_evm_db = e.evm_db;
-    ci.util3 = c.util3();
+    ci.util_enh = c.util_enh();
     ci.promotes_probed = cnt.promotes_probed;
     ci.probe_holds = cnt.probe_holds;
-    ci.demotes_s3_residual = cnt.demotes_s3_residual;
-    ci.demotes_s3_util = cnt.demotes_s3_util;
+    ci.demotes_enh_residual = cnt.demotes_enh_residual;
+    ci.demotes_enh_util = cnt.demotes_enh_util;
     ci.fade_active = c.fade_active(now_ms);
     ci.fade_drssi = c.fade_drssi();
     ci.fade_dsnr = c.fade_dsnr();
@@ -1277,8 +1277,8 @@ void GsCore::fill_stats(StatsInput& sin, uint64_t drained_ms) {
       rg.ov_enh = lad.ladder[ri].overhead_enh;
       rg.u = rs.u.v;
       rg.resid = rs.resid.v;
-      rg.u3 = rs.u3.v;
-      rg.resid3 = rs.s3_resid.v;
+      rg.u_enh = rs.u_enh.v;
+      rg.resid_enh = rs.enh_resid.v;
       rg.evm_db = rs.evm_db;
       rg.evm_sd_db = rs.evm_n
                           ? std::sqrt(rs.evm_var_db2)

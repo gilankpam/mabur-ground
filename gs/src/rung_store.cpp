@@ -23,7 +23,7 @@ RungStore::RungStore(std::size_t n_rungs, RungStoreCfg cfg) : stats_(n_rungs) {
       1.0 - std::pow(0.5, 1.0 / static_cast<double>(cfg.half_life_samples));
 }
 
-void RungStore::observe_s1(int rung, double u, bool residual, double now_ms) {
+void RungStore::observe_base(int rung, double u, bool residual, double now_ms) {
   auto& s = stats_[static_cast<std::size_t>(rung)];
   s.u.add(clamp_util(u), alpha_);
   s.resid.add(residual ? 1.0 : 0.0, alpha_);
@@ -32,7 +32,7 @@ void RungStore::observe_s1(int rung, double u, bool residual, double now_ms) {
 }
 
 void RungStore::observe_evm(int rung, double evm_db, double now_ms) {
-  (void)now_ms;  // age rides last_sample_ms, stamped by the paired observe_s1
+  (void)now_ms;  // age rides last_sample_ms, stamped by the paired observe_base
   auto& s = stats_[static_cast<std::size_t>(rung)];
   if (s.evm_n == 0) {
     s.evm_db = evm_db;
@@ -46,11 +46,11 @@ void RungStore::observe_evm(int rung, double evm_db, double now_ms) {
   ++s.evm_n;
 }
 
-void RungStore::observe_s3(int rung, double u3, bool s3_residual,
+void RungStore::observe_enh(int rung, double u_enh, bool enh_residual,
                             double now_ms) {
   auto& s = stats_[static_cast<std::size_t>(rung)];
-  s.u3.add(clamp_util(u3), alpha_);
-  s.s3_resid.add(s3_residual ? 1.0 : 0.0, alpha_);
+  s.u_enh.add(clamp_util(u_enh), alpha_);
+  s.enh_resid.add(enh_residual ? 1.0 : 0.0, alpha_);
   s.last_sample_ms = now_ms;
 }
 
@@ -68,7 +68,7 @@ void RungStore::on_transition(int from, int to, CtlReason reason,
   parked_since_ms_ = now_ms;
   current_ = to;
   ++stats_[static_cast<std::size_t>(to)].visits;
-  if (reason == CtlReason::Residual || reason == CtlReason::S3Residual ||
+  if (reason == CtlReason::Residual || reason == CtlReason::EnhResidual ||
       reason == CtlReason::Probation || reason == CtlReason::Starved) {
     ++f.exits_bad;
   }

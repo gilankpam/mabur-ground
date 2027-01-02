@@ -258,8 +258,8 @@ ChannelTickOut ChannelCore::tick(const ChannelTickIn& in) {
   // Again at the end: a scout search or relay sweep started during this
   // tick is gated before the sampler's next pass, not a tick later.
   step_gates_();
-  // s1_hop_loss is fed from the same base-sid arrival counters as the
-  // assembler's s1_loss, on the same now_ms; enh_hop_loss from the
+  // base_hop_loss is fed from the same base-sid arrival counters as the
+  // assembler's base_loss, on the same now_ms; enh_hop_loss from the
   // enhancement stream's. Fed at the end of tick() (old main.cpp: right
   // after fstream.poll); nothing in between touches decoder().stats(), and
   // the windows sample before this tick's add either way.
@@ -267,12 +267,12 @@ ChannelTickOut ChannelCore::tick(const ChannelTickIn& in) {
   // packet the send order has settled, at whatever rate it was sent.
   if (in.agg && cfg_.exact_loss) {
     const auto b = in.agg->ledger().counts(0);
-    s1_hop_loss_.add(b.pkts, b.pkts_got, in.now_ms);
+    base_hop_loss_.add(b.pkts, b.pkts_got, in.now_ms);
     const auto e = in.agg->ledger().counts(1);
     enh_hop_loss_.add(e.pkts, e.pkts_got, in.now_ms);
   } else if (in.agg) {
-    const auto s1 = in.agg->decoder().stats(0);
-    s1_hop_loss_.add(s1.arr_expected, s1.arr_arrived, in.now_ms);
+    const auto base = in.agg->decoder().stats(0);
+    base_hop_loss_.add(base.arr_expected, base.arr_arrived, in.now_ms);
     const auto enh = in.agg->decoder().stats(1);
     enh_hop_loss_.add(enh.arr_expected, enh.arr_arrived, in.now_ms);
   }
@@ -459,7 +459,7 @@ void ChannelCore::dispatch_hop_action_(const HopAction& act, bool relocate_tick,
     }
   }
   if (auto b = hop_verdict_loss_blank_until(act, now_ms)) {
-    s1_hop_loss_.blank_until(*b);
+    base_hop_loss_.blank_until(*b);
     enh_hop_loss_.blank_until(*b);
   }
   switch (act.kind) {
@@ -639,7 +639,7 @@ void ChannelCore::step_hop_edge_and_window_(const ChannelTickIn& in) {
       window_prev_seq_rcv_[si] = in.agg ? in.agg->card(i).seq_received : 0;
       window_prev_ms_[si] = std::max(t_ms, static_cast<uint64_t>(std::max(lease_burst_end_ms_, 0.0)));
     }
-    s1_hop_loss_.blank_until(lease_mask_until_ms_);
+    base_hop_loss_.blank_until(lease_mask_until_ms_);
     enh_hop_loss_.blank_until(lease_mask_until_ms_);
     return;
   }
@@ -763,7 +763,7 @@ void ChannelCore::step_hop_edge_and_window_(const ChannelTickIn& in) {
   // A ratio against hop.verdict.loss_pct: read over the ladder's minimum
   // sample, so a lost packet or two in a thin window is not "3 % loss".
   const uint64_t min_n = cfg_.exact_loss ? LinkHealthAssembler::kMinSample : 0;
-  vl.pre_fec_loss = hop_verdict_link_loss(s1_hop_loss_.sample(now_ms, min_n),
+  vl.pre_fec_loss = hop_verdict_link_loss(base_hop_loss_.sample(now_ms, min_n),
                                           enh_hop_loss_.sample(now_ms, min_n));
   const auto vo = verdict_.window(now_ms, vc, vl, vrx_.ctl().rung());
   if (vo.v != Verdict::Healthy || vo.v != last_verdict_) sink_.verdict(now_ms, vo, vc, vl);

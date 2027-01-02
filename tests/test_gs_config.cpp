@@ -92,7 +92,7 @@ TEST(stale_video_silence_ms_key_throws) {
   CHECK(threw);
 }
 
-// Removed when the s3 residual demote became instant: with attribution
+// Removed when the enh residual demote became instant: with attribution
 // unconditional, the confirm window had nothing left to guard against. Strict
 // keys mean a tuned device config naming it must be edited by hand BEFORE the
 // new binary starts, or maburgs crash-loops at 2 s.
@@ -440,7 +440,7 @@ TEST(gs_load_config_errors_carry_file_and_line) {
 // Four keys were once guarded by a bare `if (contains(...))` with no `get_*`
 // call and no `else note_default`, so their absence silently vanished from the
 // defaulted-key report -- radio.cards, link.ladder, plus the two
-// sentinel-guarded keys link.s3_down_util and link.probe.max_util (whose guard
+// sentinel-guarded keys link.enh_down_util and link.probe.max_util (whose guard
 // must stay: an absent value resolves to link.down_util, not to get_num's own
 // default).
 TEST(gs_load_config_reports_previously_invisible_defaults) {
@@ -454,20 +454,20 @@ TEST(gs_load_config_reports_previously_invisible_defaults) {
   CHECK(cfg.link.ladder_cfg.ladder.size() == 6);
 
   bool saw_cards = false, saw_ladder = false,
-       saw_s3_down_util = false, saw_probe_max_util = false;
+       saw_enh_down_util = false, saw_probe_max_util = false;
   for (const std::string& d : defaulted) {
     if (d == "radio.cards=(auto-scan)") saw_cards = true;
     if (d == "link.ladder=(6 default rungs)") saw_ladder = true;
-    if (d.rfind("link.s3_down_util=0.15", 0) == 0) saw_s3_down_util = true;
+    if (d.rfind("link.enh_down_util=0.15", 0) == 0) saw_enh_down_util = true;
     if (d.rfind("link.probe.max_util=0.05", 0) == 0) saw_probe_max_util = true;
   }
   CHECK(saw_cards);
   CHECK(saw_ladder);
-  CHECK(saw_s3_down_util);
+  CHECK(saw_enh_down_util);
   CHECK(saw_probe_max_util);
-  // An absent s3_down_util / probe.max_util is the flight value, whatever
+  // An absent enh_down_util / probe.max_util is the flight value, whatever
   // down_util the file sets.
-  CHECK(std::abs(cfg.link.ladder_cfg.s3_down_util - 0.15) < 1e-9);
+  CHECK(std::abs(cfg.link.ladder_cfg.enh_down_util - 0.15) < 1e-9);
   CHECK(std::abs(cfg.link.ladder_cfg.probe.max_util - 0.05) < 1e-9);
 }
 
@@ -1111,23 +1111,35 @@ TEST(au_ring_values_load) {
   CHECK(c.au_ring.slot_count == 8);
 }
 
-// link.s3_* keys: s3 steady-state demote tuning (LadderCfg). Strict keys
+// link.enh_* keys: enh steady-state demote tuning (LadderCfg). Strict keys
 // apply here like every other "link" key. The five flat probe_* keys went
-// with the s3 probe; link.probe replaces them.
-TEST(s3_keys_parse) {
+// with the enh probe; link.probe replaces them.
+TEST(enh_keys_parse) {
   auto cfg = maburgs::load_config(write_tmp(
-      "[link]\ns3_demote = false\ns3_down_util = 0.4\n"));
-  CHECK(!cfg.link.ladder_cfg.s3_demote);
-  CHECK(cfg.link.ladder_cfg.s3_down_util > 0.399 && cfg.link.ladder_cfg.s3_down_util < 0.401);
+      "[link]\nenh_demote = false\nenh_down_util = 0.4\n"));
+  CHECK(!cfg.link.ladder_cfg.enh_demote);
+  CHECK(cfg.link.ladder_cfg.enh_down_util > 0.399 && cfg.link.ladder_cfg.enh_down_util < 0.401);
 }
 
-// An absent s3_down_util is the flight value, whatever down_util is set to.
-TEST(s3_defaults) {
+// The names these keys had before: a file that carries them starts, and
+// their values are not read.
+TEST(old_s3_keys_start_and_do_nothing) {
+  const auto c = maburgs::load_config(write_tmp(
+      "[link]\ns3_demote = false\ns3_down_util = 0.4\ns3_settle_ms = 100\n"));
+  CHECK(c.ignored_keys == std::vector<std::string>({
+      "link.s3_demote", "link.s3_down_util", "link.s3_settle_ms"}));
+  CHECK(c.link.ladder_cfg.enh_demote);
+  CHECK(std::abs(c.link.ladder_cfg.enh_down_util - 0.15) < 1e-9);
+  CHECK(c.link.ladder_cfg.enh_settle_ms == 300);
+}
+
+// An absent enh_down_util is the flight value, whatever down_util is set to.
+TEST(enh_defaults) {
   auto cfg = maburgs::load_config(write_tmp("[link]\ndown_util = 0.5\n"));
   auto& lc = cfg.link.ladder_cfg;
-  CHECK(lc.s3_down_util > 0.149 && lc.s3_down_util < 0.151);
-  CHECK(lc.s3_demote);
-  CHECK(lc.s3_settle_ms == 300);
+  CHECK(lc.enh_down_util > 0.149 && lc.enh_down_util < 0.151);
+  CHECK(lc.enh_demote);
+  CHECK(lc.enh_settle_ms == 300);
 }
 
 // The four keys the debug-log consolidation removed. Unknown keys fail boot
@@ -1195,7 +1207,7 @@ TEST(rung_stats_parses_and_validates) {
 }
 
 // Removed: attribution is unconditional. The switch's remaining
-// value was reproducing pre-attribution numbers, and the instant s3
+// value was reproducing pre-attribution numbers, and the instant enh
 // residual demote makes attrib=false unsafe rather than merely different.
 TEST(stale_link_attrib_key_throws) {
   bool threw = false;
@@ -1267,9 +1279,9 @@ TEST(an_empty_file_is_tuned_like_the_bundle) {
     CHECK(l.min_between_changes_ms == bl.min_between_changes_ms);
     CHECK(l.feedback_timeout_ms == bl.feedback_timeout_ms);
     CHECK(l.starved_confirm_ms == bl.starved_confirm_ms);
-    CHECK(l.s3_demote == bl.s3_demote);
-    CHECK(l.s3_down_util == bl.s3_down_util);
-    CHECK(l.s3_settle_ms == bl.s3_settle_ms);
+    CHECK(l.enh_demote == bl.enh_demote);
+    CHECK(l.enh_down_util == bl.enh_down_util);
+    CHECK(l.enh_settle_ms == bl.enh_settle_ms);
     CHECK(l.probe.enable == bl.probe.enable);
     CHECK(l.probe.rung_offset == bl.probe.rung_offset);
     CHECK(l.probe.clean_bodies == bl.probe.clean_bodies);

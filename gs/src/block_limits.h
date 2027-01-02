@@ -15,7 +15,7 @@ struct BlockLimits {
   // loss.
   uint32_t arrival_guard;
   uint32_t nack_lookback;   // how far behind the newest a re-send is asked for
-  uint64_t s3_min_syms;     // fewest enh blocks a loss reading needs
+  uint64_t enh_min_syms;     // fewest enh blocks a loss reading needs
   // Fewest probe blocks a probe reading needs; below it the ladder's gate
   // reads NoInfo and holds the promote. 4 packets is "no traffic" (shed, a
   // stalled encoder) and has to stay under the low-power stream's 15 fps, 7

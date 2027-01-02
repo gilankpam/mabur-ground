@@ -21,8 +21,8 @@ double rate(uint64_t cur, uint64_t prev, double elapsed_s) {
   return cur > prev ? static_cast<double>(cur - prev) / elapsed_s : 0.0;
 }
 
-// util3()/u_pred (and last_event.u for S3Residual/S3Util reasons, which
-// carries u3) are division-zero-guarded with a 1e9 sentinel that is
+// util_enh()/u_pred (and last_event.u for EnhResidual/EnhUtil reasons, which
+// carries u_enh) are division-zero-guarded with a 1e9 sentinel that is
 // unreachable in practice but must never land in a datagram verbatim --
 // clamp to a ceiling that is still obviously "way over threshold" to any
 // consumer without smuggling a near-billion float onto the wire.
@@ -397,7 +397,7 @@ bool StatsExporter::poll(uint64_t now_ms, const StatsInput& in) {
     ctl["ladder"] = std::move(lad);
     ctl["down_util"] = c.down_util;
     ctl["up_util"] = c.up_util;
-    ctl["util3"] = clamp_util(c.util3);
+    ctl["util_enh"] = clamp_util(c.util_enh);
     // Fade regime snapshot: raw regime state, deliberately
     // not gated on the cascade kill switch, so this stays visible even with
     // the cascade disabled. Deltas are NaN until the corresponding signal
@@ -414,10 +414,10 @@ bool StatsExporter::poll(uint64_t now_ms, const StatsInput& in) {
                        {"timeout_drops", c.timeout_drops},
                        {"promotes_probed", c.promotes_probed},
                        {"probe_holds", c.probe_holds},
-                       {"demotes_s3_residual", c.demotes_s3_residual},
-                       {"demotes_s3_util", c.demotes_s3_util}};
-    // last_event.u carries u3 (also sentinel-guardable) for S3Residual/
-    // S3Util reasons -- clamp unconditionally, it's a no-op for the s1
+                       {"demotes_enh_residual", c.demotes_enh_residual},
+                       {"demotes_enh_util", c.demotes_enh_util}};
+    // last_event.u carries u_enh (also sentinel-guardable) for EnhResidual/
+    // EnhUtil reasons -- clamp unconditionally, it's a no-op for the base
     // reasons' ordinary [0,1]-ish values.
     ctl["last_event"] = {{"t_ms", c.last_event_t_ms},
                          {"from", c.last_event_from},
@@ -437,8 +437,8 @@ bool StatsExporter::poll(uint64_t now_ms, const StatsInput& in) {
                        {"ov_enh", rg.ov_enh},
                        {"u", clamp_util(rg.u)},
                        {"resid", rg.resid},
-                       {"u3", clamp_util(rg.u3)},
-                       {"resid3", rg.resid3},
+                       {"u_enh", clamp_util(rg.u_enh)},
+                       {"resid_enh", rg.resid_enh},
                        {"evm", snr_or_null(rg.evm_db)},
                        {"evm_sd", snr_or_null(rg.evm_sd_db)},
                        {"n", rg.n},

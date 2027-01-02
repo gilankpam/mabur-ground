@@ -17,7 +17,7 @@ namespace maburgs {
 // budget_enh_for() derive from directly (budget = overhead / (1 +
 // overhead)). Same-rate fixed pairs: overhead_base/overhead_enh are scored
 // independently -- sid 0 (base) against overhead_base, sid 1
-// (enh/probe/s3) against overhead_enh -- carried alongside the RCF wire and
+// (enh/probe) against overhead_enh -- carried alongside the RCF wire and
 // ProfileRow pairs.
 struct Rung {
   int mcs = 0;
@@ -36,8 +36,8 @@ struct Rung {
 struct FadeCfg {
   bool cascade = true;   // shorten the confirms while the regime is open
   int hold_ms = 2500;    // regime duration after a loss-driven demote
-  int confirm_ms = 100;  // in-regime replacement for confirm_ms (s1 util)
-                          // and the s3 util confirm
+  int confirm_ms = 100;  // in-regime replacement for confirm_ms (base util)
+                          // and the enh util confirm
 };
 
 // --- always-on probe stream ---
@@ -82,18 +82,18 @@ struct LadderCfg {
   // --- always-on probe stream (see ProbeCfg above) ---
   ProbeCfg probe;
 
-  // --- s3 steady-state demotes (consumed by the s3-demote logic) ---
-  bool s3_demote = true;
-  double s3_down_util = -1.0;   // <0 => down_util
+  // --- enh steady-state demotes (consumed by the enh-demote logic) ---
+  bool enh_demote = true;
+  double enh_down_util = -1.0;   // <0 => down_util
   // After any rung transition the drone re-keys its FEC streams; blank
-  // s3-derived decisions for this long so the re-key glitch does not read as
+  // enh-derived decisions for this long so the re-key glitch does not read as
   // loss.
-  int s3_settle_ms = 300;
+  int enh_settle_ms = 300;
   // Loss is attributed by the rate each frame was heard at (the loss record,
   // link.exact_loss): after a change of MCS what the windows hold is the new
-  // rung's own loss from its first packet, so s3 is read with no settle
+  // rung's own loss from its first packet, so enh is read with no settle
   // wait. A change that keeps the MCS (width or overhead only) cannot be
-  // told apart by rate and still waits s3_settle_ms.
+  // told apart by rate and still waits enh_settle_ms.
   bool exact_attrib = false;
 
   // --- per-rung EWMA store (observe-only) ---
@@ -104,32 +104,32 @@ struct LadderCfg {
 };
 
 // One feedback sample: measured pre-FEC and residual (post-FEC) loss for the
-// current rung's s1 stream, over the loss window the caller maintains.
+// current rung's base stream, over the loss window the caller maintains.
 // Fields are APPEND-ONLY with defaults: existing positional brace-inits
 // (LinkHealth{true, 0.0, 0.0, false} in test_vrx_controller.cpp)
-// must keep compiling untouched. A caller that fills only the s1 fields no
+// must keep compiling untouched. A caller that fills only the base fields no
 // longer gets the legacy direct promote, though: with ProbeCfg::enable on
 // (the default) the absent probe window reads as NoInfo and HOLDS every
 // promote — that is the point of the gate. Disable the probe to get the
 // legacy behaviour back.
 struct LinkHealth {
-  bool sample_valid = false;  // false when the s1 window saw 0 expected symbols
-  double pre_fec_loss = 0.0;  // s1 missing/expected over the loss window
+  bool sample_valid = false;  // false when the base window saw 0 expected symbols
+  double pre_fec_loss = 0.0;  // base missing/expected over the loss window
   double residual_loss = 0.0;
   bool video_starved = false;
-  bool s3_valid = false;          // s3 loss window had traffic
-  double s3_pre_fec_loss = 0.0;   // s3 missing/expected over the window
-  double s3_residual_loss = 0.0;  // abandoned/expected over the window
-  uint64_t s3_expected_syms = 0;  // expected s3 blocks in the window
+  bool enh_valid = false;          // enh loss window had traffic
+  double enh_pre_fec_loss = 0.0;   // enh missing/expected over the window
+  double enh_residual_loss = 0.0;  // abandoned/expected over the window
+  uint64_t enh_expected_syms = 0;  // expected enh blocks in the window
   // Carried onto CtlEvent/ProbeEdge so the ctl log can say what the RF
   // looked like when a decision fired. A label, not a decision input. NaN
   // is a legal value (no SNR known this window).
   double rf_snr_db = std::numeric_limits<double>::quiet_NaN();
-  // Label only: the RF EVM (dB, s1+s3 pooled) of the card that supplied
+  // Label only: the RF EVM (dB, base+enh pooled) of the card that supplied
   // rf_snr_db. NaN when unsampled. Deliberately NOT a decision input — raw
   // EVM is op-point-dependent (docs/findings/2026-08-10-evm-sweep.md).
   double rf_evm_db = std::numeric_limits<double>::quiet_NaN();
-  // RF RSSI (dBm, s1+s3 pooled) of the same card, the second half of the
+  // RF RSSI (dBm, base+enh pooled) of the same card, the second half of the
   // Part B fade trigger's joint condition. NaN = unsampled, which leaves it
   // inert.
   double rf_rssi_dbm = std::numeric_limits<double>::quiet_NaN();
@@ -149,7 +149,7 @@ struct LinkHealth {
 
 enum class CtlReason {
   None, Residual, Util, Probation, Starved, Timeout, Promote,
-  S3Residual, S3Util, PromoteProbed, HopRestore, LadderSwap, Unpin
+  EnhResidual, EnhUtil, PromoteProbed, HopRestore, LadderSwap, Unpin
 };
 const char* to_string(CtlReason r);
 
@@ -206,7 +206,7 @@ struct CtlCounters {
   // Promotes that the probe gate cleared, and hold EPISODES (one count per
   // continuous run of held promotes, not one per sample).
   uint64_t promotes_probed = 0, probe_holds = 0;
-  uint64_t demotes_s3_residual = 0, demotes_s3_util = 0;
+  uint64_t demotes_enh_residual = 0, demotes_enh_util = 0;
 };
 
 // Measured-loss ladder controller: walks a fixed, pre-filtered list of rungs
@@ -248,7 +248,7 @@ class LadderController {
   void unpin_restore(int rung, double now_ms);
   double last_feedback_ms() const { return last_feedback_ms_; }
 
-  // Stop feeding the per-rung EWMA store (observe_s1/observe_evm/observe_s3/
+  // Stop feeding the per-rung EWMA store (observe_base/observe_evm/observe_enh/
   // observe_probe) until `until_ms`: an interferer's demoted operating point
   // is real RF evidence for the CHANNEL that just got abandoned, not for
   // what the rung can do in general, and must not poison the learned
@@ -280,7 +280,7 @@ class LadderController {
   // can score a rung the controller isn't currently on.
   double budget_base_for(int rung) const;
   // Budget of an ARBITRARY rung's ENH overhead (same formula, the sid 1 /
-  // probe / s3 side of the pair) — used to score enh/probe/s3 quantities,
+  // probe / enh side of the pair) — used to score enh/probe quantities,
   // which since same-rate-fixed-pairs run on their own literal overhead
   // rather than mirroring sid 0's.
   double budget_enh_for(int rung) const;
@@ -300,11 +300,11 @@ class LadderController {
   // any change has happened.
   const ProbeEdge& last_probe_edge() const { return last_probe_edge_; }
 
-  // Steady-state s3 utilization against the CURRENT rung's s3 budget. 0
+  // Steady-state enh utilization against the CURRENT rung's enh budget. 0
   // whenever the last sample could not measure it: inside the post-transition
-  // blanking window, or when s3 carried no usable traffic. Never a persisted
+  // blanking window, or when enh carried no usable traffic. Never a persisted
   // stale value.
-  double util3() const { return u3_; }
+  double util_enh() const { return u_enh_; }
 
   // Observe-only per-rung statistics. NEVER read by any
   // decision path in this class — exporter/ctl-log surface only.
@@ -337,8 +337,8 @@ class LadderController {
                  double snr);
 
   double probe_util_threshold() const;
-  double s3_util_threshold() const;
-  bool s3_usable(const LinkHealth& h) const;
+  double enh_util_threshold() const;
+  bool enh_usable(const LinkHealth& h) const;
 
   // --- fade regime (Part A) ---
   // Whether the cascade EFFECT applies right now: the regime is open and the
@@ -346,12 +346,12 @@ class LadderController {
   bool in_fade_regime(double now_ms) const {
     return cfg_.fade.cascade && now_ms < fade_until_ms_;
   }
-  // In-regime replacement for the confirmed-demote window on the s1 util
-  // path. The instant s1-residual path, the instant s3-residual path, the
-  // s3_settle_ms blanking and min_between_changes_ms are deliberately
+  // In-regime replacement for the confirmed-demote window on the base util
+  // path. The instant base-residual path, the instant enh-residual path, the
+  // enh_settle_ms blanking and min_between_changes_ms are deliberately
   // untouched.
   //
-  // The s1 util path demotes on an AMPLITUDE threshold (u > down_util, i.e.
+  // The base util path demotes on an AMPLITUDE threshold (u > down_util, i.e.
   // >10% of raw symbols missing over the loss window) and has no blanking at
   // all, so debris either clears that bar — in which case the legacy 250 ms
   // confirm, which sits entirely inside the 500 ms window the debris
@@ -360,10 +360,10 @@ class LadderController {
   double eff_confirm_ms(double now_ms) const {
     return in_fade_regime(now_ms) ? cfg_.fade.confirm_ms : cfg_.confirm_ms;
   }
-  // The s3 util confirm shortens inside the fade regime. It needs no
+  // The enh util confirm shortens inside the fade regime. It needs no
   // link.attrib guard: attribution is unconditional, so post-transition
   // debris is never in the input this reads.
-  double eff_s3_util_confirm_ms(double now_ms) const {
+  double eff_enh_util_confirm_ms(double now_ms) const {
     return in_fade_regime(now_ms) ? cfg_.fade.confirm_ms : cfg_.confirm_ms;
   }
 
@@ -393,8 +393,8 @@ class LadderController {
   void update_probe_gate(const LinkHealth& h, double now_ms);
   // Move the gate to `s`, logging an edge when it actually changes.
   void set_probe_state(ProbeGateState s, int rung, double u, double now_ms);
-  // Every rung change: blank s3-derived decisions over the drone's FEC
-  // re-key, drop any half-accumulated s3 window, and reset the probe gate —
+  // Every rung change: blank enh-derived decisions over the drone's FEC
+  // re-key, drop any half-accumulated enh window, and reset the probe gate —
   // the new rung's probe has measured nothing yet.
   void mark_transition(double now_ms);
 
@@ -416,7 +416,7 @@ class LadderController {
   double clean_start_ms_ = -1.0;    // -1 = no active under-up_util window
 
   // Fade regime expiry: armed to now + fade.hold_ms by every loss-driven
-  // demote (residual / util / s3_residual / s3_util). -1e18 = never armed.
+  // demote (residual / util / enh_residual / enh_util). -1e18 = never armed.
   double fade_until_ms_ = -1e18;
 
   FadeEwma fade_rssi_, fade_snr_;
@@ -440,13 +440,13 @@ class LadderController {
   bool probe_hold_active_ = false;       // one probe_holds count per hold episode
   ProbeEdge last_probe_edge_;
 
-  double u3_ = 0.0;
-  double s3_util_start_ms_ = -1.0;
-  // Last sample that could actually measure s3. The confirm window above is
+  double u_enh_ = 0.0;
+  double enh_util_start_ms_ = -1.0;
+  // Last sample that could actually measure enh. The confirm window above is
   // an elapsed-time test against a stamp, so it only means "sustained" while
   // measurement is CONTINUOUS: a gap invalidates the run (see update()).
-  double s3_last_live_ms_ = -1e18;
-  double s3_blank_until_ms_ = -1e18;
+  double enh_last_live_ms_ = -1e18;
+  double enh_blank_until_ms_ = -1e18;
   int mark_mcs_ = -1;   // the MCS at the last mark_transition()
   // See blank_store(): -1e18 = nothing blanked.
   double blank_store_until_ms_ = -1e18;

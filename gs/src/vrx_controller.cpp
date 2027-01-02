@@ -180,7 +180,7 @@ void VrxController::replace_ladder(const LadderCfg& ladder, double now_ms) {
   ctrl_ = LadderController(ladder);
   const int idx = rung_index(ladder, old_op.mcs, old_op.bw);
   // Unconditional, even when idx is 0 (a genuine match there, or the
-  // no-match fallback): the re-entry's mark_transition() opens the s3-settle
+  // no-match fallback): the re-entry's mark_transition() opens the enh-settle
   // blank window and resets the probe streak, which an op-point change
   // needs regardless of which index it lands on -- skipping it at idx 0
   // would leave both the fallback case and an overhead-only change at

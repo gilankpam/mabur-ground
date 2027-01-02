@@ -155,7 +155,7 @@ On every edge of `hop_active`, `ChannelCore::
 step_hop_edge_and_window_()` resets the engine and calls
 `HopVerdict::new_session()`; on the falling
 edge it also hands `HopController::on_session_lost()`'s action to the
-dispatcher. Without the gate the boot rendezvous (80–90 % s1 loss while
+dispatcher. Without the gate the boot rendezvous (80–90 % base loss while
 the link comes up) and a calibration run (video stopped on purpose) read as
 `interfered`.
 
@@ -176,14 +176,14 @@ order has settled, repairs included, at whatever rate it was sent) and
 taken over at least 100 packets, so a lost packet or two in a thin window
 is not "3 % loss"; without it (a relay card) from the decoder's arrival
 counters. The loss input is the
-verdict's own pair of 500 ms windows, one per layer (`ChannelCore::s1_hop_loss_` on the
+verdict's own pair of 500 ms windows, one per layer (`ChannelCore::base_hop_loss_` on the
 base stream, `enh_hop_loss_` on the enhancement stream), combined by
 `hop_verdict_link_loss()` in `gs/src/hop_blank.h`: the larger valid
 reading, so a jam that hurts the enhancement layer first (UEP gives it the
 thinner FEC, and the ladder demotes on either layer) is not read as a clean
 link. Both windows are blanked when a hop lands (`HopAction::Confirm`
 + 150 ms settle, `hop_verdict_loss_blank_until()`) so a verify is judged
-on the channel it verifies; `s1_loss`, which feeds the
+on the channel it verifies; `base_loss`, which feeds the
 sideport/ctl-log/OSD gauge, is never blanked.
 
 **Detection reads NHM foreign airtime, by two routes.** A fade (range, a
@@ -608,7 +608,7 @@ pair").
   (§2) and rides the hop-order RCF as `profile`/`fec_overhead_*`.
 - **The ladder runs unfrozen during detection** ("a demote or two, each an
   IDR" is accepted). Only `LadderController::blank_store()` — the rung
-  store's residual/util EWMA writes — is suspended; s3 demote decisions
+  store's residual/util EWMA writes — is suspended; enh demote decisions
   keep running, so a fading enh layer can still demote itself. A demote
   taken on mid-hop evidence is overwritten by `restore()`; the per-rung
   store stays clean because it was not written during the blank.
@@ -1067,7 +1067,7 @@ DJI O4), [`docs/findings/2026-09-25-analog-vtx.md`](https://github.com/gilankpam
 - **The detect route's confirmation waits on `loss_pct`.** Its loss window
   is `loss_impaired`: the worse video layer's pre-FEC loss over
   `hop.verdict.loss_pct`. On a ladder with bitrate
-  headroom the quality trade (`residual`/`s3_residual` demotes) can hold
+  headroom the quality trade (`residual`/`enh_residual` demotes) can hold
   that loss under `loss_pct` while the ladder sinks, and confirmation
   waits for a window over it. `loss_pct` is shared with `impaired`:
   lowering it also widens the reference freeze and the `fade`/`unknown`

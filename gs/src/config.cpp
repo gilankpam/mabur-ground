@@ -53,7 +53,8 @@ constexpr const char* kIgnoredKeys[] = {
     "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback",
     "video.enh_skip_ms", "link.fade.predict",  "link.fade.rssi_db",
     "link.fade.snr_db", "link.fade.trigger_ms", "link.fade.min_rung",
-    "link.decide_on_loss", "hop.verdict.recovered_x", "hop.verdict.recovered_min"};
+    "link.decide_on_loss", "hop.verdict.recovered_x", "hop.verdict.recovered_min",
+    "link.s3_demote",   "link.s3_down_util",   "link.s3_settle_ms"};
 std::multimap<int, std::string> g_ignored;
 
 void check_keys(const Value& o, const std::string& where,
@@ -379,8 +380,8 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
                 "ladder", "max_mcs", "down_util", "up_util", "confirm_ms",
                 "clean_ms", "probation_ms", "penalty_base_ms", "penalty_max_ms",
                 "hold_after_down_ms", "min_between_changes_ms", "feedback_timeout_ms",
-                "starved_confirm_ms", "s3_demote", "enh_lost_demote", "exact_loss", "s3_down_util",
-                "s3_settle_ms",
+                "starved_confirm_ms", "enh_demote", "enh_lost_demote", "exact_loss", "enh_down_util",
+                "enh_settle_ms",
                 "rung_stats", "fade", "probe",
                 "rcf_slot_hold_ms",
                 "nack",
@@ -481,7 +482,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     c.link.ladder_cfg.starved_confirm_ms =
         static_cast<int>(get_int(r, "starved_confirm_ms", 300, 0, 600000, "link"));
 
-    // s3 steady-state demote tuning (LadderCfg).
+    // enh steady-state demote tuning (LadderCfg).
     auto& lc = c.link.ladder_cfg;
     // Probe stream gate. Optional block with live defaults; the old flat
     // probe_* keys are gone and fail boot.
@@ -506,12 +507,12 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
       note_default("link", "probe", "(section absent)");
     }
     // get_bool reports its own default when absent (no wrapping "section"
-    // to collapse -- s3_demote is a single scalar, not a sub-table).
-    lc.s3_demote = get_bool(r, "s3_demote", lc.s3_demote, "link");
+    // to collapse -- enh_demote is a single scalar, not a sub-table).
+    lc.enh_demote = get_bool(r, "enh_demote", lc.enh_demote, "link");
     c.link.enh_lost_demote = get_bool(r, "enh_lost_demote", c.link.enh_lost_demote, "link");
     c.link.exact_loss = get_bool(r, "exact_loss", c.link.exact_loss, "link");
-    lc.s3_down_util = get_num(r, "s3_down_util", lc.s3_down_util, 0.01, 2.0, "link");
-    lc.s3_settle_ms = static_cast<int>(get_int(r, "s3_settle_ms", 300, 0, 5000, "link"));
+    lc.enh_down_util = get_num(r, "enh_down_util", lc.enh_down_util, 0.01, 2.0, "link");
+    lc.enh_settle_ms = static_cast<int>(get_int(r, "enh_settle_ms", 300, 0, 5000, "link"));
 
     // The fade regime (LadderController's faster confirms after a demote).
     if (r.contains("fade")) {
@@ -546,11 +547,11 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     }
   }
   // Sentinel resolution: a LadderCfg that leaves probe.max_util or
-  // s3_down_util unset (below 0) tracks down_util.
+  // enh_down_util unset (below 0) tracks down_util.
   if (c.link.ladder_cfg.probe.max_util < 0)
     c.link.ladder_cfg.probe.max_util = c.link.ladder_cfg.down_util;
-  if (c.link.ladder_cfg.s3_down_util < 0)
-    c.link.ladder_cfg.s3_down_util = c.link.ladder_cfg.down_util;
+  if (c.link.ladder_cfg.enh_down_util < 0)
+    c.link.ladder_cfg.enh_down_util = c.link.ladder_cfg.down_util;
 
   // Pairing key resolution: an inline
   // [link] key overrides key_file; otherwise the key file is read (missing

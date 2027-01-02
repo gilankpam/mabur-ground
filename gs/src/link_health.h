@@ -14,7 +14,7 @@
 // on_au_begin / on_probe_body are the FrameStream begin and the
 // Aggregator probe-sink hooks. Single-threaded (core loop).
 //
-// s1_hop_loss (the hop verdict's window) and the fec.log episode drain stay
+// base_hop_loss (the hop verdict's window) and the fec.log episode drain stay
 // with maburgs: they read the same decoder counters but are not ladder
 // inputs.
 #include <array>
@@ -29,7 +29,7 @@
 #include "op_point.h"
 #include "probe_track.h"
 #include "rf_labels.h"
-#include "s1_loss.h"
+#include "loss_window.h"
 #include "transition_edge.h"
 
 namespace maburgs {
@@ -57,7 +57,7 @@ class LinkHealthAssembler {
   static constexpr double kProbeSwitchBlankMs = 150.0;
   // Fewest packets a pre-FEC loss ratio is taken over (link.exact_loss):
   // one lost packet moves the reading by at most 1 %, under the smallest
-  // threshold it is compared with (s3_down_util of the enhance budget, 3 %).
+  // threshold it is compared with (enh_down_util of the enhance budget, 3 %).
   static constexpr uint64_t kMinSample = 100;
 
   explicit LinkHealthAssembler(const LinkHealthCfg& cfg);
@@ -81,15 +81,15 @@ class LinkHealthAssembler {
   uint8_t probe_commanded() const { return probe_cmd_last_; }
   std::optional<double> residual() const { return residual_; }          // pool_resid
   std::optional<double> residual_cur() const { return residual_cur_; }  // pool_resid_cur
-  S1LossWindow::Sample pre_all() const { return pre_all_; }             // pre_loss_all
+  LossWindow::Sample pre_all() const { return pre_all_; }             // pre_loss_all
   std::array<uint8_t, 2> layer_delivery_pct() const { return ld_; }
   const LinkHealth& last_health() const { return last_health_; }
   const ProbeTrack& probe_track() const { return probe_track_; }
-  S1LossWindow::Sample probe_sample() const { return probe_sample_; }
+  LossWindow::Sample probe_sample() const { return probe_sample_; }
   uint64_t probe_expected_in_window(double now_ms) const {
     return probe_loss_.expected_in_window(now_ms);
   }
-  S1LossWindow::Sample probe_card_sample(int card, double now_ms) const {
+  LossWindow::Sample probe_card_sample(int card, double now_ms) const {
     return probe_card_loss_[static_cast<size_t>(card)].sample(now_ms);
   }
   // THIS tick's finalized probe rows only (ProbeTrack is drained every tick).
@@ -107,8 +107,8 @@ class LinkHealthAssembler {
   // is the size of a full video packet. Core-thread-owned like
   // every other window in this loop.
   ProbeTrack probe_track_;
-  S1LossWindow probe_loss_;  // union, commanded profile
-  std::vector<S1LossWindow> probe_card_loss_;
+  LossWindow probe_loss_;  // union, commanded profile
+  std::vector<LossWindow> probe_card_loss_;
   uint8_t probe_cmd_last_ = mabur::rc::kNoProbeProfile;
   std::vector<ProbeFinalized> probe_rows_;
   // Measured-loss ladder feedback: stream 1 (base layer)'s cumulative
@@ -122,46 +122,46 @@ class LinkHealthAssembler {
   // at mcs0). This is the PRE-FEC window; the post-FEC residual
   // below is a different question over the same symbol counters (what FEC
   // could not repair at all) -- see gs/src/ladder_residual.cpp.
-  //   s1_loss_
+  //   base_loss_
   // Sideport/OSD gauge: BOTH video layers' current-only
   // arrival-tracker counts pooled in one window, so the LOSS row reads the
-  // whole downlink; the ladder keeps deciding on s1_loss_cur (base only).
+  // whole downlink; the ladder keeps deciding on base_loss_cur (base only).
   //   pre_loss_all_
-  // s3 probe-before-promote feedback (same windowing machinery as s1_loss,
-  // stream 3): pre-FEC loss for probe/s3-demote decisions. The steady-state
-  // demote path's residual (abandoned/expected) window is s3_resid_cur
+  // enh probe-before-promote feedback (same windowing machinery as base_loss,
+  // sid 1): pre-FEC loss for probe/enh-demote decisions. The steady-state
+  // demote path's residual (abandoned/expected) window is enh_resid_cur
   // below -- attribution is unconditional, so there is no total-based
   // sibling left to keep here.
-  //   s3_loss_
-  S1LossWindow s1_loss_, pre_loss_all_, s3_loss_;
+  //   enh_loss_
+  LossWindow base_loss_, pre_loss_all_, enh_loss_;
   // Current-rung-only siblings (transition attribution):
-  // same machinery, fed from the attributed counters. s1_loss/s3_loss stay
+  // same machinery, fed from the attributed counters. base_loss/enh_loss stay
   // as the observability totals (residual_loss, the artifact-rate meter).
-  S1LossWindow s1_loss_cur_, s1_resid_cur_, s3_loss_cur_, s3_resid_cur_;
-  // Post-transition settle for s1_resid_cur (the block-4 instant-demote
+  LossWindow base_loss_cur_, base_resid_cur_, enh_loss_cur_, enh_resid_cur_;
+  // Post-transition settle for base_resid_cur (the block-4 instant-demote
   // input; see the blank_until call at the sid-0 transition edge-detect).
   // Budget: one 50 ms edge-detect tick + the ~80 ms abandonment-horizon
-  // booking lag + margin. Deliberately half of s3_settle_ms: a genuine
+  // booking lag + margin. Deliberately half of enh_settle_ms: a genuine
   // continuing fade then steps ~200 ms/rung, inside the ~410-440 ms/rung
   // cadence flight-validated, and nowhere near the broken
   // 50 ms/rung debris cascade this exists to stop.
   // (settle constant now lives in TransitionEdge::kResidSettleMs)
-  // Observability siblings of s1_resid_cur, pooled over both layers: the
+  // Observability siblings of base_resid_cur, pooled over both layers: the
   // sideport's link.residual_loss / link.attrib.residual_cur and the ctl
   // log's S-line resid/resid_cur. These MUST be windowed, not cumulative --
   // the decoder's abandonment counters are monotonic since boot, and a
   // lifetime average never returns to zero, which would break
   // flightreport.py's residual-episode detection and turn the player OSD's
   // post-loss row into a number that barely moves during a real burst.
-  S1LossWindow pool_resid_, pool_resid_cur_;
+  LossWindow pool_resid_, pool_resid_cur_;
   // Per-layer delivery percent (sideport link.layer_delivery_pct), windowed
   // for the same reason.
-  std::array<S1LossWindow, 2> layer_resid_;
-  // RF label staleness gate (source: the s1+s3 pool): per-card pooled
+  std::array<LossWindow, 2> layer_resid_;
+  // RF label staleness gate (source: the base+enh pool): per-card pooled
   // frame counts snapshotted
   // once per feedback window (same cadence as the prev_pkts_out snapshot
   // below), so "zero
-  // s1+s3 frames this window" can NaN the RF labels before they reach the
+  // base+enh frames this window" can NaN the RF labels before they reach the
   // controller. A frozen EMA must never read as a live signal. Snapshotted
   // for EVERY card, not just the chosen one: the choice itself is
   // freshness-gated, so which card is chosen can change between windows
@@ -182,7 +182,7 @@ class LinkHealthAssembler {
   TransitionEdge edge_;
   // last-tick views
   std::optional<double> residual_, residual_cur_;
-  S1LossWindow::Sample pre_all_{false, 0.0}, probe_sample_{false, 0.0};
+  LossWindow::Sample pre_all_{false, 0.0}, probe_sample_{false, 0.0};
   std::array<uint8_t, 2> ld_{};
   LinkHealth last_health_;
 };

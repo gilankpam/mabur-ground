@@ -163,7 +163,7 @@ TEST(rf_labels_nan_without_fresh_frames) {
 
 TEST(residual_settle_blank_on_op_change) {
   // TransitionEdge is owned by the assembler: an op change must blank
-  // s1_resid_cur for kResidSettleMs (test_transition_edge pins the edge
+  // base_resid_cur for kResidSettleMs (test_transition_edge pins the edge
   // itself; this pins that the assembler routes its own windows into it).
   Aggregator agg(layers(), 128, 1, 48);
   LinkHealthAssembler a({1});

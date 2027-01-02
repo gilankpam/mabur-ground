@@ -150,7 +150,7 @@ inline LadderCfg flight_ladder_cfg() {
   c.penalty_base_ms = 5000;
   c.penalty_max_ms = 10000;
   c.hold_after_down_ms = 0;
-  c.s3_down_util = 0.15;
+  c.enh_down_util = 0.15;
   c.probe.max_util = 0.05;
   return c;
 }

@@ -8,16 +8,16 @@
 // decoder's per-sid transition watermark, (2) settle-blanks the two
 // residual decision windows and (3) clears the two util decision windows
 // (flight 0026; see on_tick). The util windows are not blanked: they read
-// the ArrivalTracker. The base (s1) residual window is blanked because
+// the ArrivalTracker. The base residual window is blanked because
 // unblanked, one residual event walked the ladder to rung 0 at 50 ms/rung
-// (flight ctl-0160); the enh (s3) residual window because unblanked, 13 of
-// 14 s3_residual cascades took a second step at exactly s3_settle_ms and
-// were promoted straight back (flights 20/21). The controller's s3_blank_until only gates
-// READING for s3_settle_ms; the 500 ms window behind it kept the
+// (flight ctl-0160); the enh residual window because unblanked, 13 of
+// 14 enh_residual cascades took a second step at exactly enh_settle_ms and
+// were promoted straight back (flights 20/21). The controller's enh_blank_until only gates
+// READING for enh_settle_ms; the 500 ms window behind it kept the
 // abandonment-horizon's ~80 ms late booking of old-rung loss, so the tick
 // the gate opened it demoted again on a 0 ms confirm. Bench ctl-0287's
-// s3_util re-fire was NOT completion-counter debris the tracker fails to
-// attribute: the 500 ms s3_loss_cur window was still holding genuine
+// enh_util re-fire was NOT completion-counter debris the tracker fails to
+// attribute: the 500 ms enh_loss_cur window was still holding genuine
 // pre-demote (old-rung) loss entries when the 300 ms gate opened, and the
 // arrival tracker still books those -- it just (i) stamps them ~80 ms
 // earlier, so more have aged out of the window by the time the gate opens,
@@ -28,20 +28,20 @@
 // bench campaign 2 (8 pulses, docs/findings/2026-09-05-arrival-loss.md)
 // showed zero re-fires, but the control arm also showed none -- is what
 // flight 0026 then showed in every 5->0 cascade, hence (3). Observability
-// windows (pool_resid*, s1_loss, s3_loss) stay untouched -- they report,
+// windows (pool_resid*, base_loss, enh_loss) stay untouched -- they report,
 // they don't decide.
 #include "mabur/profile.h"
 #include "mabur/uep_decoder.h"
 #include "op_point.h"
-#include "s1_loss.h"
+#include "loss_window.h"
 
 namespace maburgs {
 
 struct TransitionEdge {
   // Post-transition settle for the instant-demote windows: one 50 ms
   // edge-detect tick + the ~80 ms abandonment-horizon booking lag + margin.
-  // Deliberately half of s3_settle_ms (300): a genuine continuing fade then
-  // steps ~200 ms/rung on s1, and s3 still reads only after its own gate,
+  // Deliberately half of enh_settle_ms (300): a genuine continuing fade then
+  // steps ~200 ms/rung on base, and enh still reads only after its own gate,
   // by which time the window holds nothing older than settle_ms.
   static constexpr double kResidSettleMs = 150.0;
   // With loss attributed by the rate each frame was heard at, a change of
@@ -74,8 +74,8 @@ struct TransitionEdge {
   // continuing fade now steps ~250 ms/rung (confirm on fresh entries)
   // instead of 150.
   bool on_tick(const OpPoint& op, mabur::UepDecoder& dec,
-               S1LossWindow& s1_resid_cur, S1LossWindow& s3_resid_cur,
-               S1LossWindow& s1_loss_cur, S1LossWindow& s3_loss_cur,
+               LossWindow& base_resid_cur, LossWindow& enh_resid_cur,
+               LossWindow& base_loss_cur, LossWindow& enh_loss_cur,
                double now_ms, bool by_rate = false) {
     bool fired = false;
     // sid 0 (base) rides the rung mcs (rc::ladder_from(...)[0].mcs, the same
@@ -88,10 +88,10 @@ struct TransitionEdge {
           static_cast<uint8_t>(op.mcs), static_cast<uint8_t>(op.bw))[0];
       dec.mark_transition(0, static_cast<uint8_t>(base_spec.mcs),
                           static_cast<uint64_t>(now_ms));
-      s1_resid_cur.blank_until(
+      base_resid_cur.blank_until(
           now_ms + (by_rate && last_op_mcs >= 0 && op.mcs != last_op_mcs ? kByRateSwallowMs
                                                                        : kResidSettleMs));
-      s1_loss_cur.blank_until(now_ms);  // clear only; adds from this tick on are kept
+      base_loss_cur.blank_until(now_ms);  // clear only; adds from this tick on are kept
       last_op_mcs = op.mcs;
       last_op_bw = op.bw;
       last_op_ov = op.overhead_base;
@@ -102,10 +102,10 @@ struct TransitionEdge {
     if (op.mcs != last_enh_mcs || op.bw != last_enh_bw) {
       dec.mark_transition(1, static_cast<uint8_t>(op.mcs),
                           static_cast<uint64_t>(now_ms));
-      s3_resid_cur.blank_until(
+      enh_resid_cur.blank_until(
           now_ms + (by_rate && last_enh_mcs >= 0 && op.mcs != last_enh_mcs ? kByRateSwallowMs
                                                                         : kResidSettleMs));
-      s3_loss_cur.blank_until(now_ms);
+      enh_loss_cur.blank_until(now_ms);
       last_enh_mcs = op.mcs;
       last_enh_bw = op.bw;
       fired = true;

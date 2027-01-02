@@ -22,7 +22,7 @@
 //
 // Counters are strictly non-decreasing (never unbooked, never reset) so
 // a downstream consumer that diffs successive samples (e.g. the ladder's
-// S1LossWindow) can treat any backward step as "the counter wrapped/reset"
+// LossWindow) can treat any backward step as "the counter wrapped/reset"
 // without ProbeTrack itself ever producing a false one. A body that
 // finalizes at a profile other than the commanded one is therefore never
 // allowed to subtract from `expected_blocks` after the fact. Instead,

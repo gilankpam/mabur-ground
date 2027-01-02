@@ -71,9 +71,9 @@ starved_confirm_ms     = 300    # no video this long = fall to the most robust r
 
 # A second loss check on the droppable enhance-layer frames, which show
 # trouble earlier than the base layer.
-s3_demote              = true   # step down on enhance-layer loss too
-s3_down_util           = 0.15   # enhance-layer loss level that triggers a step down
-s3_settle_ms           = 300    # ignore this check just after a rung change
+enh_demote              = true   # step down on enhance-layer loss too
+enh_down_util           = 0.15   # enhance-layer loss level that triggers a step down
+enh_settle_ms           = 300    # ignore this check just after a rung change
 
 static_overhead_base   = 0.5  # FEC overhead with static_mcs only
 static_overhead_enh    = 0.25  # ...and on the enhance layer

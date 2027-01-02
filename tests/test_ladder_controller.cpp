@@ -16,7 +16,7 @@ namespace {
 // numeric expectation in this file unchanged.
 // same-rate-fixed-pairs: overhead_enh is set explicitly here (equal
 // to overhead_base) rather than left at the struct default, since
-// budget_enh_for()/s3-probe scoring now reads it directly.
+// budget_enh_for()/enh-probe scoring now reads it directly.
 const std::vector<Rung> kLadder = {{0, 2.0, 2.0}, {2, 1.0, 1.0}, {4, 0.5, 0.5},
                                     {5, 0.5, 0.5}, {6, 0.3, 0.3}, {7, 0.2, 0.2}};
 
@@ -27,7 +27,7 @@ LadderCfg make_cfg() {
 }
 
 // Same ladder with the probe stream OFF. Every legacy-behaviour test below
-// (probation, penalties, fade, s3 demotes, timeouts) promotes on ok(0.0)
+// (probation, penalties, fade, enh demotes, timeouts) promotes on ok(0.0)
 // samples, which carry no probe window: with the probe ENABLED the gate
 // reads NoInfo and HOLDS those promotes forever, so the legacy semantics are
 // pinned with the gate disabled and the gate itself is tested on its own.
@@ -69,7 +69,7 @@ void feed_for(LadderController& ctl, double& t, double dt_total,
 }
 
 // Healthy base sample carrying a usable probe window measured at `rung` with
-// union block loss `loss` (and usable s3 for the steady-state paths). The
+// union block loss `loss` (and usable enh for the steady-state paths). The
 // probe streak is counted in BODIES (probe per AU), so every okp() sample
 // advances the cumulative expected-body counter by kBodiesPerSample: 3 per
 // 50 ms = 60 probes/s, one per AU at 60 fps.
@@ -77,7 +77,7 @@ constexpr uint64_t kBodiesPerSample = 3;
 uint64_t g_probe_bodies = 0;
 LinkHealth okp(double pre, int probe_rung, double loss) {
   LinkHealth h = ok(pre);
-  h.s3_valid = true; h.s3_expected_syms = 500;
+  h.enh_valid = true; h.enh_expected_syms = 500;
   h.probe_valid = true; h.probe_loss = loss;
   h.probe_expected_syms = 60; h.probe_rung = probe_rung;
   g_probe_bodies += kBodiesPerSample;
@@ -90,14 +90,14 @@ double clean_streak_ms(const LadderCfg& cfg) {
   return 50.0 * static_cast<double>(cfg.probe.clean_bodies) / kBodiesPerSample;
 }
 
-// Healthy sample WITH usable s3 but NO probe window: the gate reads NoInfo
-// while a probe is commanded, so this is the steady-state s3 fixture only.
-LinkHealth ok3(double pre, double s3_pre = 0.0, double s3_resid = 0.0) {
+// Healthy sample WITH usable enh but NO probe window: the gate reads NoInfo
+// while a probe is commanded, so this is the steady-state enh fixture only.
+LinkHealth ok_enh(double pre, double enh_pre = 0.0, double enh_resid = 0.0) {
   LinkHealth h = ok(pre);
-  h.s3_valid = true;
-  h.s3_pre_fec_loss = s3_pre;
-  h.s3_residual_loss = s3_resid;
-  h.s3_expected_syms = 500;
+  h.enh_valid = true;
+  h.enh_pre_fec_loss = enh_pre;
+  h.enh_residual_loss = enh_resid;
+  h.enh_expected_syms = 500;
   h.rf_snr_db = 30.0;
   return h;
 }
@@ -443,7 +443,7 @@ TEST(timeout_forces_bottom) {
 
 // Regression: update() used to stamp last_feedback_ms_ unconditionally, even
 // on an invalid (sample_valid=false) sample. VrxController calls update() on
-// every RCF slot while in SESSION, so a run where the S1 window never produces
+// every RCF slot while in SESSION, so a run where the base window never produces
 // a valid sample (but video is still nominally arriving) stamped the feedback
 // clock forever and permanently suppressed on_tick()'s blind-side timeout,
 // holding an aggressive rung on zero real measurements. Confirm the timeout
@@ -616,7 +616,7 @@ TEST(noinfo_holds_while_a_probe_is_commanded) {
   LadderCfg cfg = make_cfg();
   LadderController c(cfg);
   double t = 0;
-  for (; t < cfg.clean_ms + 3000; t += 50) c.update(ok3(0.0), t);  // no probe window
+  for (; t < cfg.clean_ms + 3000; t += 50) c.update(ok_enh(0.0), t);  // no probe window
   CHECK(c.rung() == 0);
   CHECK(c.probe_gate(t).state == ProbeGateState::NoInfo);
   CHECK(c.counters().probe_holds == 1);
@@ -678,9 +678,9 @@ TEST(enh_floor_is_13_packets) {
       LadderController c(cfg);
       double t = 0;
       promote_to(c, t, 2);
-      t += cfg.probation_ms + cfg.s3_settle_ms + 200;
-      LinkHealth h = ok3(0.0, 0.0, /*s3_resid=*/0.1);
-      h.s3_expected_syms = static_cast<uint64_t>(13 - short_by);
+      t += cfg.probation_ms + cfg.enh_settle_ms + 200;
+      LinkHealth h = ok_enh(0.0, 0.0, /*enh_resid=*/0.1);
+      h.enh_expected_syms = static_cast<uint64_t>(13 - short_by);
       c.update(h, t);
       CHECK(c.rung() == (short_by ? 2 : 1));
     }
@@ -704,7 +704,7 @@ TEST(probe_silence_decays_to_noinfo_and_resets_the_streak) {
   double t = 0;
   for (; t < 1000; t += 50) c.update(okp(0.0, c.probe_rung(), 0.0), t);
   CHECK(c.probe_gate(t).state == ProbeGateState::Clean);
-  for (; t < 1000 + cfg.probe.silence_ms + 100; t += 50) c.update(ok3(0.0), t);
+  for (; t < 1000 + cfg.probe.silence_ms + 100; t += 50) c.update(ok_enh(0.0), t);
   CHECK(c.probe_gate(t).state == ProbeGateState::NoInfo);
   CHECK(c.probe_gate(t).streak_bodies == 0);
 }
@@ -750,31 +750,31 @@ TEST(demotes_still_win_and_the_gate_follows_the_new_rung) {
 TEST(event_carries_snr) {
   LadderController ctl(make_cfg_noprobe());
   double t = 0;
-  LinkHealth bad = ok3(0.0); bad.residual_loss = 0.05;
+  LinkHealth bad = ok_enh(0.0); bad.residual_loss = 0.05;
   promote_to(ctl, t, 1);
   ctl.update(bad, t);
   CHECK(ctl.last_event().reason == CtlReason::Residual);
   CHECK(ctl.last_event().snr_db == 30.0);
 }
 
-// --- s3 steady-state demotes ---------------------------------------------
+// --- enh steady-state demotes ---------------------------------------------
 
-// s3 residual demotes on the FIRST window, matching the s1 residual path. What
+// enh residual demotes on the FIRST window, matching the base residual path. What
 // makes a 0 ms confirm safe is that attribution is EXACT, not fast: the
 // watermark lives in symbol-sequence space (sw_decoder.h), so pre-transition
 // debris is absent from the input rather than outrun by a shorter window.
-TEST(s3_residual_demotes_on_the_first_window) {
+TEST(enh_residual_demotes_on_the_first_window) {
   LadderCfg cfg = make_cfg_noprobe();
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 4);
   feed_for(ctl, t, cfg.probation_ms + 200.0, 0.3);  // retire probation
   const int before = ctl.rung();
-  const bool changed = ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t);
+  const bool changed = ctl.update(ok_enh(0.3 * ctl.budget_base(), 0.0, 0.02), t);
   CHECK(changed);
   CHECK(ctl.rung() == before - 1);
-  CHECK(ctl.counters().demotes_s3_residual == 1);
-  CHECK(ctl.last_event().reason == CtlReason::S3Residual);
+  CHECK(ctl.counters().demotes_enh_residual == 1);
+  CHECK(ctl.last_event().reason == CtlReason::EnhResidual);
 }
 
 // The ctl log's S line pairs a rung with window-derived loss numbers, so the
@@ -812,32 +812,32 @@ TEST(measured_rung_equals_rung_when_no_demote) {
   CHECK(ctl.measured_rung() == ctl.rung());
 }
 
-TEST(s3_residual_demote_is_exempt_from_min_between_changes) {
-  // s1's instant residual path is exempt from min_between_changes_ms; s3's
-  // now is too. s3_settle_ms (300) is longer than min_between_changes_ms
+TEST(enh_residual_demote_is_exempt_from_min_between_changes) {
+  // base's instant residual path is exempt from min_between_changes_ms; enh's
+  // now is too. enh_settle_ms (300) is longer than min_between_changes_ms
   // (150), so the blank would mask the spacing gate entirely — zero it to
   // isolate what this test is actually about.
   LadderCfg cfg = make_cfg_noprobe();
-  cfg.s3_settle_ms = 0;
+  cfg.enh_settle_ms = 0;
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 4);
   feed_for(ctl, t, cfg.probation_ms + 200.0, 0.3);
   REQUIRE(ctl.probation_ms_left(t) == 0);
   const int before = ctl.rung();
-  REQUIRE(ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t));
+  REQUIRE(ctl.update(ok_enh(0.3 * ctl.budget_base(), 0.0, 0.02), t));
   t += 50;  // well inside min_between_changes_ms (150)
-  CHECK(ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t));
+  CHECK(ctl.update(ok_enh(0.3 * ctl.budget_base(), 0.0, 0.02), t));
   CHECK(ctl.rung() == before - 2);
 }
 
-// THE safety test. With the confirm window gone, s3_settle_ms
+// THE safety test. With the confirm window gone, enh_settle_ms
 // blanking is the only guard the CONTROLLER still owns between a rung
 // transition and a cascade on that transition's own FEC re-key debris.
 // Attribution removes the debris upstream in main.cpp and the controller
 // cannot tell the difference, so this pins the half the controller can
 // defend on its own.
-TEST(instant_s3_residual_still_respects_the_settle_blank) {
+TEST(instant_enh_residual_still_respects_the_settle_blank) {
   LadderCfg cfg = make_cfg_noprobe();
   LadderController ctl(cfg);
   double t = 0;
@@ -845,137 +845,137 @@ TEST(instant_s3_residual_still_respects_the_settle_blank) {
   feed_for(ctl, t, cfg.probation_ms + 200.0, 0.3);
   REQUIRE(ctl.probation_ms_left(t) == 0);
   // First demote opens the blank via mark_transition().
-  REQUIRE(ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t));
+  REQUIRE(ctl.update(ok_enh(0.3 * ctl.budget_base(), 0.0, 0.02), t));
   const int after_first = ctl.rung();
   const double transition_t = t;
   // Debris keeps arriving for the whole blank. Nothing may fire.
-  for (t += 50; t < transition_t + cfg.s3_settle_ms; t += 50)
-    CHECK(!ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t));
+  for (t += 50; t < transition_t + cfg.enh_settle_ms; t += 50)
+    CHECK(!ctl.update(ok_enh(0.3 * ctl.budget_base(), 0.0, 0.02), t));
   CHECK(ctl.rung() == after_first);
 }
 
 // Loss attributed by rate: what the controller is fed right after an MCS
 // change is the new rung's own loss, and it acts on it without the settle.
-TEST(with_loss_attributed_by_rate_s3_residual_is_read_right_after_an_mcs_change) {
+TEST(with_loss_attributed_by_rate_enh_residual_is_read_right_after_an_mcs_change) {
   LadderCfg cfg = make_cfg_noprobe();
   cfg.exact_attrib = true;
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 4);
   feed_for(ctl, t, cfg.probation_ms + 200.0, 0.3);
-  REQUIRE(ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t));
+  REQUIRE(ctl.update(ok_enh(0.3 * ctl.budget_base(), 0.0, 0.02), t));
   const int after_first = ctl.rung();
   t += 50;
-  CHECK(ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t));
+  CHECK(ctl.update(ok_enh(0.3 * ctl.budget_base(), 0.0, 0.02), t));
   CHECK(ctl.rung() == after_first - 1);
 }
 
-TEST(s3_util_confirmed_demotes) {
+TEST(enh_util_confirmed_demotes) {
   LadderCfg cfg = make_cfg_noprobe();
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 2);
-  t += cfg.probation_ms + cfg.s3_settle_ms + 200;
+  t += cfg.probation_ms + cfg.enh_settle_ms + 200;
   const double start = t;
-  // s3 pre-FEC loss high enough that u3 > down_util but no residual, s1 clean:
-  for (; ctl.rung() == 2 && t - start < 2000; t += 50) ctl.update(ok3(0.0, 0.2), t);
+  // enh pre-FEC loss high enough that u_enh > down_util but no residual, base clean:
+  for (; ctl.rung() == 2 && t - start < 2000; t += 50) ctl.update(ok_enh(0.0, 0.2), t);
   CHECK(ctl.rung() == 1);
-  CHECK(ctl.counters().demotes_s3_util == 1);
-  CHECK(ctl.last_event().reason == CtlReason::S3Util);
+  CHECK(ctl.counters().demotes_enh_util == 1);
+  CHECK(ctl.last_event().reason == CtlReason::EnhUtil);
 }
 
-// Coverage regression: the s3 residual path went instant and took its two
+// Coverage regression: the enh residual path went instant and took its two
 // confirm-window gap tests with it
-// (`s3_residual_confirm_window_resets_across_an_s3_gap` /
+// (`enh_residual_confirm_window_resets_across_an_enh_gap` /
 // `..._an_invalid_sample_gap`), but the continuity gate they drove
-// (ladder_controller.cpp, just above the s3_live/!s3_live split) also guards
-// the s3 UTIL confirm window, which is still elapsed-time and still live.
-// Nothing left in the suite drove a real s3_valid=false or sample_valid=false
+// (ladder_controller.cpp, just above the enh_live/!enh_live split) also guards
+// the enh UTIL confirm window, which is still elapsed-time and still live.
+// Nothing left in the suite drove a real enh_valid=false or sample_valid=false
 // gap through it. One bad window, ~800 ms of no measurement, one more bad
 // window would satisfy "800 - 0 >= confirm_ms" and demote on two samples
 // 800 ms apart -- exactly the two-sample demote the confirm window exists to
 // prevent. Breaking the run on any discontinuity errs toward NOT demoting.
 // (Verified: this variant, with sample_valid staying true through the gap,
-// still passes if the continuity gate is deleted -- the redundant `!s3_live`
+// still passes if the continuity gate is deleted -- the redundant `!enh_live`
 // reset a few lines below covers it. It is the invalid-sample sibling right
-// below that actually pins the gate; kept here anyway as the s3-side
+// below that actually pins the gate; kept here anyway as the enh-side
 // documentation half of the same finding, mirroring the pair that was
 // deleted.)
-TEST(s3_util_confirm_window_resets_across_an_s3_gap) {
+TEST(enh_util_confirm_window_resets_across_an_enh_gap) {
   LadderCfg cfg = make_cfg_noprobe();
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 2);
-  t += cfg.probation_ms + cfg.s3_settle_ms + 200;
-  ctl.update(ok3(0.0, 0.2), t);   // one bad window stamps s3_util_start_ms_
+  t += cfg.probation_ms + cfg.enh_settle_ms + 200;
+  ctl.update(ok_enh(0.0, 0.2), t);   // one bad window stamps enh_util_start_ms_
   t += 50;
 
-  LinkHealth gap = ok3(0.0, 0.2);  // s3 util pressure present but UNMEASURABLE
-  gap.s3_valid = false;
-  gap.s3_expected_syms = 0;
+  LinkHealth gap = ok_enh(0.0, 0.2);  // enh util pressure present but UNMEASURABLE
+  gap.enh_valid = false;
+  gap.enh_expected_syms = 0;
   const double gap_end = t + 800;
   for (; t < gap_end; t += 50) CHECK(!ctl.update(gap, t));
 
   // First usable sample after the gap: 800 ms of wall clock since the stamp,
   // but only ever one bad window of actual evidence.
-  CHECK(!ctl.update(ok3(0.0, 0.2), t));
+  CHECK(!ctl.update(ok_enh(0.0, 0.2), t));
   CHECK(ctl.rung() == 2);
-  CHECK(ctl.counters().demotes_s3_util == 0);
+  CHECK(ctl.counters().demotes_enh_util == 0);
 
   // A genuinely sustained run still demotes, timed from the post-gap sample.
   const double fresh = t;
   t += 50;
   for (; ctl.rung() == 2 && t - fresh < 2000; t += 50)
-    ctl.update(ok3(0.0, 0.2), t);
+    ctl.update(ok_enh(0.0, 0.2), t);
   CHECK(ctl.rung() == 1);
-  CHECK(ctl.counters().demotes_s3_util == 1);
+  CHECK(ctl.counters().demotes_enh_util == 1);
   CHECK(ctl.last_event().t_ms - fresh >= cfg.confirm_ms);
 }
 
 // The sibling half, and the only thing that exercises the continuity gate
 // itself: update() early-returns on !sample_valid long before block 5a, so
 // the "unmeasurable window breaks the run" branch inside 5a (the one the
-// test above relies on) never runs at all during an s1 fade -- only the
-// continuity gate, comparing against the stale s3_last_live_ms_, catches it
+// test above relies on) never runs at all during an base fade -- only the
+// continuity gate, comparing against the stale enh_last_live_ms_, catches it
 // on the far side of the gap. The run must still break.
-TEST(s3_util_confirm_window_resets_across_an_invalid_sample_gap) {
+TEST(enh_util_confirm_window_resets_across_an_invalid_sample_gap) {
   LadderCfg cfg = make_cfg_noprobe();
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 2);
-  t += cfg.probation_ms + cfg.s3_settle_ms + 200;
-  ctl.update(ok3(0.0, 0.2), t);   // one bad window stamps s3_util_start_ms_
+  t += cfg.probation_ms + cfg.enh_settle_ms + 200;
+  ctl.update(ok_enh(0.0, 0.2), t);   // one bad window stamps enh_util_start_ms_
   t += 50;
 
-  LinkHealth invalid;              // s1 window saw no symbols at all
+  LinkHealth invalid;              // base window saw no symbols at all
   invalid.sample_valid = false;
   const double gap_end = t + 800;
   for (; t < gap_end; t += 50) CHECK(!ctl.update(invalid, t));
 
-  CHECK(!ctl.update(ok3(0.0, 0.2), t));
+  CHECK(!ctl.update(ok_enh(0.0, 0.2), t));
   CHECK(ctl.rung() == 2);
-  CHECK(ctl.counters().demotes_s3_util == 0);
+  CHECK(ctl.counters().demotes_enh_util == 0);
 }
 
-TEST(s3_demote_kill_switch) {
+TEST(enh_demote_kill_switch) {
   LadderCfg cfg = make_cfg_noprobe();
-  cfg.s3_demote = false;
+  cfg.enh_demote = false;
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 2);
-  t += cfg.probation_ms + cfg.s3_settle_ms + 200;
-  for (double e = t; e < t + 3000; e += 50) ctl.update(ok3(0.0, 0.2, 0.05), e);
+  t += cfg.probation_ms + cfg.enh_settle_ms + 200;
+  for (double e = t; e < t + 3000; e += 50) ctl.update(ok_enh(0.0, 0.2, 0.05), e);
   CHECK(ctl.rung() == 2);                    // inert
 }
 
-TEST(s3_demote_during_probation_books_fail) {
+TEST(enh_demote_during_probation_books_fail) {
   LadderCfg cfg = make_cfg_noprobe();
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 2);                     // rung 2 now on probation
-  t += cfg.s3_settle_ms + 100;
+  t += cfg.enh_settle_ms + 100;
   const double start = t;
-  for (; ctl.rung() == 2 && t - start < 3000; t += 50) ctl.update(ok3(0.0, 0.02, 0.01), t);
+  for (; ctl.rung() == 2 && t - start < 3000; t += 50) ctl.update(ok_enh(0.0, 0.02, 0.01), t);
   CHECK(ctl.rung() == 1);
   CHECK(ctl.counters().probation_fails == 1);
   CHECK(penalty_ms_for(ctl, t, 2) > 0);
@@ -997,7 +997,7 @@ TEST(rung_store_blanks_post_transition_samples) {
   double t = 0;
   promote_to(ctl, t, 1);
   const uint64_t n_before = ctl.rungs().stat(1).u.n;
-  ctl.update(ok(0.0), t + 10);   // inside s3_settle_ms (300) blank: no feed
+  ctl.update(ok(0.0), t + 10);   // inside enh_settle_ms (300) blank: no feed
   CHECK(ctl.rungs().stat(1).u.n == n_before);
   ctl.update(ok(0.0), t + 400);  // past the blank: feeding resumes
   CHECK(ctl.rungs().stat(1).u.n == n_before + 1);
@@ -1057,11 +1057,11 @@ TEST(rung_store_evm_feeds_only_when_sampled) {
   CHECK(ctl.rungs().stat(0).evm_n == 1);
 }
 
-TEST(rung_store_s3_steady_state_feeds_current_rung) {
+TEST(rung_store_enh_steady_state_feeds_current_rung) {
   LadderController ctl(make_cfg());
   double t = 0;
-  ctl.update(ok3(0.0), t);        // first sample; s3_live at rung 0
-  CHECK(ctl.rungs().stat(0).u3.n >= 1);
+  ctl.update(ok_enh(0.0), t);        // first sample; enh_live at rung 0
+  CHECK(ctl.rungs().stat(0).u_enh.n >= 1);
 }
 
 MTEST_MAIN
@@ -1127,8 +1127,8 @@ TEST(fade_regime_expires_back_to_full_confirm) {
   CHECK(d2 - pressure_start >= 250.0);
 }
 
-TEST(fade_regime_s3_blanking_invariant_holds) {
-  // In-regime s3-residual steps still respect s3_settle_ms — the re-key blank
+TEST(fade_regime_enh_blanking_invariant_holds) {
+  // In-regime enh-residual steps still respect enh_settle_ms — the re-key blank
   // is NOT shortened by the regime. There is no separate confirm to shorten
   // any more: the demote fires on the first live sample after the blank, in or
   // out of the regime.
@@ -1139,22 +1139,22 @@ TEST(fade_regime_s3_blanking_invariant_holds) {
   // Clear rung 3's probation so the demote below is a confirmed Util one.
   feed_for(ctl, t, cfg.probation_ms + 200, 0.3);
   REQUIRE(ctl.probation_ms_left(t) == 0);
-  // Enter the regime via a confirmed s1 util demote.
+  // Enter the regime via a confirmed base util demote.
   const double bad = 0.9 * ctl.budget_base();
   double demote_t = -1;
   for (int i = 0; i < 40 && demote_t < 0; ++i, t += 50)
     if (ctl.update(ok(bad), t)) demote_t = t;
   REQUIRE(demote_t > 0);
-  // Immediately feed continuous s3 residual pressure (clean s1). The s3
-  // demote may not fire before s3_settle_ms (300, blanks s3_live) has
+  // Immediately feed continuous enh residual pressure (clean base). The enh
+  // demote may not fire before enh_settle_ms (300, blanks enh_live) has
   // elapsed, but fires instantly on the first live sample after that.
-  double s3_demote_t = -1;
-  for (int i = 0; i < 40 && s3_demote_t < 0; ++i, t += 50)
-    if (ctl.update(ok3(0.0, 0.0, /*s3_resid=*/0.02), t)) s3_demote_t = t;
-  REQUIRE(s3_demote_t > 0);
-  CHECK(ctl.last_event().reason == CtlReason::S3Residual);
-  CHECK(s3_demote_t - demote_t >= cfg.s3_settle_ms);        // blank fully honored
-  CHECK(s3_demote_t - demote_t < cfg.s3_settle_ms + 50.0);  // fires on the very next sample
+  double enh_demote_t = -1;
+  for (int i = 0; i < 40 && enh_demote_t < 0; ++i, t += 50)
+    if (ctl.update(ok_enh(0.0, 0.0, /*enh_resid=*/0.02), t)) enh_demote_t = t;
+  REQUIRE(enh_demote_t > 0);
+  CHECK(ctl.last_event().reason == CtlReason::EnhResidual);
+  CHECK(enh_demote_t - demote_t >= cfg.enh_settle_ms);        // blank fully honored
+  CHECK(enh_demote_t - demote_t < cfg.enh_settle_ms + 50.0);  // fires on the very next sample
 }
 
 TEST(fade_cascade_kill_switch_is_legacy) {
@@ -1239,16 +1239,16 @@ TEST(fade_ewmas_feed_on_a_residual_demote_tick) {
   CHECK(ctl.fade_dsnr() > 0.0);
 }
 
-// The fade regime's shortened s3-util confirm used to be gated on
+// The fade regime's shortened enh-util confirm used to be gated on
 // link.attrib: with attribution off, the ~200 ms of debris that outlives
-// s3_settle_ms lands between the in-regime 100 ms confirm and the legacy
-// window, and u3 is scored against s3's much smaller budget so debris
-// clears s3_down_util easily. Attribution is unconditional now, so the
+// enh_settle_ms lands between the in-regime 100 ms confirm and the legacy
+// window, and u_enh is scored against enh's much smaller budget so debris
+// clears enh_down_util easily. Attribution is unconditional now, so the
 // guard went with the switch and only the shortening remains.
-TEST(fade_regime_shortens_the_s3_util_confirm) {
+TEST(fade_regime_shortens_the_enh_util_confirm) {
   auto follow_on_demotes = []() {
     LadderCfg cfg = make_cfg_noprobe();
-    cfg.s3_demote = true;
+    cfg.enh_demote = true;
     LadderController ctl(cfg);
     double t = 0;
     promote_to(ctl, t, 4);
@@ -1262,10 +1262,10 @@ TEST(fade_regime_shortens_the_s3_util_confirm) {
     REQUIRE(ctl.fade_active(last_change));
     int follow_on = 0;
     for (double end = t + 4000; t < end; t += 50) {
-      // Pre-FEC s3 debris only — no residual, so this exercises the util
-      // path in 5b rather than the residual path in 5a. s1 stays clean.
+      // Pre-FEC enh debris only — no residual, so this exercises the util
+      // path in 5b rather than the residual path in 5a. base stays clean.
       const double debris = (t - last_change < 500.0) ? 0.2 : 0.0;
-      if (ctl.update(ok3(0.0, debris), t)) {
+      if (ctl.update(ok_enh(0.0, debris), t)) {
         ++follow_on;
         last_change = t;
       }
@@ -1318,26 +1318,26 @@ TEST(blank_store_gates_every_store_write) {
   CHECK(ctl.rungs().stat(2).u.n > before);
 }
 
-// blank_store() must gate ONLY the RungStore write, never the s3 demote
+// blank_store() must gate ONLY the RungStore write, never the enh demote
 // decision itself -- the ladder runs UNFROZEN through the whole
 // detect+hop+settle window (a demote or two, each an IDR, is expected and
 // wanted), while the store simply must not learn from a window it knows is
 // unrepresentative of the rung on a clean channel. This pins the split: with a
-// blank active, an s3 residual condition that would normally demote still
-// demotes, but the per-rung s3_resid EWMA it was measured on does not advance.
-TEST(blank_store_does_not_suspend_s3_decisions_only_the_ewma) {
+// blank active, an enh residual condition that would normally demote still
+// demotes, but the per-rung enh_resid EWMA it was measured on does not advance.
+TEST(blank_store_does_not_suspend_enh_decisions_only_the_ewma) {
   LadderCfg cfg = make_cfg_noprobe();
   LadderController ctl(cfg);
   double t = 0;
   promote_to(ctl, t, 4);
   feed_for(ctl, t, cfg.probation_ms + 200.0, 0.3);  // retire probation
   const int before_rung = ctl.rung();
-  const auto before_n = ctl.rungs().stat(before_rung).s3_resid.n;
+  const auto before_n = ctl.rungs().stat(before_rung).enh_resid.n;
   ctl.blank_store(t + 1000);
-  const bool changed = ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t);
+  const bool changed = ctl.update(ok_enh(0.3 * ctl.budget_base(), 0.0, 0.02), t);
   CHECK(changed);
   CHECK(ctl.rung() == before_rung - 1);
-  CHECK(ctl.counters().demotes_s3_residual == 1);
-  CHECK(ctl.last_event().reason == CtlReason::S3Residual);
-  CHECK(ctl.rungs().stat(before_rung).s3_resid.n == before_n);
+  CHECK(ctl.counters().demotes_enh_residual == 1);
+  CHECK(ctl.last_event().reason == CtlReason::EnhResidual);
+  CHECK(ctl.rungs().stat(before_rung).enh_resid.n == before_n);
 }

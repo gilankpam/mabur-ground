@@ -575,18 +575,18 @@ One sideport snapshot per `stats.interval_ms`, written straight from
 `StatsExporter` (no UDP round-trip). No format marker; the datagram's `v`
 and `seq` are the self-description.
 
-### `ctl.log` (`ctllog 13`)
+### `ctl.log` (`ctllog 14`)
 
 The adaptive-link record, written also in static-pin mode. Header
-`ctllog 13 <header_info>` (the ladder with per-rung width, thresholds), then
+`ctllog 14 <header_info>` (the ladder with per-rung width, thresholds), then
 compact lines — formats locked in `gs/src/ctl_log.h`. A live ladder swap
-(`set link.ladder` on 8402) writes another `ctllog 13 <header_info>` line
+(`set link.ladder` on 8402) writes another `ctllog 14 <header_info>` line
 in the same file; the rows after it index the new ladder, and the next
 `E` line is the swap's rung re-entry, reason `ladder_swap`. Back to
 adaptive from a live static pin is a re-entry too, reason `unpin` (its
 `from` is the rung the ladder held before the pin):
 
-- `S` — dwell sample every `debug_log.ctl_period_ms`: rung, util `u`/`u3`
+- `S` — dwell sample every `debug_log.ctl_period_ms`: rung, util `u`/`u_enh`
   (arrival-booked pre-FEC loss), residuals, RF labels, fade deltas, and three
   trailing probe columns `probe_rung probe_u probe_n` (`-1 nan 0` when
   nothing is commanded). `probe_n` counts probe packets (FEC
@@ -611,8 +611,8 @@ since the held rung was entered (the last `E` line before the episode,
 either direction) — edges before that transition were measured under a
 different hold and never count — and a lossy edge is a false alarm unless
 the next `E` line is a demote within 10 s. The episode report also prints
-an "s3-settle-refire canary" (demotes landing 300–360 ms after an
-`s3_residual` demote, the debris double-step `transition_edge.h` removed;
+an "enh-settle-refire canary" (demotes landing 300–360 ms after an
+`enh_residual` demote, the debris double-step `transition_edge.h` removed;
 ~0 expected). Controller invariants behind these lines:
 [`docs/link-adaptation.md`](https://github.com/gilankpam/mabur/blob/master/docs/link-adaptation.md).
 

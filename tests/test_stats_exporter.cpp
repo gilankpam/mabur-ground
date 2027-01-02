@@ -344,7 +344,7 @@ TEST(null_gauges_before_data) {
   CHECK(j["link"]["pre_fec_loss"].is_null());
 }
 
-// link.pre_fec_loss is the measured s1 window loss, exported at LINK level
+// link.pre_fec_loss is the measured base window loss, exported at LINK level
 // and therefore present in static-pin mode, where link.ctl is null because
 // the ladder controller is never ticked. It is the unconditional sibling of
 // link.residual_loss (post-FEC), not a copy of link.ctl.pre_fec_loss: the
@@ -367,7 +367,7 @@ TEST(pre_fec_loss_is_exported_at_link_level_without_the_ctl_block) {
 TEST(rssi_converted_to_dbm) {
   Capture cap;
   StatsExporter ex(1, 500, cap.fn());
-  ex.poll(1000, base_input());   // rssi_ema 59.9 raw (class s1)
+  ex.poll(1000, base_input());   // rssi_ema 59.9 raw (class base)
   const json j = cap.last();
   CHECK(j["cards"][0]["classes"]["s1"]["rssi"].get<double>() > -50.2 &&
         j["cards"][0]["classes"]["s1"]["rssi"].get<double>() < -50.0);
@@ -457,7 +457,7 @@ TEST(stream_rung_phy_and_injection_estimates) {
   Capture cap;
   StatsExporter ex(1, 500, cap.fn());
   StatsInput in = base_input();                  // op: HT mcs5 bw20
-  in.streams[1].bodies = 100;                    // activate s1's stream row
+  in.streams[1].bodies = 100;                    // activate base's stream row
   const auto ladder = mabur::rc::ladder_from(mabur::rc::PhyMode::HT, 5, 20);
   ex.poll(1000, in);
   json j = cap.last();
@@ -469,7 +469,7 @@ TEST(stream_rung_phy_and_injection_estimates) {
   CHECK(s0["phy_mbps"].get<double>() > want_phy - 1e-9 && s0["phy_mbps"].get<double>() < want_phy + 1e-9);
   CHECK(s0["inj_kbps"].is_null());               // first emission
   CHECK(j["link"]["air_pct"].is_null());
-  // Window: card0 hears 1 Mbps of s1 with 20% loss -> injected est 1.25 Mbps.
+  // Window: card0 hears 1 Mbps of base with 20% loss -> injected est 1.25 Mbps.
   in.cards[0].classes[1].bytes += 62'500;
   in.cards[0].seq_expected += 500;
   in.cards[0].seq_received += 400;               // 20% card loss this window
@@ -756,9 +756,9 @@ TEST(ctl_block_shape_and_values) {
   ci.probation_fails = 1; ci.starved_drops = 0; ci.timeout_drops = 1;
   ci.last_event_t_ms = 39243748; ci.last_event_from = 4; ci.last_event_to = 3;
   ci.last_event_reason = "util"; ci.last_event_u = 0.65;
-  ci.util3 = 0.07;
+  ci.util_enh = 0.07;
   ci.promotes_probed = 3; ci.probe_holds = 5;
-  ci.demotes_s3_residual = 1; ci.demotes_s3_util = 0;
+  ci.demotes_enh_residual = 1; ci.demotes_enh_util = 0;
   ci.last_event_snr_db = 27.5;
   ci.last_event_evm_db = -20.5;
   in.ctl = ci;
@@ -789,11 +789,11 @@ TEST(ctl_block_shape_and_values) {
   CHECK(ctl["last_event"]["u"].get<double>() > 0.649 && ctl["last_event"]["u"].get<double>() < 0.651);
   CHECK(ctl["last_event"]["snr"].get<double>() > 27.49 && ctl["last_event"]["snr"].get<double>() < 27.51);
   CHECK(ctl["last_event"]["evm"].get<double>() > -20.51 && ctl["last_event"]["evm"].get<double>() < -20.49);
-  CHECK(ctl["util3"].get<double>() > 0.069 && ctl["util3"].get<double>() < 0.071);
+  CHECK(ctl["util_enh"].get<double>() > 0.069 && ctl["util_enh"].get<double>() < 0.071);
   CHECK(ctl["counters"]["promotes_probed"] == 3);
   CHECK(ctl["counters"]["probe_holds"] == 5);
-  CHECK(ctl["counters"]["demotes_s3_residual"] == 1);
-  CHECK(ctl["counters"]["demotes_s3_util"] == 0);
+  CHECK(ctl["counters"]["demotes_enh_residual"] == 1);
+  CHECK(ctl["counters"]["demotes_enh_util"] == 0);
   CHECK(!ctl.contains("last_probe"));
 }
 
@@ -814,7 +814,7 @@ TEST(ctl_snr_nan_is_json_null) {
   CHECK(ctl["last_event"]["evm"].is_null());
 }
 
-// util3 and last_event.u (for s3 reasons) can carry a 1e9 division-zero-
+// util_enh and last_event.u (for enh reasons) can carry a 1e9 division-zero-
 // guard sentinel from the controller (unreachable in practice, see
 // LadderController::update()). The exporter must clamp it to a sane
 // ceiling rather than putting a near-billion float on the wire.
@@ -823,12 +823,12 @@ TEST(ctl_util_sentinel_is_clamped) {
   StatsExporter ex(1, 500, cap.fn());
   StatsInput in = base_input();
   StatsCtlIn ci;
-  ci.util3 = 1e9;
+  ci.util_enh = 1e9;
   ci.last_event_u = 1e9;
   in.ctl = ci;
   ex.poll(1000, in);
   const json ctl = cap.last()["link"]["ctl"];
-  CHECK(ctl["util3"].get<double>() <= 1e3);
+  CHECK(ctl["util_enh"].get<double>() <= 1e3);
   CHECK(ctl["last_event"]["u"].get<double>() <= 1e3);
 }
 
@@ -845,7 +845,7 @@ TEST(ctl_default_event_is_none_with_zeros) {
   CHECK(ctl["last_event"]["to"] == 0);
   CHECK(ctl["last_event"]["u"].get<double>() == 0.0);
   CHECK(ctl["penalized"].empty());
-  CHECK(ctl["util3"].get<double>() == 0.0);
+  CHECK(ctl["util_enh"].get<double>() == 0.0);
   CHECK(!ctl.contains("last_probe"));
   CHECK(ctl["counters"]["promotes_probed"] == 0);
   CHECK(ctl["counters"]["probe_holds"] == 0);

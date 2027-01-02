@@ -235,13 +235,13 @@ TEST(span_follows_the_configured_confirm_ms) {
 MTEST_MAIN
 
 // ---- the verify's loss input must describe the channel it verifies -----
-// The verdict's link-loss input is a 500 ms trailing S1LossWindow. Nothing
+// The verdict's link-loss input is a 500 ms trailing LossWindow. Nothing
 // cleared it when a hop landed, so the first verify window on the new
 // channel still carried the jam on the old one plus the hop's own retune
 // gap: 128 read 50.9 % loss with 0 foreign frames and failed its verify
 // (bench, GS session 0207).
 #include "hop_controller.h"
-#include "s1_loss.h"
+#include "loss_window.h"
 TEST(verify_loss_window_blanks_when_the_hop_lands) {
   HopAction confirm; confirm.kind = HopAction::Confirm;
   auto b = hop_verdict_loss_blank_until(confirm, 1000);
@@ -256,7 +256,7 @@ TEST(verify_loss_window_untouched_by_every_other_action) {
   }
 }
 TEST(carried_over_loss_does_not_reach_the_new_channels_verify) {
-  S1LossWindow w;   // the verdict's 500 ms window
+  LossWindow w;   // the verdict's 500 ms window
   uint64_t exp = 0, arr = 0; double t = 0;
   for (; t < 1000; t += 10) { exp += 10; arr += 5; w.add(exp, arr, t); }   // 50 % on the jammed op
   REQUIRE(w.sample(t).valid && w.sample(t).loss > 0.4);
@@ -272,14 +272,14 @@ TEST(carried_over_loss_does_not_reach_the_new_channels_verify) {
 // either: a jam that hurts the enhancement layer first must not read clean.
 // Revert (base layer only): the enh-only case reads 0.0.
 TEST(verdict_link_loss_is_the_worse_layer) {
-  using S = S1LossWindow::Sample;
+  using S = LossWindow::Sample;
   CHECK(hop_verdict_link_loss(S{true, 0.0}, S{true, 0.04}) == 0.04);
   CHECK(hop_verdict_link_loss(S{true, 0.05}, S{true, 0.01}) == 0.05);
 }
 // A layer with no window (blanked, or a single-layer rung with no enh
 // stream) contributes nothing; neither valid reads 0.
 TEST(verdict_link_loss_ignores_an_invalid_layer) {
-  using S = S1LossWindow::Sample;
+  using S = LossWindow::Sample;
   CHECK(hop_verdict_link_loss(S{false, 0.9}, S{true, 0.02}) == 0.02);
   CHECK(hop_verdict_link_loss(S{true, 0.03}, S{false, 0.9}) == 0.03);
   CHECK(hop_verdict_link_loss(S{false, 0.9}, S{false, 0.9}) == 0.0);
