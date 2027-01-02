@@ -1203,13 +1203,26 @@ TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
   CHECK(r.core.ledger().lost_packets() > 0);
 }
 
-// A loss level that steps the ladder down also stops the re-send requests,
-// and with exact loss it is known as soon as the packets are settled.
+// A loss level that steps the ladder down also stops the re-send requests.
+// The level is a ratio read over at least 100 packets, so the first lost
+// frames are still asked for; once it is known, nothing more is.
 TEST(exact_loss_stops_resend_requests_on_a_drowning_link) {
   Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
   r.link_up();
-  r.feed_video(120, /*drop_every=*/2);
-  CHECK(nacks_on(r).empty());
+  const uint64_t t0 = r.clk.now_us();
+  for (auto m : gen_bodies(120, 10, /*drop_every=*/2, 4800)) {
+    m.mono_us += t0;
+    m.rx_channel = r.card(0).channel();
+    r.video.push_back(std::move(m));
+  }
+  const std::size_t half = r.video.size() / 2;
+  std::size_t asked_by_half = 0;
+  while (!r.video.empty()) {
+    r.step();
+    if (r.video.size() == half) asked_by_half = nacks_on(r).size();
+  }
+  r.run_ms(200);
+  CHECK(nacks_on(r).size() == asked_by_half);
   CHECK(r.core.ledger().dead_count(0) > 0);
 }
 

@@ -44,6 +44,11 @@ struct TransitionEdge {
   // steps ~200 ms/rung on s1, and s3 still reads only after its own gate,
   // by which time the window holds nothing older than settle_ms.
   static constexpr double kResidSettleMs = 150.0;
+  // With loss attributed by the rate each frame was heard at, a change of
+  // MCS leaves nothing to settle: old-rate frames are left out where they
+  // are booked. Only the edge tick's own delta, settled before the new rate
+  // was named, is swallowed.
+  static constexpr double kByRateSwallowMs = 1.0;
 
   // A rung is (mcs, bw) with the 40 MHz rungs: 20/3 -> 40/3
   // changes the PHY rate and airtime with the MCS unchanged, so the width
@@ -71,7 +76,7 @@ struct TransitionEdge {
   bool on_tick(const OpPoint& op, mabur::UepDecoder& dec,
                S1LossWindow& s1_resid_cur, S1LossWindow& s3_resid_cur,
                S1LossWindow& s1_loss_cur, S1LossWindow& s3_loss_cur,
-               double now_ms) {
+               double now_ms, bool by_rate = false) {
     bool fired = false;
     // sid 0 (base) rides the rung mcs (rc::ladder_from(...)[0].mcs, the same
     // mcs as enh) and always tracks the op. Overhead-only steps mark sid 0 too
@@ -83,7 +88,9 @@ struct TransitionEdge {
           static_cast<uint8_t>(op.mcs), static_cast<uint8_t>(op.bw))[0];
       dec.mark_transition(0, static_cast<uint8_t>(base_spec.mcs),
                           static_cast<uint64_t>(now_ms));
-      s1_resid_cur.blank_until(now_ms + kResidSettleMs);
+      s1_resid_cur.blank_until(
+          now_ms + (by_rate && last_op_mcs >= 0 && op.mcs != last_op_mcs ? kByRateSwallowMs
+                                                                       : kResidSettleMs));
       s1_loss_cur.blank_until(now_ms);  // clear only; adds from this tick on are kept
       last_op_mcs = op.mcs;
       last_op_bw = op.bw;
@@ -95,7 +102,9 @@ struct TransitionEdge {
     if (op.mcs != last_enh_mcs || op.bw != last_enh_bw) {
       dec.mark_transition(1, static_cast<uint8_t>(op.mcs),
                           static_cast<uint64_t>(now_ms));
-      s3_resid_cur.blank_until(now_ms + kResidSettleMs);
+      s3_resid_cur.blank_until(
+          now_ms + (by_rate && last_enh_mcs >= 0 && op.mcs != last_enh_mcs ? kByRateSwallowMs
+                                                                        : kResidSettleMs));
       s3_loss_cur.blank_until(now_ms);
       last_enh_mcs = op.mcs;
       last_enh_bw = op.bw;

@@ -88,7 +88,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   // tests/test_transition_edge.cpp can pin what an edge blanks; the util
   // windows rejoined it after flight 0026).
   edge_.on_tick(in.op, agg.decoder(), s1_resid_cur_, s3_resid_cur_,
-                s1_loss_cur_, s3_loss_cur_, now_ms);
+                s1_loss_cur_, s3_loss_cur_, now_ms, cfg_.exact_loss);
 
   // Control step: post-FEC residual from the FEC decoder's own abandonment
   // counters — ONE formula for every consumer, see
@@ -149,7 +149,11 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   const auto s1_sample = s1_loss_.sample(now_ms);
   s1_loss_cur_.add(s1.arr_expected - s1.arr_expected_stale,
                   s1.arr_arrived - s1.arr_arrived_stale, now_ms);
-  const auto s1_cur_sample = s1_loss_cur_.sample(now_ms);
+  // The two util inputs are ratios against a threshold: they are read over
+  // at least kMinSample packets, so they mean the same at a rung and frame
+  // rate that puts 20 packets in the window as at one that puts 1000.
+  const uint64_t min_n = cfg_.exact_loss ? kMinSample : 0;
+  const auto s1_cur_sample = s1_loss_cur_.sample(now_ms, min_n);
   // Both layers pooled for the exported gauge (sin.pre_fec_loss below):
   // the enh layer's erasures are as real on air as the base layer's, and
   // the OSD's LOSS row is the pilot's view of the downlink, not of the
@@ -188,7 +192,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   s3_loss_cur_.add(s3.arr_expected - s3.arr_expected_stale,
                   s3.arr_arrived - s3.arr_arrived_stale, now_ms);
   s3_resid_cur_.add(s3_exp_cur, s3_exp_cur - s3_ab_cur, now_ms);
-  const auto s3_cur_sample = s3_loss_cur_.sample(now_ms);
+  const auto s3_cur_sample = s3_loss_cur_.sample(now_ms, min_n);
   const auto s3_rcur_sample = s3_resid_cur_.sample(now_ms);
 
   // Probe window: union block counters for

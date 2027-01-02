@@ -854,6 +854,22 @@ TEST(instant_s3_residual_still_respects_the_settle_blank) {
   CHECK(ctl.rung() == after_first);
 }
 
+// Loss attributed by rate: what the controller is fed right after an MCS
+// change is the new rung's own loss, and it acts on it without the settle.
+TEST(with_loss_attributed_by_rate_s3_residual_is_read_right_after_an_mcs_change) {
+  LadderCfg cfg = make_cfg_noprobe();
+  cfg.exact_attrib = true;
+  LadderController ctl(cfg);
+  double t = 0;
+  promote_to(ctl, t, 4);
+  feed_for(ctl, t, cfg.probation_ms + 200.0, 0.3);
+  REQUIRE(ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t));
+  const int after_first = ctl.rung();
+  t += 50;
+  CHECK(ctl.update(ok3(0.3 * ctl.budget_base(), 0.0, 0.02), t));
+  CHECK(ctl.rung() == after_first - 1);
+}
+
 TEST(s3_util_confirmed_demotes) {
   LadderCfg cfg = make_cfg_noprobe();
   LadderController ctl(cfg);

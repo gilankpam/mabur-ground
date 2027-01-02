@@ -249,7 +249,9 @@ TEST(exact_loss_windows_read_the_loss_record) {
   agg.ledger().on_packet(pkt(1, 3, 0, 0, 3));   // the next frame settles it
   LinkHealth h = a.tick(200.0, agg, in).health;
   CHECK(h.sample_valid);
-  CHECK(h.pre_fec_loss > 0.33 && h.pre_fec_loss < 0.34);    // 4 of 12 packets
+  // 4 of 12 packets lost, read over the 100-packet minimum: a ratio input
+  // is not made of a handful of packets.
+  CHECK(h.pre_fec_loss > 0.039 && h.pre_fec_loss < 0.041);
   CHECK(h.residual_loss > 0.37 && h.residual_loss < 0.38);  // 3 of 8 sources
   // The decoder saw none of it: the numbers are the record's.
   CHECK(agg.decoder().stats(0).arr_expected == 0);

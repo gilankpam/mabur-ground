@@ -72,6 +72,31 @@ TEST(mcs_edge_blanks_both_residual_windows) {
   CHECK(fresh.loss > 0.49 && fresh.loss < 0.51);
 }
 
+// Loss attributed by rate: an MCS edge clears the residual windows and
+// swallows only the edge tick; the new rung's loss counts from the next one.
+// A width-only edge cannot be told apart by rate and keeps the settle.
+TEST(with_loss_attributed_by_rate_an_mcs_edge_settles_nothing) {
+  auto dec = make_dec();
+  S1LossWindow s1(500), s3(500), u1(500), u3(500);
+  TransitionEdge edge;
+  edge.on_tick(op_at(5), dec, s1, s3, u1, u3, 1000.0, true);
+  book_loss(s1, 2000.0);
+  book_loss(s3, 2000.0);
+  CHECK(edge.on_tick(op_at(4), dec, s1, s3, u1, u3, 2050.0, true));
+  s1.add(200, 120, 2050.0);                 // settled before the new rate was named
+  CHECK(!s1.sample(2050.0).valid);
+  s1.add(300, 170, 2060.0);                 // the new rung's own loss
+  s3.add(300, 170, 2060.0);
+  CHECK(s1.sample(2060.0).valid && s1.sample(2060.0).loss > 0.49);
+  CHECK(s3.sample(2060.0).valid && s3.sample(2060.0).loss > 0.4);
+
+  OpPoint wide = op_at(4);
+  wide.bw = 40;
+  CHECK(edge.on_tick(wide, dec, s1, s3, u1, u3, 3000.0, true));
+  s1.add(400, 200, 3100.0);
+  CHECK(!s1.sample(3100.0).valid);
+}
+
 TEST(mcs_edge_clears_both_util_windows_without_a_swallow) {
   // Flight 0026: the 500 ms util windows were never cleared at
   // a transition, only the residual ones, so in the fade regime (100 ms

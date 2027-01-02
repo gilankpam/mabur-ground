@@ -351,7 +351,9 @@ void GsCore::set_static(const maburgs::Config& c) {
 }
 
 void GsCore::replace_ladder(const maburgs::Config& c) {
-  chan.replace_ladder(c.link.ladder_cfg, static_cast<double>(host.now_ms()));
+  maburgs::LadderCfg ladder = c.link.ladder_cfg;
+  ladder.exact_attrib = cfg.link.exact_loss;
+  chan.replace_ladder(ladder, static_cast<double>(host.now_ms()));
   if (logs.ctl) logs.ctl->header(ctl_header());
   // The new controller starts with no probe edge and no penalty: re-arm
   // their change-detect so the swap writes no phantom P/N line. Its rung

@@ -45,6 +45,7 @@ LadderController::LadderController(LadderCfg cfg)
   assert(!cfg_.ladder.empty());
   fail_count_.assign(cfg_.ladder.size(), 0);
   penalty_until_.assign(cfg_.ladder.size(), -1e18);
+  mark_mcs_ = cfg_.ladder[0].mcs;
 }
 
 double LadderController::budget_base() const {
@@ -79,7 +80,10 @@ bool LadderController::s3_usable(const LinkHealth& h) const {
 }
 
 void LadderController::mark_transition(double now_ms) {
-  s3_blank_until_ms_ = now_ms + cfg_.s3_settle_ms;
+  const int mcs = cfg_.ladder[static_cast<std::size_t>(idx_)].mcs;
+  const bool by_rate = cfg_.exact_attrib && mcs != mark_mcs_;
+  mark_mcs_ = mcs;
+  s3_blank_until_ms_ = now_ms + (by_rate ? 0 : cfg_.s3_settle_ms);
   s3_util_start_ms_ = -1.0;
   // The new rung's probe has measured nothing yet: drop the streak and the
   // last-sample stamp, and log the NoInfo edge so the ctl log shows the gap

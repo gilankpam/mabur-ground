@@ -89,6 +89,12 @@ struct LadderCfg {
   // s3-derived decisions for this long so the re-key glitch does not read as
   // loss.
   int s3_settle_ms = 300;
+  // Loss is attributed by the rate each frame was heard at (the loss record,
+  // link.exact_loss): after a change of MCS what the windows hold is the new
+  // rung's own loss from its first packet, so s3 is read with no settle
+  // wait. A change that keeps the MCS (width or overhead only) cannot be
+  // told apart by rate and still waits s3_settle_ms.
+  bool exact_attrib = false;
 
   // --- per-rung EWMA store (observe-only) ---
   RungStoreCfg rung_stats;
@@ -441,6 +447,7 @@ class LadderController {
   // measurement is CONTINUOUS: a gap invalidates the run (see update()).
   double s3_last_live_ms_ = -1e18;
   double s3_blank_until_ms_ = -1e18;
+  int mark_mcs_ = -1;   // the MCS at the last mark_transition()
   // See blank_store(): -1e18 = nothing blanked.
   double blank_store_until_ms_ = -1e18;
   double snr_now_ = std::numeric_limits<double>::quiet_NaN();

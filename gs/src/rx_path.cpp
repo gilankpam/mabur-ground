@@ -13,9 +13,11 @@ Config loss_rules_for(Config c, const std::vector<LinkCard*>& cards,
   const bool relay = std::any_of(cards.begin(), cards.end(),
                                  [](const LinkCard* k) { return k->relay_stats().has_value(); });
   const bool any = c.link.exact_loss || c.link.enh_lost_demote;
-  if (!relay || !any) return c;
-  c.link.exact_loss = c.link.enh_lost_demote = false;
-  if (log) log("relay card: link.exact_loss and link.enh_lost_demote are not used");
+  if (relay && any) {
+    c.link.exact_loss = c.link.enh_lost_demote = false;
+    if (log) log("relay card: link.exact_loss and link.enh_lost_demote are not used");
+  }
+  c.link.ladder_cfg.exact_attrib = c.link.exact_loss;
   return c;
 }
 

@@ -55,6 +55,10 @@ class LinkHealthAssembler {
   // carry the OLD profile and ProbeTrack stops scoring them, so the window
   // must refill from the new profile's bodies only (RCF lag + finalize).
   static constexpr double kProbeSwitchBlankMs = 150.0;
+  // Fewest packets a pre-FEC loss ratio is taken over (link.exact_loss):
+  // one lost packet moves the reading by at most 1 %, under the smallest
+  // threshold it is compared with (s3_down_util of the enhance budget, 3 %).
+  static constexpr uint64_t kMinSample = 100;
 
   explicit LinkHealthAssembler(const LinkHealthCfg& cfg);
 
