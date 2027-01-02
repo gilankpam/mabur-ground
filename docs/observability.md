@@ -17,7 +17,7 @@ only what the code emits now.
 ## The stats sideport
 
 maburgs pushes one JSON datagram (schema `v: 1`) per `[stats] interval_ms`
-(code default 500, shipped bundle 200) to every `[[stats.out]]` entry. The
+(200) to every `[[stats.out]]` entry. The
 bundle fans out to `127.0.0.1:8300` (maburtop, ad-hoc capture) and
 `127.0.0.1:8302` (maburplay's `osd.gs.port`). `[stats] enable` gates the UDP
 sinks only: the same snapshot is written to `flight.jsonl` whenever the

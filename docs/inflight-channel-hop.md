@@ -85,7 +85,7 @@ on the GS's old op on its own.
    hop target. The core loop passes each video body's `rx_channel` to
    `ChannelCore::note_video()`, and `HopTick::video_on_target` is
    `plan.hopping() && last_video_ch == hop_target`.
-4. No video within `hop.confirm_ms` (bundle 1000 ms; code default 500):
+4. No video within `hop.confirm_ms` (1000 ms):
    `HopController` withdraws — epoch bumps again, `hop_ch()` reverts to the
    old channel, the lead card returns, the target is backed off (§5),
    unless the confirm extension (§5) holds the order.
@@ -803,7 +803,7 @@ relay_burst_period_ms = 1000
 lease_sweep_period_ms = 1000
 rank_visits          = 5
 rank_max_age_ms      = 10000
-confirm_ms           = 1000   # code default 500
+confirm_ms           = 1000
 confirm_extend_ms    = 3000
 verify_ms            = 1000
 cooldown_ms          = 2000
@@ -823,7 +823,7 @@ detect_windows       = 5
 detect_impaired      = 1
 ```
 
-The bundle ships `confirm_ms = 1000` because hops to or from the 8822E
+`confirm_ms` is 1000 because hops to or from the 8822E
 spur pairs (149+153, 157+161) confirm in 423–460 ms, too close to 500.
 The busy threshold and level the `blocked` bit and both rankers use are
 `radio.scan.busy_dbm` / `radio.scan.blocked_pct`, shared with the boot scan
