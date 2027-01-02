@@ -277,7 +277,7 @@ class GsCore {
   // Ladder input: every window/tracker feeding
   // LinkHealth lives in LinkHealthAssembler (gs/src/link_health.h), shared
   // with the web spotter. The hop verdict's own s1 loss window is ChannelCore's.
-  maburgs::LinkHealthAssembler lha{maburgs::LinkHealthCfg{n_cards, snr_ok}};
+  maburgs::LinkHealthAssembler lha{maburgs::LinkHealthCfg{n_cards, snr_ok, cfg.link.exact_loss}};
 
   // Video tail: FrameStream reassembles whole frames from the raw FRAG
   // fragments the decoder emits; whole access units leave through

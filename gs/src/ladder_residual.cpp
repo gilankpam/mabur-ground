@@ -37,7 +37,10 @@ namespace maburgs {
 // transition gap is a handful of symbols).
 ResidualCounts residual_counts(const mabur::UepDecoder& dec, int sid,
                                bool cur) {
-  const auto s = dec.stats(sid);
+  return residual_counts(dec.stats(sid), cur);
+}
+
+ResidualCounts residual_counts(const mabur::UepDecoder::LayerStats& s, bool cur) {
   const uint64_t abandoned =
       (cur ? s.syms_abandoned - s.syms_abandoned_stale : s.syms_abandoned) +
       s.syms_retx;

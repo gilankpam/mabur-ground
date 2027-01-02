@@ -52,7 +52,8 @@ constexpr const char* kIgnoredKeys[] = {
     "fec.symbol_size",  "fec.seq_horizon",     "link.arrival_guard_syms",
     "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback",
     "video.enh_skip_ms", "link.fade.predict",  "link.fade.rssi_db",
-    "link.fade.snr_db", "link.fade.trigger_ms", "link.fade.min_rung"};
+    "link.fade.snr_db", "link.fade.trigger_ms", "link.fade.min_rung",
+    "link.decide_on_loss"};
 std::multimap<int, std::string> g_ignored;
 
 void check_keys(const Value& o, const std::string& where,
@@ -380,7 +381,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
                 "ladder", "max_mcs", "down_util", "up_util", "confirm_ms",
                 "clean_ms", "probation_ms", "penalty_base_ms", "penalty_max_ms",
                 "hold_after_down_ms", "min_between_changes_ms", "feedback_timeout_ms",
-                "starved_confirm_ms", "s3_demote", "enh_lost_demote", "decide_on_loss", "exact_loss", "s3_down_util",
+                "starved_confirm_ms", "s3_demote", "enh_lost_demote", "exact_loss", "s3_down_util",
                 "s3_settle_ms",
                 "rung_stats", "fade", "probe",
                 "rcf_slot_hold_ms",
@@ -510,7 +511,6 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     // to collapse -- s3_demote is a single scalar, not a sub-table).
     lc.s3_demote = get_bool(r, "s3_demote", lc.s3_demote, "link");
     c.link.enh_lost_demote = get_bool(r, "enh_lost_demote", c.link.enh_lost_demote, "link");
-    c.link.decide_on_loss = get_bool(r, "decide_on_loss", c.link.decide_on_loss, "link");
     c.link.exact_loss = get_bool(r, "exact_loss", c.link.exact_loss, "link");
     lc.s3_down_util = get_num(r, "s3_down_util", lc.s3_down_util, 0.01, 2.0, "link");
     lc.s3_settle_ms = static_cast<int>(get_int(r, "s3_settle_ms", 300, 0, 5000, "link"));

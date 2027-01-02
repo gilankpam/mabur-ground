@@ -1286,7 +1286,6 @@ TEST(an_empty_file_is_tuned_like_the_bundle) {
     CHECK(d.link.static_overhead_enh == b.link.static_overhead_enh);
     CHECK(d.link.exact_loss == b.link.exact_loss);
     CHECK(d.link.enh_lost_demote == b.link.enh_lost_demote);
-    CHECK(d.link.decide_on_loss == b.link.decide_on_loss);
     CHECK(d.video.frame_gap_timeout_ms == b.video.frame_gap_timeout_ms);
     CHECK(d.video.frame_gap_timeout_max_ms == b.video.frame_gap_timeout_max_ms);
     CHECK(d.video.frame_lookahead == b.video.frame_lookahead);
@@ -1663,10 +1662,9 @@ TEST(loss_rules_default_on) {
   const auto c = maburgs::load_config(write_tmp(""));
   CHECK(c.link.exact_loss);
   CHECK(c.link.enh_lost_demote);
-  CHECK(c.link.decide_on_loss);
   const auto off = maburgs::load_config(write_tmp(
       "[link]\nexact_loss = false\nenh_lost_demote = false\ndecide_on_loss = false\n"));
-  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote && !off.link.decide_on_loss);
+  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote);   // decide_on_loss: a removed key, skipped
 }
 
 // A relay's settings file starts whether or not it names the loss rules: the

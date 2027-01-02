@@ -361,6 +361,8 @@ void Aggregator::on_rx_body(const mabur::node::RxBody& m) {
       p.mcs = m.mcs;
       p.us = m.mono_us;
       ledger_.on_packet(p);
+      if (ledger_floor_)
+        if (const auto s = ledger_.oldest_seq(p.sid)) dec_.hold_floor(p.sid, *s);
     }
   }
   for (const auto& r :

@@ -86,9 +86,8 @@ starved_confirm_ms     = 300    # no video this long = fall to the most robust r
 # trouble earlier than the base layer.
 s3_demote              = true   # step down on enhance-layer loss too
 enh_lost_demote        = true   # step down as soon as an enhance frame is given up (with exact_loss off: at its gap timeout)
-decide_on_loss         = true   # decide on a lost frame at once, not at the next feedback period
-exact_loss             = true   # read loss from the drone's send order: give up a dead enhance frame, ask for a base re-send and count the loss without a wait
-                                # (these three are not used with a relay card)
+exact_loss             = true   # read loss from the drone's send order: the link's loss numbers, giving up a dead frame, asking for a base re-send and deciding on a loss, each without a wait
+                                # (these two are not used with a relay card)
 s3_down_util           = 0.15   # enhance-layer loss level that triggers a step down
 s3_settle_ms           = 300    # ignore this check just after a rung change
 

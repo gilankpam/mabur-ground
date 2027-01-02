@@ -93,8 +93,8 @@ with); see "Interference + hop on a relay" below for what it gets instead.
 `getaddrinfo` runs on the core thread on every 2 s reopen and a dead
 resolver would stall video) — port 1..65535, duplicates rejected; no baked-in default address.
 
-**Loss rules.** A GS with a relay card runs without the three loss rules
-(`link.exact_loss`, `link.enh_lost_demote`, `link.decide_on_loss`), whatever the settings say, and logs one line at start
+**Loss rules.** A GS with a relay card runs without the two loss rules
+(`link.exact_loss`, `link.enh_lost_demote`), whatever the settings say, and logs one line at start
 (`relay card: … are not used`). The loss record calls a packet lost 1 ms
 after a card passed it; a relay hands its packets over later than that and
 stamps them in whole milliseconds, so every packet only the relay heard

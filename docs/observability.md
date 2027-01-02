@@ -88,6 +88,13 @@ player's GS OSD (:8302), `tools/flightreport.py` (over `flight.jsonl`).
 
 #### Pre-FEC loss is late, not lost
 
+With `link.exact_loss` (the default) `link.pre_fec_loss` and
+`link.ctl.pre_fec_loss` come from the loss record: every packet the send
+order has settled, repairs included, and the share no card delivered,
+booked within a millisecond of the next packet heard. `streams[*].arr_*`
+are still the decoder's own counters described below. The rest of this
+section is the path without `link.exact_loss` (a relay card).
+
 `link.pre_fec_loss` — the OSD's LOSS row — is the ArrivalTracker's
 "booked missing at the settle line" fraction with BOTH video layers pooled
 in one window; `link.ctl.pre_fec_loss` is the base-only sample the ladder
@@ -669,7 +676,9 @@ source symbols on one video layer that the channel never delivered directly
 arrival race), merged with any other such run within one repair window of
 it, since those compete for the same repairs. `SwDecoder` books it at
 horizon eviction — the only point where "never delivered" is final — so a
-row lands roughly a horizon after the loss. Header `feclog 3`, then
+row lands roughly a horizon after the loss: 128 packets, or with
+`link.exact_loss` when the frame leaves the loss record, 64 frames later
+(the same lag for `streams[*].abandoned`). Header `feclog 3`, then
 `<t_ms> <sid> <mcs> <bw> <ov> <first_seq> <span> <m> <rec> <rtx> <aband> <stale> <r> <w>`:
 drain tick (mono ms, ~10 ms coarse), video layer (0 base / 1 enh), the op
 MCS and width and that sid's commanded overhead at drain time (so a row
@@ -706,12 +715,12 @@ heal_ms distribution, and how many requests fall within 2 s of a ladder
 demote / a FEC episode) prints from it — on a bare `fec.log` argument and
 in session mode alike.
 
-### `events.log` (`eventlog 3`)
+### `events.log` (`eventlog 4`)
 
 The timeline of what a lost frame set off. The header names the settings in
-effect: `eventlog 3 enh_lost_demote=<0|1> decide_on_loss=<0|1>
-exact_loss=<0|1> feedback_ms=<n>` (the three loss rules read off with a relay
-card; `eventlog 2` headers also carried `enh_skip_ms=<n>`). Every row is a letter, the mono ms and its fields:
+effect: `eventlog 4 enh_lost_demote=<0|1> exact_loss=<0|1> feedback_ms=<n>`
+(the two loss rules read off with a relay card; `eventlog 3` headers also
+carried `decide_on_loss=<0|1>`, `eventlog 2` headers `enh_skip_ms=<n>`). Every row is a letter, the mono ms and its fields:
 
 | Row | Fields | When |
 |---|---|---|

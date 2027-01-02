@@ -248,6 +248,81 @@ TEST(quick_skip_tells_a_lost_enhance_from_a_lost_base) {
   CHECK(r.cap.evs[11].lat.skipped_before == 1);
 }
 
+// Nobody asks for a re-send: a dead base frame, and a base frame nobody
+// heard, are given up as soon as the record proves them, not a wait later.
+TEST(a_dead_base_is_given_up_at_once_when_no_resend_is_asked_for) {
+  SkipRig r;
+  r.fs.set_resend_wait(false);
+  r.push(0, 0, 0, 1000, 1);              // dead once the packet behind the hole is in
+  r.fs.poll(0);
+  REQUIRE(r.cap.evs.size() == 2);
+  CHECK(!r.cap.evs[1].complete);
+  CHECK(r.fs.enh_skipped() == 0);        // not an enhance skip
+  r.push(1, 1, 16, 400);
+  r.push(0, 2, 32, 400, -1, false);      // a base nobody heard
+  r.push(1, 3, 48, 400);
+  r.fs.poll(48);
+  REQUIRE(r.cap.evs.size() == 6);
+  CHECK(r.cap.evs[5].lat.skipped_before == 1);
+}
+
+// A frame with a hole its repairs can still fill is kept while its own
+// packets keep coming, however long they take on the air; the gap timeout
+// only ends the wait once the link has gone quiet.
+TEST(a_frame_that_can_still_heal_waits_for_its_repairs) {
+  for (const bool quiet : {false, true}) {
+    Capture cap;
+    FrameStream fs{FrameStreamCfg{}, cap.cbs()};
+    FrameLedger led{1};
+    fs.set_ledger(&led);
+    mabur::Fragmenter f;
+    const auto v = frag_frame(f, 0, std::vector<uint8_t>(6000, 0x5A));
+    REQUIRE(v.size() >= 6);
+    const auto pkt = [&](size_t place) {
+      FrameLedger::Pkt p;
+      p.frame_no = 0;
+      p.n = static_cast<uint8_t>(v.size());
+      p.r = 2;
+      p.repair = place >= v.size();
+      p.idx = static_cast<uint8_t>(p.repair ? place - v.size() : place);
+      p.seq = p.repair ? 0 : static_cast<uint32_t>(place);
+      return p;
+    };
+    const auto frag = [&](size_t i, uint64_t t) {
+      FragArrival a;
+      a.sw_seq = static_cast<uint32_t>(i);
+      a.have_sw_seq = true;
+      fs.push_fragment(0, v[i].data(), v[i].size(), t, a);
+    };
+    // A slow rung: one packet every 30 ms, fragment 1 lost.
+    uint64_t t = 0;
+    const size_t upto = quiet ? 3 : v.size();
+    for (size_t i = 0; i < upto; ++i, t += 30) {
+      if (i == 1) continue;
+      led.on_packet(pkt(i));
+      frag(i, t);
+      fs.poll(t);
+    }
+    if (quiet) {
+      // Nothing more arrives: the frame is cut one gap timeout after the last packet.
+      fs.poll(t - 30 + 49);
+      CHECK(cap.evs.size() == 1);
+      fs.poll(t - 30 + 50);
+      REQUIRE(cap.evs.size() == 2);
+      CHECK(!cap.evs[1].complete);
+      continue;
+    }
+    CHECK(t > 150);                      // three gap timeouts after the hole
+    CHECK(cap.evs.size() == 1);          // begun, still waiting
+    // Its first repair arrives and the decoder hands the lost fragment over.
+    led.on_packet(pkt(v.size()));
+    frag(1, t);
+    REQUIRE(cap.evs.size() == 2);
+    CHECK(cap.evs[1].complete);
+    CHECK(fs.frames_truncated() == 0);
+  }
+}
+
 // A holed base is never skipped early: the NACK needs that time.
 TEST(quick_skip_leaves_a_holed_base_alone) {
   SkipRig r;

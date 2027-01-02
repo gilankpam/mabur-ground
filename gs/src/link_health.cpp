@@ -54,10 +54,34 @@ void LinkHealthAssembler::on_probe_body(uint8_t card,
                        static_cast<double>(m.mono_us) / 1000.0);
 }
 
+// The decoder's counters, or with exact_loss the loss record's in their
+// place: pre-FEC loss is every settled packet of the layer (repairs cross
+// the same air), residual loss is the undelivered sources of dead frames,
+// and "stale" is a frame heard at another rate than the commanded one. A
+// re-send does not take a loss back, as with the decoder's counters.
+mabur::UepDecoder::LayerStats LinkHealthAssembler::layer(Aggregator& agg, int sid) const {
+  auto s = agg.decoder().stats(sid);
+  if (!cfg_.exact_loss) return s;
+  const auto& c = agg.ledger().counts(sid);
+  s.arr_expected = c.pkts;
+  s.arr_arrived = c.pkts_got;
+  s.arr_expected_stale = c.pkts_old;
+  s.arr_arrived_stale = c.pkts_got_old;
+  s.syms_delivered = c.src - c.src_lost;
+  s.syms_recovered = 0;
+  s.syms_retx = 0;
+  s.syms_abandoned = c.src_lost;
+  s.syms_abandoned_stale = c.src_lost_old;
+  return s;
+}
+
 LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
                                                     Aggregator& agg,
                                                     const LinkHealthInputs& in) {
   Tick out;
+  agg.ledger().set_rate(static_cast<uint8_t>(in.op.mcs));
+  const auto s1 = layer(agg, 0);
+  const auto s3 = layer(agg, 1);
   // Transition boundaries for loss attribution + settle-blank of the two
   // residual decision windows + clear of the two util decision windows:
   // gs/src/transition_edge.h (extracted so
@@ -73,8 +97,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   // dropped it; maburd never read it).
   std::array<uint8_t, 2> ld{};
   for (int s = 0; s < 2; ++s) {
-    const auto lc =
-        maburgs::residual_counts(agg.decoder(), s, /*cur=*/false);
+    const auto lc = maburgs::residual_counts(s == 0 ? s1 : s3, /*cur=*/false);
     auto& w = layer_resid_[static_cast<size_t>(s)];
     w.add(lc.expected, lc.arrived, now_ms);
     const auto ls = w.sample(now_ms);
@@ -86,10 +109,12 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
     ld[static_cast<size_t>(s)] =
         static_cast<uint8_t>(pct < 0 ? 0 : (pct > 100 ? 100 : pct));
   }
-  const auto rc_tot =
-      maburgs::residual_counts_pooled(agg.decoder(), /*cur=*/false);
-  const auto rc_cur =
-      maburgs::residual_counts_pooled(agg.decoder(), /*cur=*/true);
+  const auto pooled = [&](bool cur) {
+    const auto b = maburgs::residual_counts(s1, cur), e = maburgs::residual_counts(s3, cur);
+    return maburgs::ResidualCounts{b.arrived + e.arrived, b.expected + e.expected};
+  };
+  const auto rc_tot = pooled(false);
+  const auto rc_cur = pooled(true);
   pool_resid_.add(rc_tot.expected, rc_tot.arrived, now_ms);
   pool_resid_cur_.add(rc_cur.expected, rc_cur.arrived, now_ms);
   const auto pr = pool_resid_.sample(now_ms);
@@ -115,7 +140,6 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   // s1_* names are historical (predate the 2-stream flatten): this is the
   // BASE sid's (0) window, the critical always-decode layer that drives
   // the ladder's ordinary demote/promote decisions.
-  const auto s1 = agg.decoder().stats(0);
   // Pre-FEC (util) accounting from the ArrivalTracker:
   // expected = seq advance past the settle line, arrived = heard, booked
   // at arrival -- no repair/completion lag, and a denominator that does
@@ -132,7 +156,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   // ladder's input. Summed monotonic totals keep S1LossWindow's reset
   // detection intact (both layers re-key together).
   {
-    const auto s2 = agg.decoder().stats(1);
+    const auto& s2 = s3;
     pre_loss_all_.add((s1.arr_expected - s1.arr_expected_stale) +
                          (s2.arr_expected - s2.arr_expected_stale),
                      (s1.arr_arrived - s1.arr_arrived_stale) +
@@ -145,7 +169,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   // decoder's own abandonment count, mirroring s3_resid_cur below. See
   // gs/src/ladder_residual.cpp for why this replaced the packet-level
   // delivery window.
-  const auto s1_rc = maburgs::ladder_residual_counts(agg.decoder());
+  const auto s1_rc = maburgs::residual_counts(s1, /*cur=*/true);
   s1_resid_cur_.add(s1_rc.expected, s1_rc.arrived, now_ms);
   const auto s1_rcur_sample = s1_resid_cur_.sample(now_ms);
 
@@ -153,7 +177,6 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   // loss (same shape as s1's window), scored against the CURRENT rung's
   // budget. s3_* names are historical too: this is the ENH sid's (1)
   // window — the shed-able layer the probe candidate rides.
-  const auto s3 = agg.decoder().stats(1);
   s3_loss_.add(s3.arr_expected, s3.arr_arrived, now_ms);
   const auto s3_sample = s3_loss_.sample(now_ms);
 

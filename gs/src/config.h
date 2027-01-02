@@ -179,12 +179,11 @@ struct LinkCfg {
   // not when its packets pass the decoder's horizon. Without exact_loss that
   // is at the frame's gap timeout.
   bool enh_lost_demote = true;
-  // Decide on a lost frame at once instead of at the next feedback period.
-  // The command still waits for its slot (rcf_slot.h).
-  bool decide_on_loss = true;
-  // Loss is read from the send order (FrameLedger): quick skip of a dead
-  // enhance frame, a re-send request the moment a base frame is dead, and
-  // dead frames as the ladder's loss, each without a wait.
+  // Loss is read from the send order (FrameLedger), the receiver's one loss
+  // source: the ladder's loss windows, a dead frame given up or asked for
+  // again the moment it is dead, how long the decoder keeps a frame's
+  // packets, and a decision on a lost frame at once instead of at the next
+  // feedback period (the command still waits for its slot, rcf_slot.h).
   bool exact_loss = true;
   // Static-link mode: when static_mcs >= 0 the adaptive controller is
   // bypassed entirely and every RCF commands exactly this MCS/FEC overhead

@@ -196,7 +196,12 @@ TEST(a_late_packet_no_longer_counts_against_the_frames_repairs) {
 
 TEST(dead_frames_nobody_takes_do_not_pile_up) {
   FrameLedger L(1);
-  for (int f = 0; f < 1000; ++f) L.on_packet(pk(0, f, 0, 4, 0));   // every frame loses three of four
+  // Every frame loses three of four; the seqs run on, so no frame is missing.
+  for (int f = 0; f < 1000; ++f) {
+    auto p = pk(0, f, 0, 4, 0);
+    p.seq = 4 * static_cast<uint32_t>(f);
+    L.on_packet(p);
+  }
   CHECK(L.dead_count(0) == 999);
   CHECK(L.take_dead().size() == 256);
 }
@@ -249,3 +254,96 @@ TEST(a_forged_frame_larger_than_any_encoder_sends_is_ignored) {
 }
 
 MTEST_MAIN
+
+namespace {
+// As pk(), with the layer's source seqs running on from `first`.
+FrameLedger::Pkt at(int f, int place, uint32_t first, int sid = 0, int mcs = 255) {
+  FrameLedger::Pkt p = pk(0, f, place, 4, 2, sid);
+  p.seq = first + (p.repair ? 0 : static_cast<uint32_t>(place));
+  p.mcs = static_cast<uint8_t>(mcs);
+  return p;
+}
+}  // namespace
+
+TEST(settled_packets_and_sources_are_counted_per_layer) {
+  FrameLedger L(1);
+  for (int k : {0, 2, 3, 4, 5}) L.on_packet(at(7, k, 700));           // one source lost, healed
+  for (int k : {0, 5}) L.on_packet(at(8, k, 300, 1));                 // three sources and a repair lost: dead
+  L.on_packet(at(9, 0, 704));
+  const auto& b = L.counts(0);
+  CHECK(b.pkts == 6 && b.pkts_got == 5);
+  CHECK(b.src == 4 && b.src_lost == 0);
+  const auto& e = L.counts(1);
+  CHECK(e.pkts == 6 && e.pkts_got == 2);
+  CHECK(e.src == 4 && e.src_lost == 3);
+  CHECK(b.pkts_old == 0 && e.pkts_old == 0 && e.src_lost_old == 0);
+}
+
+TEST(a_frame_heard_at_another_rate_than_the_commanded_one_counts_as_old) {
+  FrameLedger L(1);
+  L.set_rate(3);
+  for (int k : {0, 5}) L.on_packet(at(7, k, 700, 0, 5));   // still at the rate before the step down
+  for (int k : {0, 5}) L.on_packet(at(8, k, 704, 0, 3));
+  L.on_packet(at(9, 0, 708, 0, 3));
+  const auto& c = L.counts(0);
+  CHECK(c.pkts == 12 && c.pkts_got == 4);
+  CHECK(c.pkts_old == 6 && c.pkts_got_old == 2);
+  CHECK(c.src_lost == 6 && c.src_lost_old == 3);
+}
+
+TEST(a_frame_nobody_heard_is_dead_and_its_sources_are_lost) {
+  FrameLedger L(1);
+  for (int k = 0; k < 6; ++k) L.on_packet(at(7, k, 700));
+  for (int k = 0; k < 6; ++k) L.on_packet(at(8, k, 300, 1));
+  // Base frame 9 (seqs 704 to 707) and enhance frame 10 never arrived.
+  for (int k = 0; k < 6; ++k) L.on_packet(at(11, k, 708));
+  CHECK(L.dead_count(0) == 0);                    // frame 11 is not settled yet
+  for (int k = 0; k < 6; ++k) L.on_packet(at(12, k, 308, 1));
+  CHECK(L.dead_count(0) == 1);
+  CHECK(L.counts(0).src == 12 && L.counts(0).src_lost == 4);
+  const auto d = L.take_dead();
+  REQUIRE(d.size() == 1);
+  CHECK(d[0].sid == 0 && d[0].first_seq == 704 && d[0].n == 4);
+  CHECK((L.wanted(0) == std::vector<uint32_t>{704, 705, 706, 707}));
+  // The enhance frame is known once a later enhance frame is settled.
+  L.on_packet(at(13, 0, 712));
+  CHECK(L.dead_count(1) == 1);
+  CHECK(L.counts(1).src_lost == 4);
+}
+
+TEST(wanted_lists_what_verdict_asks_for) {
+  FrameLedger L(1);
+  for (int k : {0, 9, 10, 11, 12, 13, 14, 15, 16, 17}) L.on_packet(pk(0, 7, k, 12, 6));
+  L.on_packet(pk(0, 8, 0, 4, 2, 1));
+  std::vector<uint32_t> v;
+  for (uint32_t s = 700; s < 712; ++s)
+    if (L.verdict(0, s) == 1) v.push_back(s);
+  CHECK(!v.empty());
+  CHECK(L.wanted(0) == v);
+  CHECK(L.wanted(1).empty());
+}
+
+TEST(a_frame_can_heal_until_it_is_dead_or_settled) {
+  FrameLedger L(1);
+  CHECK(!L.may_heal(0, 700));            // not on record
+  L.on_packet(pk(0, 7, 0));
+  L.on_packet(pk(0, 7, 2));              // source 1 lost, the repairs are still to come
+  CHECK(L.may_heal(0, 700));
+  L.on_packet(pk(0, 7, 5));              // 3 and the first repair lost too: dead
+  CHECK(!L.may_heal(0, 700));
+  FrameLedger M(1);
+  for (int k : {0, 2, 3, 4}) M.on_packet(pk(0, 7, k));
+  CHECK(!M.may_heal(0, 700));            // whole
+}
+
+TEST(the_oldest_frame_on_record_names_the_floor) {
+  FrameLedger L(1);
+  CHECK(!L.oldest_seq(0));
+  L.on_packet(at(7, 0, 700));
+  L.on_packet(at(8, 0, 300, 1));
+  CHECK(L.oldest_seq(0) == 700u);
+  CHECK(L.oldest_seq(1) == 300u);
+  // The record keeps 64 frames: the floor follows the oldest one left.
+  for (int f = 9; f < 9 + 80; ++f) L.on_packet(at(f, 0, 704 + 4 * static_cast<uint32_t>(f - 9)));
+  CHECK(L.oldest_seq(0) == 704u + 4 * 16);
+}

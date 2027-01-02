@@ -119,11 +119,18 @@ class FrameStream {
   uint64_t frames_dropped() const { return dropped_; }
   uint64_t bad_fragments() const { return bad_frags_; }
   uint64_t stall_resets() const { return stall_resets_; }
-  // Quick skip, on once a loss record is set: an enhance frame (sid 1) the
-  // record calls dead, or proves missing, is given up at once and the rest
-  // of its group with it, because their reference is gone. Without a record
-  // every holed frame waits its gap timeout.
+  // With a loss record set, a holed frame is judged by it, not by a wait:
+  // an enhance frame (sid 1) the record calls dead, or proves missing, is
+  // given up at once and the rest of its group with it, because their
+  // reference is gone; a base frame too when no re-send is asked for
+  // (set_resend_wait); and a frame that can still heal is kept while video
+  // keeps arriving, however long its own packets take on the air. The gap
+  // timeout is left for a base frame waiting for a re-send, a frame the
+  // record does not hold, and a link gone quiet. Without a record every
+  // holed frame waits its gap timeout.
   void set_ledger(const FrameLedger* l) { ledger_ = l; }
+  // false: nobody asks the drone to re-send a dead base frame.
+  void set_resend_wait(bool on) { resend_wait_ = on; }
   uint64_t enh_skipped() const { return enh_skipped_; }
   uint64_t enh_group_dropped() const { return enh_group_dropped_; }
   // Enhance frames the air damaged beyond FEC, salvaged ones included, the
@@ -189,6 +196,8 @@ class FrameStream {
   };
   void try_emit(uint64_t now_ms);
   const FrameLedger* ledger_ = nullptr;
+  bool resend_wait_ = true;
+  uint64_t last_push_ms_ = 0;   // when the last fragment of any frame came in
   void finish(Slot& s, bool complete);
   bool lone(const Slot& s) const;
   // True when the ids missing before `head` are all enhance frames, proven

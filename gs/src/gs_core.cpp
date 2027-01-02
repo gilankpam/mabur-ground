@@ -101,6 +101,7 @@ GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<Li
                            "falling back to auto-select",
                            cfg.radio.tx_card, n_cards));
   rx.set_log(host.log, opts.gaplog);
+  fstream.set_resend_wait(nack_on);
   agg.set_rc_sink([this](uint8_t card, const std::vector<uint8_t>& f, uint64_t us) {
     rc_sink(card, f, us);
   });
@@ -369,6 +370,7 @@ void GsCore::set_nack(bool on) {
     nack_interval_t0 = 0;
   }
   nack_on = on;
+  fstream.set_resend_wait(on);
 }
 
 void GsCore::set_width(uint8_t w) {
@@ -582,9 +584,13 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       nack.clear();
     } else {
       mabur::NackInputs ni;
+      // What to ask for: with the loss record, the packets its dead frames
+      // are short of, however far back in the frame they are; without it,
+      // the decoder's holes among the newest packets.
       ni.missing = [&] {
-        return agg.decoder().missing_sources(
-            0, maburgs::block_limits().nack_lookback);
+        return cfg.link.exact_loss
+                   ? agg.ledger().wanted(0)
+                   : agg.decoder().missing_sources(0, maburgs::block_limits().nack_lookback);
       };
       ni.state = [&](uint32_t s) { return agg.decoder().source_state(0, s); };
       // The tail trigger maps fragment k of the newest frame to wire seq
@@ -844,7 +850,8 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
     last_health.residual_loss = std::max(last_health.residual_loss, 1e-3);
     new_base = true;
   }
-  if (cfg.link.decide_on_loss) last_health.decide_now = new_enh || new_base;
+  // Exact loss is decided on at once, not at the next feedback period.
+  if (cfg.link.exact_loss) last_health.decide_now = new_enh || new_base;
   log_event_counters(drained_ms);
   const maburgs::LinkHealth& health = last_health;
   // Loss episodes (fec.log): drained every tick whether or not the log is

@@ -37,6 +37,10 @@ namespace maburgs {
 struct LinkHealthCfg {
   int n_cards = 1;
   std::vector<bool> snr_ok;      // per card; empty = all true
+  // The loss windows read the loss record (FrameLedger::counts), not the
+  // decoder's counters: a packet is booked when the send order settles it,
+  // a frame's sources when the frame is settled, at any packet rate.
+  bool exact_loss = false;
 };
 
 struct LinkHealthInputs {        // the commanded state this tick
@@ -88,6 +92,8 @@ class LinkHealthAssembler {
   const std::vector<ProbeFinalized>& probe_finalized() const { return probe_rows_; }
 
  private:
+  // One layer's counters as the windows read them.
+  mabur::UepDecoder::LayerStats layer(Aggregator& agg, int sid) const;
   bool snr_ok(int card) const {
     return cfg_.snr_ok.empty() || cfg_.snr_ok[static_cast<size_t>(card)];
   }

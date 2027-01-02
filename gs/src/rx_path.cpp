@@ -12,12 +12,10 @@ Config loss_rules_for(Config c, const std::vector<LinkCard*>& cards,
                       const std::function<void(const std::string&)>& log) {
   const bool relay = std::any_of(cards.begin(), cards.end(),
                                  [](const LinkCard* k) { return k->relay_stats().has_value(); });
-  const bool any = c.link.exact_loss || c.link.enh_lost_demote || c.link.decide_on_loss;
+  const bool any = c.link.exact_loss || c.link.enh_lost_demote;
   if (!relay || !any) return c;
-  c.link.exact_loss = c.link.enh_lost_demote = c.link.decide_on_loss = false;
-  if (log)
-    log("relay card: link.exact_loss, link.enh_lost_demote and link.decide_on_loss "
-        "are not used");
+  c.link.exact_loss = c.link.enh_lost_demote = false;
+  if (log) log("relay card: link.exact_loss and link.enh_lost_demote are not used");
   return c;
 }
 
@@ -34,6 +32,7 @@ RxPath::RxPath(const Config& cfg, int n_cards, Opts opts, FrameStream::Callbacks
       gap_(cfg.video.frame_gap_timeout_ms, cfg.video.frame_gap_timeout_max_ms),
       frame_wire_(!opts.session_gate) {
   if (cfg.link.exact_loss) frames_.set_ledger(&agg_.ledger());
+  agg_.set_ledger_floor(cfg.link.exact_loss);
   if (opts_.arrival_meta)
     agg_.set_frag_sink([this](const mabur::DecodedFrag& f) {
       if (frame_wire_)

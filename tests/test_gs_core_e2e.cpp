@@ -274,7 +274,7 @@ struct Rig {
   maburgs::Config cfg = [this] {
     maburgs::Config c = gs_config();
     if (!pinned_arg) c.radio.pin.reset();
-    c.link.enh_lost_demote = c.link.decide_on_loss = fast_demote_arg;
+    c.link.enh_lost_demote = fast_demote_arg;
     c.link.exact_loss = exact_arg;
     return c;
   }();
@@ -1147,7 +1147,7 @@ TEST(nack_looks_back_64_packets) {
 // events.log is what a flight is analysed from: the air's MCS, what each tick
 // did to base and enhance frames, and every NACK with its outcome.
 TEST(event_rows_cover_a_lossy_stretch) {
-  Rig r(0, 2, true, /*fast_demote=*/true);
+  Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
   r.link_up();
   r.feed_video(120, /*drop_every=*/2);
   // That only ever holes the base: now every other enhance body is lost.
@@ -1183,7 +1183,19 @@ TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
   int dead = 0;
   for (const auto& e : r.events) dead += e[0] == 'X';
   CHECK(dead == 0);
-  r.feed_video(120, /*drop_every=*/2);
+  // One base frame keeps only its first packet: dead, on a link that is
+  // otherwise clean, so the loss stays under the level that stops re-sends.
+  const uint64_t t0 = r.clk.now_us();
+  int kept = 0;
+  for (auto m : gen_bodies(60, 10, 0, 4800)) {
+    const bool base = mabur::sw::peek_sid(m.body.data(), m.body.size()) == 0;
+    if (base && (m.mono_us == 200'000 || m.mono_us == 210'000) && kept++ > 0) continue;
+    m.mono_us += t0;
+    m.rx_channel = r.card(0).channel();
+    r.video.push_back(std::move(m));
+  }
+  while (!r.video.empty()) r.step();
+  r.run_ms(200);
   CHECK(!nacks_on(r).empty());
   for (const auto& e : r.events) dead += e[0] == 'X';
   CHECK(dead > 0);
@@ -1191,17 +1203,27 @@ TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
   CHECK(r.core.ledger().lost_packets() > 0);
 }
 
+// A loss level that steps the ladder down also stops the re-send requests,
+// and with exact loss it is known as soon as the packets are settled.
+TEST(exact_loss_stops_resend_requests_on_a_drowning_link) {
+  Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
+  r.link_up();
+  r.feed_video(120, /*drop_every=*/2);
+  CHECK(nacks_on(r).empty());
+  CHECK(r.core.ledger().dead_count(0) > 0);
+}
+
 // A relay hands its packets over later than the loss record waits: whatever
 // the settings say, a core with a relay card runs without the loss rules.
 TEST(a_relay_card_puts_the_loss_rules_out_of_effect) {
   maburgs::Config c = gs_config();
-  c.link.exact_loss = c.link.enh_lost_demote = c.link.decide_on_loss = true;
+  c.link.exact_loss = c.link.enh_lost_demote = true;
   FakeCard usb, relay;
   relay.relay = true;
   const auto kept = maburgs::loss_rules_for(c, {&usb, &usb});
-  CHECK(kept.link.exact_loss && kept.link.enh_lost_demote && kept.link.decide_on_loss);
+  CHECK(kept.link.exact_loss && kept.link.enh_lost_demote);
   const auto off = maburgs::loss_rules_for(c, {&usb, &relay});
-  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote && !off.link.decide_on_loss);
+  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote);
 }
 
 TEST(a_core_with_a_relay_card_says_it_runs_without_the_loss_rules) {

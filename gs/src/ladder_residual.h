@@ -23,6 +23,8 @@ struct ResidualCounts {
 // (SwDecoder::syms_abandoned_stale) -- attribution is preserved, it just
 // lives on the symbol side now.
 ResidualCounts residual_counts(const mabur::UepDecoder& dec, int sid, bool cur);
+// The same on one layer's counters, wherever they come from.
+ResidualCounts residual_counts(const mabur::UepDecoder::LayerStats& s, bool cur);
 
 // Both layers summed. Observability only (sideport, ctl log, player OSD):
 // "how much video did not survive FEC", base and enh together.
