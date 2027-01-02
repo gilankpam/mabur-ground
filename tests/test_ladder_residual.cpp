@@ -82,7 +82,7 @@ TEST(reorder_completion_is_not_residual_loss) {
     dec.add_body(body[static_cast<size_t>(i)].data(),
                  body[static_cast<size_t>(i)].size(), now);
 
-  const auto rc = maburgs::ladder_residual_counts(dec);
+  const auto rc = maburgs::residual_counts(dec, 0, /*cur=*/true);
   CHECK(rc.expected > 0);
   CHECK(rc.arrived == rc.expected);
 }
@@ -108,7 +108,7 @@ TEST(dropped_unit_is_residual_loss) {
     dec.add_body(bodies[0].body.data(), bodies[0].body.size(), now);
   }
 
-  const auto rc = maburgs::ladder_residual_counts(dec);
+  const auto rc = maburgs::residual_counts(dec, 0, /*cur=*/true);
   CHECK(rc.expected > 0);
   CHECK(rc.arrived < rc.expected);
 }
@@ -147,34 +147,6 @@ TEST(retx_filled_symbol_is_still_residual_loss) {
   const auto rc = maburgs::residual_counts(dec, 0, /*cur=*/false);
   CHECK(rc.expected > rc.arrived);      // the retx-filled seq counts as not arrived
   CHECK(dec.stats(0).syms_retx >= 1);
-}
-
-// The pooled observability view is exactly the two layers summed -- the
-// sideport/OSD number must not silently be base-only, nor double-count.
-TEST(pooled_residual_counts_sum_both_layers) {
-  auto layers = one_symbol_layers();
-  UepEncoder enc(layers);
-  UepDecoder dec(layers);
-  std::mt19937 rng(11);
-  uint64_t now = 1000;
-
-  for (uint32_t i = 0; i < 20; ++i) {
-    for (int s = 0; s < 2; ++s) {
-      auto unit = make_unit_for(s, i, 64, rng);
-      auto bodies = enc.add_frame(s, unit.data(), unit.size(), now);
-      REQUIRE(!bodies.empty());
-      dec.add_body(bodies[0].body.data(), bodies[0].body.size(), now);
-    }
-    now += 5;
-  }
-
-  const auto base = maburgs::residual_counts(dec, 0, /*cur=*/false);
-  const auto enh = maburgs::residual_counts(dec, 1, /*cur=*/false);
-  const auto pooled = maburgs::residual_counts_pooled(dec, /*cur=*/false);
-  CHECK(base.expected > 0);
-  CHECK(enh.expected > 0);
-  CHECK(pooled.expected == base.expected + enh.expected);
-  CHECK(pooled.arrived == base.arrived + enh.arrived);
 }
 
 // An idle layer reads fully delivered, not 0% -- the old packet-level

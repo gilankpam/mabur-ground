@@ -10,6 +10,7 @@ namespace maburgs {
 void FrameStream::push_fragment(uint8_t sid, const uint8_t* pkt, size_t len,
                                 uint64_t now_ms, const FragArrival& arr) {
   if (!pkt || len < 6) { ++bad_frags_; return; }
+  last_push_ms_ = now_ms;
   // Stall watchdog: frames have been arriving for stall_reset_ms with nothing
   // emitted — the emit cursor is wedged above the incoming id64 space (e.g. a
   // producer restart whose discont signal never landed). A receiver must not
@@ -146,13 +147,11 @@ void FrameStream::try_emit(uint64_t now_ms) {
         // Gap of whole frames before head. Skip only when the gap frame is
         // stale (timeout) or the pipeline has run ahead (lookahead). The
         // missing frame's sid is unknowable, so wait the slower stream out.
-        const bool enh_gap = cfg_.enh_skip_ms && gap_is_enhance(*head);
-        bool stale = now_ms >= head->first_ms +
-                                   (enh_gap && !ledger_ ? std::min(cfg_.enh_skip_ms, gap_ms_max())
-                                                        : gap_ms_max());
-        // Every frame sent before head is settled: the missing enhance
-        // frames can no longer arrive.
-        if (enh_gap && ledger_ && head->have_seq_at_max &&
+        const bool enh_gap = ledger_ && gap_is_enhance(*head);
+        bool stale = now_ms >= head->first_ms + gap_ms_max();
+        // Every frame sent before head is settled: the missing frames can no
+        // longer arrive, but for a base frame somebody asks to be sent again.
+        if (ledger_ && (enh_gap || !resend_wait_) && head->have_seq_at_max &&
             ledger_->settled_before(head->sid, head->seq_at_max))
           stale = true;
         if (lone(*head)) {
@@ -223,13 +222,19 @@ void FrameStream::try_emit(uint64_t now_ms) {
     if (head->emitted_upto == head->count) { finish(*head, true); continue; }
     // Mid-frame gap: give repairs the frame's gap timeout to fill it;
     // force-advance if the stream has run lookahead frames ahead.
-    bool stale = now_ms >= head->last_progress_ms + frame_gap_ms(*head);
+    const bool known = ledger_ && head->sid <= 1 && head->have_seq_at_max;
+    // A frame that can still heal has packets to come, its repairs last: it
+    // is timed against the last fragment of any frame, so only a link gone
+    // quiet gives it up.
+    const bool heal = known && ledger_->may_heal(head->sid, head->seq_at_max);
+    bool stale = now_ms >= (heal ? std::max(head->last_progress_ms, last_push_ms_)
+                                 : head->last_progress_ms) + frame_gap_ms(*head);
     bool ahead = max_known >= head->id64 + static_cast<uint64_t>(cfg_.lookahead);
-    const bool skip =
-        cfg_.enh_skip_ms && head->sid == 1 &&
-        (ledger_ ? head->have_seq_at_max && ledger_->dead(1, head->seq_at_max)
-                 : overtaken(*head, now_ms));
-    if (skip && !stale && !ahead) ++enh_skipped_;
+    // The loss record says this frame cannot heal: give it up now, unless it
+    // is a base frame a re-send may still fill.
+    const bool skip = known && (head->sid == 1 || !resend_wait_) &&
+                      ledger_->dead(head->sid, head->seq_at_max);
+    if (skip && head->sid == 1 && !stale && !ahead) ++enh_skipped_;
     if (stale || ahead || skip) { finish(*head, false); continue; }
     return;
   }
@@ -248,16 +253,6 @@ bool FrameStream::lone(const Slot& s) const {
         (t.id64 > s.id64 ? t.id64 - s.id64 : s.id64 - t.id64) <= la)
       return false;
   return true;
-}
-
-bool FrameStream::overtaken(const Slot& s, uint64_t now_ms) const {
-  for (const auto& [k, t] : slots_) {
-    // A later enhance frame may still lack its header; its fseq orders it.
-    const bool later = t.have_hdr ? t.id64 > s.id64
-                                  : t.sid == s.sid && static_cast<int16_t>(t.fseq - s.fseq) > 0;
-    if (later && now_ms >= t.first_ms + cfg_.enh_skip_ms) return true;
-  }
-  return false;
 }
 
 bool FrameStream::gap_is_enhance(const Slot& head) const {
@@ -289,7 +284,7 @@ void FrameStream::finish(Slot& s, bool complete) {
   if (s.sid == 0 && !complete) ++base_lost_;
   if (s.sid == 0 && complete && s.nacked) ++base_nack_saved_;
   // A salvaged picture is still a usable reference; a truncated one is not.
-  if (cfg_.enh_skip_ms && s.sid == 1 && !complete && !s.lat.slice.salvaged) enh_broken_ = true;
+  if (ledger_ && s.sid == 1 && !complete && !s.lat.slice.salvaged) enh_broken_ = true;
   if (s.sid <= 1) { have_fseq_[s.sid] = true; last_fseq_[s.sid] = s.fseq; }
   next_emit_id64_ = s.id64 + 1;
   stall_armed_ = false;

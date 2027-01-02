@@ -20,9 +20,8 @@ const char* to_string(CtlReason r) {
     case CtlReason::Starved: return "starved";
     case CtlReason::Timeout: return "timeout";
     case CtlReason::Promote: return "promote";
-    case CtlReason::S3Residual: return "s3_residual";
-    case CtlReason::S3Util: return "s3_util";
-    case CtlReason::Fade: return "fade";
+    case CtlReason::EnhResidual: return "enh_residual";
+    case CtlReason::EnhUtil: return "enh_util";
     case CtlReason::PromoteProbed: return "promote_probed";
     case CtlReason::HopRestore: return "hop_restore";
     case CtlReason::LadderSwap: return "ladder_swap";
@@ -46,6 +45,7 @@ LadderController::LadderController(LadderCfg cfg)
   assert(!cfg_.ladder.empty());
   fail_count_.assign(cfg_.ladder.size(), 0);
   penalty_until_.assign(cfg_.ladder.size(), -1e18);
+  mark_mcs_ = cfg_.ladder[0].mcs;
 }
 
 double LadderController::budget_base() const {
@@ -67,21 +67,24 @@ double LadderController::probe_util_threshold() const {
   return cfg_.probe.max_util < 0 ? cfg_.down_util : cfg_.probe.max_util;
 }
 
-double LadderController::s3_util_threshold() const {
-  return cfg_.s3_down_util < 0 ? cfg_.down_util : cfg_.s3_down_util;
+double LadderController::enh_util_threshold() const {
+  return cfg_.enh_down_util < 0 ? cfg_.down_util : cfg_.enh_down_util;
 }
 
-// An s3 window only carries information when it actually saw traffic: the
+// An enh window only carries information when it actually saw traffic: the
 // enhancement layer is shed under load, so "0 missing of 3 expected" says
 // nothing about the candidate MCS.
-bool LadderController::s3_usable(const LinkHealth& h) const {
-  return h.s3_valid &&
-         h.s3_expected_syms >= block_limits().s3_min_syms;
+bool LadderController::enh_usable(const LinkHealth& h) const {
+  return h.enh_valid &&
+         h.enh_expected_syms >= block_limits().enh_min_syms;
 }
 
 void LadderController::mark_transition(double now_ms) {
-  s3_blank_until_ms_ = now_ms + cfg_.s3_settle_ms;
-  s3_util_start_ms_ = -1.0;
+  const int mcs = cfg_.ladder[static_cast<std::size_t>(idx_)].mcs;
+  const bool by_rate = cfg_.exact_attrib && mcs != mark_mcs_;
+  mark_mcs_ = mcs;
+  enh_blank_until_ms_ = now_ms + (by_rate ? 0 : cfg_.enh_settle_ms);
+  enh_util_start_ms_ = -1.0;
   // The new rung's probe has measured nothing yet: drop the streak and the
   // last-sample stamp, and log the NoInfo edge so the ctl log shows the gap
   // rather than an inherited verdict from the rung the link just left. The
@@ -242,7 +245,7 @@ int LadderController::probation_ms_left(double now_ms) const {
 }
 
 // Check order (a contract; the block numbers below follow it):
-//   starved -> s1 residual -> fade -> s3 residual -> s1 util -> s3 util ->
+//   starved -> base residual -> fade -> enh residual -> base util -> enh util ->
 //   clean/probe-gated promote.
 // The probe verdict is not a check: it is scored once, up front, and only
 // the promote block consults it.
@@ -254,11 +257,11 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
   snr_now_ = h.rf_snr_db;
   evm_now_ = h.rf_evm_db;
 
-  // No sample has measured s3 yet this tick, so nothing may be reported for
-  // it. Cleared here rather than in block 5a so the promise util3() makes —
+  // No sample has measured enh yet this tick, so nothing may be reported for
+  // it. Cleared here rather than in block 5a so the promise util_enh() makes —
   // never a persisted stale value — also holds on the paths that early-return
   // before 5a ever runs (starved, and !sample_valid).
-  u3_ = 0.0;
+  u_enh_ = 0.0;
 
   // 1. Starvation forces the failsafe rung regardless of anything else.
   // Deliberately does NOT stamp last_feedback_ms_ (see the sample_valid gate
@@ -289,7 +292,7 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
 
   // 2. No data this window -> no decision, and — critically — no feedback
   // stamp. update() is called on every RCF slot regardless of whether the
-  // S1 window produced a real sample; stamping last_feedback_ms_ here would
+  // base window produced a real sample; stamping last_feedback_ms_ here would
   // let a stream of sample_valid=false health (with video still arriving)
   // suppress on_tick()'s blind-side timeout forever, holding an aggressive
   // rung on zero real measurements (reviewer finding). Only a
@@ -301,21 +304,11 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
   // the link is on right now, not to whatever a demote below steps us to.
   measured_rung_ = idx_;
 
-  // Part B EWMA feed. Kept HERE, above every decision block, and not next to
-  // the trigger in 4b: the residual demote in block 4 returns early, which is
-  // exactly the loss phase of a fade, and a feed that only happens on ticks
-  // that reach 4b freezes fade_drssi/fade_dsnr (sideport link.ctl.fade, the
-  // ctl-log S line) through the episodes this feature will be tuned from —
-  // then applies the whole multi-second gap as one dt step (review
-  // finding). Nothing between here and 4b reads the EWMAs, so the decision
-  // ordering contract in 4b is untouched.
-  //
-  // The starved and !sample_valid paths above still do not feed. Both withhold
-  // every decision, both usually carry NaN labels anyway (the per-window RF
-  // staleness gate NaNs them when no card measured s1), and feed()'s alphas
-  // are dt-derived, so skipping a run of ticks and applying the next sample
-  // with the larger dt is the same continuous-time EWMA answer.
-  //
+  // The RSSI/SNR delta labels. Fed HERE, above every decision block: the
+  // residual demote below returns early, which is exactly the loss phase of
+  // a fade, and a feed after it would freeze the labels through the episodes
+  // they are logged for. The starved and !sample_valid paths above do not
+  // feed: the alphas are dt-derived, so the next sample catches up.
   if (!std::isnan(h.rf_rssi_dbm)) fade_rssi_.feed(h.rf_rssi_dbm, now_ms);
   if (!std::isnan(h.rf_snr_db)) fade_snr_.feed(h.rf_snr_db, now_ms);
 
@@ -329,13 +322,13 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
   update_probe_gate(h, now_ms);
 
   // Observe-only rung statistics: gated on the same
-  // post-transition blank as s3 decisions — FEC re-key artifacts must not
+  // post-transition blank as enh decisions — FEC re-key artifacts must not
   // be attributed to the new rung (up to ~200 ms of pre-transition symbols
   // can outlive the blanking; see docs/link-adaptation.md "Demote inputs and transition handling"). Fed BEFORE
   // the decision blocks so the sample that triggers a demote still lands
   // on the rung it actually measured.
-  if (now_ms >= s3_blank_until_ms_ && now_ms >= blank_store_until_ms_) {
-    store_.observe_s1(idx_, u_, h.residual_loss > 0.0, now_ms);
+  if (now_ms >= enh_blank_until_ms_ && now_ms >= blank_store_until_ms_) {
+    store_.observe_base(idx_, u_, h.residual_loss > 0.0, now_ms);
     if (!std::isnan(h.rf_evm_db))
       store_.observe_evm(idx_, h.rf_evm_db, now_ms);
   }
@@ -362,73 +355,21 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
     return true;
   }
 
-  // 4b. Part B: predictive fade demote. Both signals must drop together,
-  // sustained continuously — a window where either condition fails OR either
-  // signal is NaN breaks the run (errs toward not demoting). Latched to
-  // exactly one rung per fade EVENT; the regime (Part A) carries the cascade
-  // from there on measured pressure, at the shortened in-regime confirms.
-  // Never books probation-fail or penalty: this is rung-independent RF
-  // evidence, not proof the rung was marginal.
-  // Ordering is a contract: after block 4 (residual wins the tick) and
-  // before 5a (fade beats the confirm-window tiers). The EWMA feed itself
-  // lives above block 4 — see the comment there.
-  if (cfg_.fade.predict) {
-    const bool measurable =
-        !std::isnan(h.rf_rssi_dbm) && !std::isnan(h.rf_snr_db) &&
-        fade_rssi_.has && fade_snr_.has;
-    const bool over = measurable && fade_rssi_.delta() >= cfg_.fade.rssi_db &&
-                      fade_snr_.delta() >= cfg_.fade.snr_db;
-    // OBSERVED recovery — both deltas measurably back under threshold — is the
-    // only thing that re-arms the latch, and it is deliberately NOT the !over
-    // branch below. !over is also true on a NaN tick, and absence of evidence
-    // is not evidence of recovery: one telemetry gap mid-fade (the
-    // staleness gate NaNs these labels on purpose) would release the brake and
-    // let the same ongoing fade fire a second demote trigger_ms later.
-    // Breaking the pre-fire sustain run on !over errs toward NOT demoting;
-    // clearing the post-fire latch there would invert that conservatism.
-    if (measurable && fade_rssi_.delta() < cfg_.fade.rssi_db &&
-        fade_snr_.delta() < cfg_.fade.snr_db) {
-      fade_latched_ = false;
-    }
-    if (!over) {
-      fade_trig_start_ms_ = -1.0;
-    } else {
-      if (fade_trig_start_ms_ < 0.0) fade_trig_start_ms_ = now_ms;
-      if (!fade_latched_ && idx_ > 0 && idx_ >= cfg_.fade.min_rung &&
-          now_ms - fade_trig_start_ms_ >= cfg_.fade.trigger_ms &&
-          now_ms - last_change_ms_ >= cfg_.min_between_changes_ms) {
-        const int from = idx_;
-        probation_active_ = false;  // cleared, but NO probation-fail booked
-        idx_ = from - 1;
-        last_down_ms_ = now_ms;
-        last_change_ms_ = now_ms;
-        reset_windows();
-        mark_transition(now_ms);
-        fade_until_ms_ = now_ms + cfg_.fade.hold_ms;  // enter the regime
-        ++counters_.demotes_fade;
-        set_event(now_ms, from, idx_, CtlReason::Fade, u_, snr_now_);
-        fade_trig_start_ms_ = -1.0;
-        fade_latched_ = true;  // one fire per fade event
-        return true;
-      }
-    }
-  }
-
-  // 5a. s3 steady-state measurement and early warning: s3's smaller FEC
-  // budget exhausts before s1's, so confirmed s3 residual/util pressure
+  // 5a. enh steady-state measurement and early warning: enh's smaller FEC
+  // budget exhausts before base's, so confirmed enh residual/util pressure
   // demotes without waiting for the base layer to degrade. Suspended
   // inside the post-transition blanking window (FEC
   // re-key artifacts read as loss). The probe stream is its own sid and does
   // not disturb this reading any more, so there is nothing else to suspend
   // it for.
   //
-  // The measurement is computed once here so BOTH s3 checks see the same
-  // number, and it is left at the 0 stamped at update() entry whenever s3 is
-  // not measurable this window: a persisted last-good value would make util3()
-  // (sideport link.ctl.u3) report a frozen stale reading after s3 goes quiet.
-  const bool s3_live = s3_usable(h) && now_ms >= s3_blank_until_ms_;
+  // The measurement is computed once here so BOTH enh checks see the same
+  // number, and it is left at the 0 stamped at update() entry whenever enh is
+  // not measurable this window: a persisted last-good value would make util_enh()
+  // (sideport link.ctl.util_enh) report a frozen stale reading after enh goes quiet.
+  const bool enh_live = enh_usable(h) && now_ms >= enh_blank_until_ms_;
 
-  // Continuity gate. The s3 util confirm window below is an elapsed-time test
+  // Continuity gate. The enh util confirm window below is an elapsed-time test
   // against a start stamp, which only means "sustained" while the
   // measurement is unbroken. A stamp that survives a gap measures wall clock
   // instead: one bad window, 800 ms of nothing, one more bad window would
@@ -438,35 +379,35 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
   // demoting, which is the right way to be wrong for an early-warning signal
   // on the expendable layer.
   //
-  // This check is what covers the gaps the !s3_live branch below cannot see:
+  // This check is what covers the gaps the !enh_live branch below cannot see:
   // update() early-returns above on a starved or invalid sample and never
   // reaches this block at all.
-  if (now_ms - s3_last_live_ms_ > cfg_.s3_settle_ms) {
-    s3_util_start_ms_ = -1.0;
+  if (now_ms - enh_last_live_ms_ > cfg_.enh_settle_ms) {
+    enh_util_start_ms_ = -1.0;
   }
 
-  if (!s3_live) {
-    // u3_ stays at the 0 stamped at entry, and an unmeasurable window is a
+  if (!enh_live) {
+    // u_enh_ stays at the 0 stamped at entry, and an unmeasurable window is a
     // discontinuity in its own right: break the run.
-    s3_util_start_ms_ = -1.0;
+    enh_util_start_ms_ = -1.0;
   } else {
-    s3_last_live_ms_ = now_ms;
-    // A ladder entry whose enh overhead is zero has no s3 budget at all; any
+    enh_last_live_ms_ = now_ms;
+    // A ladder entry whose enh overhead is zero has no enh budget at all; any
     // loss there is infinite utilization rather than a division by zero.
-    // With same-rate fixed pairs, s3 rides sid 1's own literal
+    // With same-rate fixed pairs, enh rides sid 1's own literal
     // overhead_enh, not sid 0's — budget3_for() is gone, this is
     // budget_enh_for() directly.
-    const double b3 = budget_enh_for(idx_);
-    u3_ = b3 > 0.0 ? h.s3_pre_fec_loss / b3
-                   : (h.s3_pre_fec_loss > 0.0 ? 1e9 : 0.0);
+    const double b_enh = budget_enh_for(idx_);
+    u_enh_ = b_enh > 0.0 ? h.enh_pre_fec_loss / b_enh
+                   : (h.enh_pre_fec_loss > 0.0 ? 1e9 : 0.0);
     if (now_ms >= blank_store_until_ms_)
-      store_.observe_s3(idx_, u3_, h.s3_residual_loss > 0.0, now_ms);
+      store_.observe_enh(idx_, u_enh_, h.enh_residual_loss > 0.0, now_ms);
   }
 
-  // Same bookkeeping as the s1 util/probation demotes above, deliberately —
+  // Same bookkeeping as the base util/probation demotes above, deliberately —
   // only the reason and the counter differ. set_event()'s u argument carries
-  // u3 for s3 events.
-  auto s3_demote_now = [&](CtlReason reason, uint64_t& counter) {
+  // u_enh for enh events.
+  auto enh_demote_now = [&](CtlReason reason, uint64_t& counter) {
     const int from = idx_;
     if (probation_active_ && idx_ == probation_rung_) {
       ++counters_.probation_fails;
@@ -480,27 +421,27 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
     mark_transition(now_ms);
     ++counter;
     fade_until_ms_ = now_ms + cfg_.fade.hold_ms;
-    set_event(now_ms, from, idx_, reason, u3_, snr_now_);
+    set_event(now_ms, from, idx_, reason, u_enh_, snr_now_);
   };
 
-  // s3 residual (post-FEC abandonment) demotes IMMEDIATELY, like s1's, and
+  // enh residual (post-FEC abandonment) demotes IMMEDIATELY, like base's, and
   // like it is exempt from min_between_changes_ms. It needs no confirm
   // window even though a single abandoned window could look like a
-  // normal shed/blip -- a shed window carries no s3 traffic at all, so
-  // s3_live is false and no s3 decision runs. What actually needed the
+  // normal shed/blip -- a shed window carries no enh traffic at all, so
+  // enh_live is false and no enh decision runs. What actually needed the
   // window was transition debris, and attribution removes that from the
   // input outright: the watermark is in symbol-sequence space
   // (sw_decoder.h), exact and permanent, not a settling heuristic. Checked
-  // BEFORE the s1 util block so that when both ripen on the same tick the
-  // event reason attributes to s3.
+  // BEFORE the base util block so that when both ripen on the same tick the
+  // event reason attributes to enh.
   //
-  // Deliberately still lives in block 5a rather than beside the s1 residual
-  // block (block 4) above: this check needs s3_live, computed in the 5a
+  // Deliberately still lives in block 5a rather than beside the base residual
+  // block (block 4) above: this check needs enh_live, computed in the 5a
   // preamble, so hoisting it means hoisting that whole preamble too, and
   // staying here keeps this check's position relative to the 4b fade
   // trigger unchanged from before the branch. Do not "fix" this into 4.
-  if (cfg_.s3_demote && s3_live && h.s3_residual_loss > 0.0 && idx_ > 0) {
-    s3_demote_now(CtlReason::S3Residual, counters_.demotes_s3_residual);
+  if (cfg_.enh_demote && enh_live && h.enh_residual_loss > 0.0 && idx_ > 0) {
+    enh_demote_now(CtlReason::EnhResidual, counters_.demotes_enh_residual);
     return true;
   }
 
@@ -541,21 +482,21 @@ bool LadderController::update(const LinkHealth& h, double now_ms) {
     confirm_start_ms_ = -1.0;
   }
 
-  // 5b. s3 utilization pressure, on the same confirm_ms window as s1's. Ranked
-  // after the s1 util block (and, like it, uses u3_ computed in 5a above) so a
-  // tick where both layers are over threshold still attributes to s1's own
-  // reason; s3 leads only on the residual signal in 5a.
-  if (cfg_.s3_demote && s3_live) {
-    if (u3_ > s3_util_threshold()) {
-      if (s3_util_start_ms_ < 0.0) s3_util_start_ms_ = now_ms;
+  // 5b. enh utilization pressure, on the same confirm_ms window as base's. Ranked
+  // after the base util block (and, like it, uses u_enh_ computed in 5a above) so a
+  // tick where both layers are over threshold still attributes to base's own
+  // reason; enh leads only on the residual signal in 5a.
+  if (cfg_.enh_demote && enh_live) {
+    if (u_enh_ > enh_util_threshold()) {
+      if (enh_util_start_ms_ < 0.0) enh_util_start_ms_ = now_ms;
       if (idx_ > 0 &&
-          now_ms - s3_util_start_ms_ >= eff_s3_util_confirm_ms(now_ms) &&
+          now_ms - enh_util_start_ms_ >= eff_enh_util_confirm_ms(now_ms) &&
           now_ms - last_change_ms_ >= cfg_.min_between_changes_ms) {
-        s3_demote_now(CtlReason::S3Util, counters_.demotes_s3_util);
+        enh_demote_now(CtlReason::EnhUtil, counters_.demotes_enh_util);
         return true;
       }
     } else {
-      s3_util_start_ms_ = -1.0;
+      enh_util_start_ms_ = -1.0;
     }
   }
 

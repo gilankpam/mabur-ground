@@ -20,7 +20,7 @@ namespace maburgs {
 // The trade is detection lag: a lost symbol is booked only once the horizon
 // passes it (BlockLimits::seq_horizon, 128 packets), where the packet
 // measure fired on the next forward gap. The ENH layer's demote path has
-// always accepted exactly this (see s3_resid_cur in gs/src/link_health.cpp).
+// always accepted exactly this (see enh_resid_cur in gs/src/link_health.cpp).
 //
 // BASE only, deliberately: the packet measure pooled sid 0 and sid 1, a
 // leftover from the 4-stream era when sid 0/1/2 were all base layers (see
@@ -37,7 +37,10 @@ namespace maburgs {
 // transition gap is a handful of symbols).
 ResidualCounts residual_counts(const mabur::UepDecoder& dec, int sid,
                                bool cur) {
-  const auto s = dec.stats(sid);
+  return residual_counts(dec.stats(sid), cur);
+}
+
+ResidualCounts residual_counts(const mabur::UepDecoder::LayerStats& s, bool cur) {
   const uint64_t abandoned =
       (cur ? s.syms_abandoned - s.syms_abandoned_stale : s.syms_abandoned) +
       s.syms_retx;
@@ -45,21 +48,10 @@ ResidualCounts residual_counts(const mabur::UepDecoder& dec, int sid,
   return ResidualCounts{expected - abandoned, expected};
 }
 
-ResidualCounts residual_counts_pooled(const mabur::UepDecoder& dec, bool cur) {
-  const auto base = residual_counts(dec, 0, cur);
-  const auto enh = residual_counts(dec, 1, cur);
-  return ResidualCounts{base.arrived + enh.arrived,
-                        base.expected + enh.expected};
-}
-
 int delivery_pct(ResidualCounts rc) {
   if (rc.expected == 0) return 100;  // idle layer is not a 0%-delivered layer
   const uint64_t pct = rc.arrived * 100 / rc.expected;
   return static_cast<int>(pct > 100 ? 100 : pct);
-}
-
-ResidualCounts ladder_residual_counts(const mabur::UepDecoder& dec) {
-  return residual_counts(dec, 0, /*cur=*/true);
 }
 
 }  // namespace maburgs

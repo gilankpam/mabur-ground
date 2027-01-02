@@ -95,7 +95,7 @@ Doc rules:
 | the Meta Quest 2/3/3S APK (`quest/`), MaburXR OpenXR passthrough + FPV Focus mode, hand poke/pinch, controller rays, Android `usb_fd`, `GsEngine`/`Spotter` hosting, what the Quest does not do | `docs/quest-gs.md` |
 | the Orange Pi Zero 2W GS (H618): the v4l2req decoder (V4l2ReqBackend, libav v4l2request → Cedrus), MABUR_PLAYER_DECODER, build stage 7, what the board cannot do | `docs/opi-zero2w.md` |
 | the CPE510 relay card (mabur-relay protocol v4, maburgs RemoteCard + radio.relays, web GS relay mode, relay TX, interference sweep/hop on a relay) | `docs/cpe510-relay.md` |
-| ladder rungs, promote/demote, s3 probes, fade, attribution, RCF drain, the drone's encoder verbs + IDR pacing, the disarmed low-power mode | `../mabur/docs/link-adaptation.md` |
+| ladder rungs, promote/demote, fade, attribution, RCF drain, the drone's encoder verbs + IDR pacing, the disarmed low-power mode | `../mabur/docs/link-adaptation.md` |
 | the GS image build (`firmware/`: boards, packages, `build.sh`), snapshots / test builds / releases, the version and pin rules, `tools/release.py` | `docs/releases.md` |
 | flashing and upgrading a GS image, `gs-upgrade`, the CONFIG partition, factory reset, gadget mode | `docs/gs-image.md` |
 | the GS install script, where things live on the Radxa / OPi / CPE510, the GS image p1 swap | `docs/deploy.md` |

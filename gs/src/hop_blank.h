@@ -4,7 +4,7 @@
 
 #include "hop_controller.h"
 #include "hop_verdict.h"
-#include "s1_loss.h"
+#include "loss_window.h"
 
 namespace maburgs {
 
@@ -72,14 +72,14 @@ inline std::optional<double> hop_store_blank_until(const VerdictOut& vo, bool re
 }
 
 // Pure: when the hop verdict's own link-loss window (a 500 ms trailing
-// S1LossWindow, ChannelCore::s1_hop_loss_) must be blanked. At Confirm -- the
+// LossWindow, ChannelCore::base_hop_loss_) must be blanked. At Confirm -- the
 // instant the link lands on the new channel -- plus the same settle as the
 // store blank, so the verify that follows is judged on loss measured on the
 // channel it is verifying. Unblanked, the first eligible verify window still
 // carried the jam on the old channel and the hop's own retune gap: 128 read
 // 50.9 % loss with zero foreign frames and failed (bench, GS session
 // 0207), which sent the retry back into the jam. The verdict gets
-// its own window rather than blanking s1_loss, which also feeds the
+// its own window rather than blanking base_loss, which also feeds the
 // sideport/ctl-log/OSD loss gauge the pilot reads. Every other action keeps
 // the link where it was (Order/OneCardRetune: the confirm has not happened;
 // Withdraw: the trailing card never left op), so it blanks nothing.
@@ -94,7 +94,7 @@ inline std::optional<double> hop_verdict_loss_blank_until(const HopAction& act, 
 // jam often shows there first; a base-only reading stays clean while the
 // ladder sinks. A layer whose window is not valid (blanked after a landing,
 // or a rung without an enhancement stream) contributes nothing.
-inline double hop_verdict_link_loss(S1LossWindow::Sample base, S1LossWindow::Sample enh) {
+inline double hop_verdict_link_loss(LossWindow::Sample base, LossWindow::Sample enh) {
   double loss = 0.0;
   if (base.valid) loss = std::max(loss, base.loss);
   if (enh.valid) loss = std::max(loss, enh.loss);

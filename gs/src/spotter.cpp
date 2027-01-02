@@ -12,7 +12,8 @@ namespace maburgs {
 Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
                  std::vector<maburgs::LinkCard*> cards, EngineIo io, Opts opts)
     : io_(std::move(io)),
-      lha_(LinkHealthCfg{}),
+      // The loss rule in effect, as rx_ gets it below (which logs it).
+      lha_(LinkHealthCfg{1, {}, loss_rules_for(cfg, cards, nullptr).link.exact_loss}),
       rx_(loss_rules_for(cfg, cards, io_.on_log), 1, {/*session_gate=*/false, opts.adaptive_gap, /*arrival_meta=*/true},
           {[this](const mabur::framewire::FrameHdr& h, uint8_t sid, uint8_t /*nslices: the engine hands out whole AUs, no streamed decode*/) {
              cur_ = Au{};
@@ -43,6 +44,9 @@ Spotter::Spotter(const maburgs::Config& cfg, uint8_t start_ch, int width,
   // width: it drives no ladder, so it needs no MCS (the readout comes off
   // the air, air_mcs_), and the drone's applied-op echo has left Telem.
   op_.bw = width;
+  // No commanded rate (255 to the loss record): no frame is counted as sent
+  // before a change of rate, whatever rate it was heard at.
+  op_.mcs = -1;
   if (!cards_.empty()) {
     SpotterFollowCfg fc;
     fc.channels = cfg.radio.channels;

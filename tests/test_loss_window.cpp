@@ -1,6 +1,6 @@
 #include <cmath>
 
-#include "s1_loss.h"
+#include "loss_window.h"
 #include "mtest.h"
 
 using namespace maburgs;
@@ -17,7 +17,7 @@ bool approx_eq(double a, double b, double eps = 1e-6) {
 TEST(constant_rate_with_deficit) {
   // Feed monotonic counters at a constant rate with 3% deficit.
   // Expected = arrival rate * (1 / 0.97) to get 3% loss.
-  S1LossWindow lw(500);  // 500 ms window
+  LossWindow lw(500);  // 500 ms window
 
   double t = 0;
   uint64_t expected = 0;
@@ -39,7 +39,7 @@ TEST(constant_rate_with_deficit) {
 }
 
 TEST(zero_traffic_invalid) {
-  S1LossWindow lw(500);
+  LossWindow lw(500);
 
   // Add entries with zero deltas (same counters)
   lw.add(0, 0, 0);
@@ -52,7 +52,7 @@ TEST(zero_traffic_invalid) {
 }
 
 TEST(counter_reset_flushes_window) {
-  S1LossWindow lw(500);
+  LossWindow lw(500);
 
   double t = 0;
   uint64_t expected = 0;
@@ -104,7 +104,7 @@ TEST(counter_reset_flushes_window) {
 }
 
 TEST(old_entries_age_out) {
-  S1LossWindow lw(500);  // 500 ms window
+  LossWindow lw(500);  // 500 ms window
 
   double t = 0;
   uint64_t expected = 0;
@@ -139,7 +139,7 @@ TEST(old_entries_age_out) {
 }
 
 TEST(arrived_greater_than_expected_clamps_to_zero) {
-  S1LossWindow lw(500);
+  LossWindow lw(500);
 
   double t = 0;
 
@@ -158,7 +158,7 @@ TEST(arrived_greater_than_expected_clamps_to_zero) {
 TEST(single_add_then_sample_is_valid) {
   // After a single add() with positive delta from zero baseline,
   // sample() should be valid with correct loss.
-  S1LossWindow lw(500);
+  LossWindow lw(500);
 
   double t = 0;
   // First add: 100 expected, 97 arrived (3% loss)
@@ -172,7 +172,7 @@ TEST(single_add_then_sample_is_valid) {
 TEST(reset_with_nondegen_loss) {
   // Critical test: after a reset followed by real loss,
   // sample() must report that loss once valid (not 0% or garbage).
-  S1LossWindow lw(500);
+  LossWindow lw(500);
 
   double t = 0;
   uint64_t expected = 0;
@@ -216,7 +216,7 @@ TEST(reset_with_nondegen_loss) {
 TEST(long_run_deque_pruning) {
   // After many adds spanning >> window_ms, window_.size() stays bounded.
   // Loss reflects only the recent interval.
-  S1LossWindow lw(100);  // 100 ms window for faster pruning
+  LossWindow lw(100);  // 100 ms window for faster pruning
 
   double t = 0;
   uint64_t expected = 0;
@@ -252,12 +252,12 @@ TEST(long_run_deque_pruning) {
 
 // blank_until(): the flight ctl-0160 cascade fix. One residual
 // event stayed >0 in this window across a rung transition (nothing cleared
-// it), and block 4 demotes on >0 every tick — so every s1 residual event
+// it), and block 4 demotes on >0 every tick — so every base residual event
 // walked the ladder to rung 0 at 50 ms/rung. The window must forget
 // pre-transition accumulation AND swallow deltas booked during the settle
 // period (the ~80 ms abandonment-horizon lag books old-rung loss late).
 TEST(blank_clears_accumulated_loss) {
-  S1LossWindow lw(500);
+  LossWindow lw(500);
   lw.add(0, 0, 0.0);        // baseline
   lw.add(100, 60, 100.0);   // 40% loss event, would demote for 500 ms
   auto before = lw.sample(150.0);
@@ -272,7 +272,7 @@ TEST(blank_clears_accumulated_loss) {
 }
 
 TEST(adds_during_blank_are_baseline_only) {
-  S1LossWindow lw(500);
+  LossWindow lw(500);
   lw.add(0, 0, 0.0);
   lw.add(100, 60, 100.0);   // loss at old rung
   lw.blank_until(300.0);    // transition at t=100, settle until t=300
@@ -286,7 +286,7 @@ TEST(adds_during_blank_are_baseline_only) {
 }
 
 TEST(loss_after_blank_expiry_books_normally) {
-  S1LossWindow lw(500);
+  LossWindow lw(500);
   lw.add(0, 0, 0.0);
   lw.add(100, 60, 100.0);
   lw.blank_until(300.0);
@@ -304,7 +304,7 @@ TEST(loss_after_blank_expiry_books_normally) {
 }
 
 TEST(expected_in_window_counts_window_only) {
-  maburgs::S1LossWindow w(500);
+  maburgs::LossWindow w(500);
   w.add(0, 0, 0.0);          // baseline
   w.add(100, 90, 100.0);     // 100 expected in-window
   w.add(250, 240, 400.0);    // 150 more
@@ -315,7 +315,7 @@ TEST(expected_in_window_counts_window_only) {
 TEST(adds_at_one_timestamp_share_an_entry) {
   // The core loop turns several times per millisecond of its clock; the
   // window must not grow with the turn rate, and must read the same.
-  S1LossWindow lw(500);
+  LossWindow lw(500);
   lw.add(0, 0, 0.0);
   uint64_t exp = 0, arr = 0;
   for (int ms = 1; ms <= 100; ++ms)

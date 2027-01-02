@@ -67,7 +67,6 @@ struct LoopActuator : mabur::Actuator {
   void apply_op(const mabur::AppliedOp&) override {}
   void send_control(const std::vector<uint8_t>& b) override { controls.push_back(b); }
   bool set_bitrate_kbps(int) override { return true; }
-  bool set_roi_qp(int) override { return true; }
   bool set_fps(int) override { return true; }
   void request_idr() override {}
   uint8_t ch = 0;  // the last channel the agent moved to
@@ -89,9 +88,6 @@ mabur::Config drone_cfg() {
   cfg.encoder.airtime_budget = 0.65;
   cfg.encoder.bitrate_min_kbps = 1000;
   cfg.encoder.bitrate_max_kbps = 20000;
-  cfg.encoder.roi_threshold_kbps = 3000;
-  cfg.encoder.roi_qp_low = 8;
-  cfg.encoder.roi_qp_normal = 0;
   cfg.radio.channels = {136, 149, 161};
   cfg.venc.core.fps = 60;
   cfg.msp.enable = true;
@@ -278,7 +274,7 @@ struct Rig {
   maburgs::Config cfg = [this] {
     maburgs::Config c = gs_config();
     if (!pinned_arg) c.radio.pin.reset();
-    c.link.enh_lost_demote = c.link.decide_on_loss = fast_demote_arg;
+    c.link.enh_lost_demote = fast_demote_arg;
     c.link.exact_loss = exact_arg;
     return c;
   }();
@@ -866,10 +862,10 @@ TEST(drone_restart_drops_the_half_frame_and_relinks) {
   CHECK(r.link_sessions == 2);  // link_up and the new drone
 }
 
-// The hop verdict's recovered count (scan.log V rows) is in 332 B blocks: one
-// repaired packet counts as 4.
-TEST(hop_verdict_counts_recovered_in_small_blocks) {
-  Rig r;
+// The hop verdict's loss (scan.log V rows) is the loss record's with
+// link.exact_loss: a lossy stretch shows there as lossy windows.
+TEST(hop_verdict_loss_is_the_loss_records) {
+  Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
   std::string scan_log;
   {
     ScratchLogs l(MABUR_TEST_SCRATCH_DIR, r.core.ctl_header());
@@ -879,17 +875,17 @@ TEST(hop_verdict_counts_recovered_in_small_blocks) {
     r.feed_video(120, /*drop_every=*/7);
     r.logs = {};
   }
+  REQUIRE(r.core.ledger().lost_packets() > 0);
   std::ifstream f(scan_log);
-  int with_repairs = 0;
+  int lossy = 0;
   for (std::string line; std::getline(f, line);) {
     std::istringstream in(line);
-    std::string kind, t, verdict, evidence, ref, loss;
-    unsigned recovered = 0;
-    if (!(in >> kind >> t >> verdict >> evidence >> ref >> loss >> recovered) || kind != "V") continue;
-    CHECK(recovered % 4 == 0);
-    with_repairs += recovered > 0 ? 1 : 0;
+    std::string kind, t, verdict, evidence, ref;
+    double loss = 0;
+    if (!(in >> kind >> t >> verdict >> evidence >> ref >> loss) || kind != "V") continue;
+    lossy += loss > 3.0 ? 1 : 0;
   }
-  CHECK(with_repairs > 0);
+  CHECK(lossy > 0);
 }
 
 // A drone silent for longer than link_lost_ms (a maburd restart): the link
@@ -1151,7 +1147,7 @@ TEST(nack_looks_back_64_packets) {
 // events.log is what a flight is analysed from: the air's MCS, what each tick
 // did to base and enhance frames, and every NACK with its outcome.
 TEST(event_rows_cover_a_lossy_stretch) {
-  Rig r(0, 2, true, /*fast_demote=*/true);
+  Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
   r.link_up();
   r.feed_video(120, /*drop_every=*/2);
   // That only ever holes the base: now every other enhance body is lost.
@@ -1187,7 +1183,19 @@ TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
   int dead = 0;
   for (const auto& e : r.events) dead += e[0] == 'X';
   CHECK(dead == 0);
-  r.feed_video(120, /*drop_every=*/2);
+  // One base frame keeps only its first packet: dead, on a link that is
+  // otherwise clean, so the loss stays under the level that stops re-sends.
+  const uint64_t t0 = r.clk.now_us();
+  int kept = 0;
+  for (auto m : gen_bodies(60, 10, 0, 4800)) {
+    const bool base = mabur::sw::peek_sid(m.body.data(), m.body.size()) == 0;
+    if (base && (m.mono_us == 200'000 || m.mono_us == 210'000) && kept++ > 0) continue;
+    m.mono_us += t0;
+    m.rx_channel = r.card(0).channel();
+    r.video.push_back(std::move(m));
+  }
+  while (!r.video.empty()) r.step();
+  r.run_ms(200);
   CHECK(!nacks_on(r).empty());
   for (const auto& e : r.events) dead += e[0] == 'X';
   CHECK(dead > 0);
@@ -1195,20 +1203,40 @@ TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
   CHECK(r.core.ledger().lost_packets() > 0);
 }
 
+// A loss level that steps the ladder down also stops the re-send requests.
+// The level is a ratio read over at least 100 packets, so the first lost
+// frames are still asked for; once it is known, nothing more is.
+TEST(exact_loss_stops_resend_requests_on_a_drowning_link) {
+  Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
+  r.link_up();
+  const uint64_t t0 = r.clk.now_us();
+  for (auto m : gen_bodies(120, 10, /*drop_every=*/2, 4800)) {
+    m.mono_us += t0;
+    m.rx_channel = r.card(0).channel();
+    r.video.push_back(std::move(m));
+  }
+  const std::size_t half = r.video.size() / 2;
+  std::size_t asked_by_half = 0;
+  while (!r.video.empty()) {
+    r.step();
+    if (r.video.size() == half) asked_by_half = nacks_on(r).size();
+  }
+  r.run_ms(200);
+  CHECK(nacks_on(r).size() == asked_by_half);
+  CHECK(r.core.ledger().dead_count(0) > 0);
+}
+
 // A relay hands its packets over later than the loss record waits: whatever
 // the settings say, a core with a relay card runs without the loss rules.
 TEST(a_relay_card_puts_the_loss_rules_out_of_effect) {
   maburgs::Config c = gs_config();
-  c.link.exact_loss = c.link.enh_lost_demote = c.link.decide_on_loss = true;
-  c.video.enh_skip_ms = 8;
+  c.link.exact_loss = c.link.enh_lost_demote = true;
   FakeCard usb, relay;
   relay.relay = true;
   const auto kept = maburgs::loss_rules_for(c, {&usb, &usb});
-  CHECK(kept.link.exact_loss && kept.link.enh_lost_demote && kept.link.decide_on_loss);
-  CHECK(kept.video.enh_skip_ms == 8);
+  CHECK(kept.link.exact_loss && kept.link.enh_lost_demote);
   const auto off = maburgs::loss_rules_for(c, {&usb, &relay});
-  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote && !off.link.decide_on_loss);
-  CHECK(off.video.enh_skip_ms == 0);
+  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote);
 }
 
 TEST(a_core_with_a_relay_card_says_it_runs_without_the_loss_rules) {
@@ -1219,7 +1247,6 @@ TEST(a_core_with_a_relay_card_says_it_runs_without_the_loss_rules) {
   };
   Rig with(0, 2, true, /*fast_demote=*/true, /*exact=*/true, /*relay=*/true);
   CHECK(!with.core.config().link.exact_loss);
-  CHECK(with.core.config().video.enh_skip_ms == 0);
   CHECK(says(with) == 1);
   Rig without(0, 2, true, true, true);
   CHECK(without.core.config().link.exact_loss);

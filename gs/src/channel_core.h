@@ -103,7 +103,7 @@
 #include "mabur/link_key.h"
 #include "mabur/rc_proto.h"
 #include "relay_sweep_map.h"
-#include "s1_loss.h"
+#include "loss_window.h"
 #include "stats_exporter.h"
 #include "window_sampler.h"
 #include "vrx_controller.h"
@@ -145,6 +145,9 @@ struct ChannelCoreCfg {
   uint8_t start_ch = 0;        // the pin, else the remembered member, else channels[0]
   int n_usb = 0;               // USB cards come first in the roster
   double leak_per_frame = 1.0; // bench row 7 pins this (docs/channel-select.md)
+  // The verdict's loss comes from the loss record (link.exact_loss as it is
+  // in effect: off with a relay card), not the decoder's arrival counters.
+  bool exact_loss = false;
   // false = no threads: tick() runs one scout step itself; the in-flight
   // body runs only through run_inflight_step() (tests; deterministic with
   // an injected clock).
@@ -406,8 +409,8 @@ class ChannelCore {
   // The verdict's own pre-FEC loss windows, one per video layer (base =
   // decoder stream 0, enhancement = stream 1); the verdict reads the worse
   // (hop_verdict_link_loss).
-  S1LossWindow s1_hop_loss_;
-  S1LossWindow enh_hop_loss_;
+  LossWindow base_hop_loss_;
+  LossWindow enh_hop_loss_;
 
   // ---- per-card bookkeeping (core thread) ----
   std::vector<uint8_t> cur_ch_;
@@ -449,7 +452,6 @@ class ChannelCore {
 
   // ---- hop state ----
   int hop_lead_latched_ = -1;
-  uint64_t recovered_prev_window_ = 0;
   bool hop_was_active_ = false;
   CalMoveEdgeHold cal_move_hold_;
   Verdict last_verdict_ = Verdict::Healthy;

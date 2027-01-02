@@ -69,6 +69,7 @@ GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<Li
             ccfg.start_ch = start_ch;
             ccfg.n_usb = n_usb;
             ccfg.leak_per_frame = 1.0;   // bench row 7 pins this (docs/channel-select.md)
+            ccfg.exact_loss = cfg.link.exact_loss;
             ccfg.store_name = opts.store_name;
             ccfg.threaded = opts.threaded;
             return ccfg;
@@ -101,6 +102,7 @@ GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<Li
                            "falling back to auto-select",
                            cfg.radio.tx_card, n_cards));
   rx.set_log(host.log, opts.gaplog);
+  fstream.set_resend_wait(nack_on);
   agg.set_rc_sink([this](uint8_t card, const std::vector<uint8_t>& f, uint64_t us) {
     rc_sink(card, f, us);
   });
@@ -232,7 +234,7 @@ void GsCore::emit_rung_lines(double t_ms) {
         rs.last_sample_ms < 0 ? -1.0 : (t_ms - rs.last_sample_ms) / 1000.0;
     const double sd = rs.evm_n ? std::sqrt(rs.evm_var_db2)
                                : std::numeric_limits<double>::quiet_NaN();
-    logs.ctl->rung(t_ms, i, rs.u.v, rs.resid.v, rs.u3.v, rs.s3_resid.v,
+    logs.ctl->rung(t_ms, i, rs.u.v, rs.resid.v, rs.u_enh.v, rs.enh_resid.v,
                     rs.evm_db, sd, rs.u.n, age_s, rs.probe_u.v,
                     rs.probe_u.n);
   }
@@ -350,7 +352,9 @@ void GsCore::set_static(const maburgs::Config& c) {
 }
 
 void GsCore::replace_ladder(const maburgs::Config& c) {
-  chan.replace_ladder(c.link.ladder_cfg, static_cast<double>(host.now_ms()));
+  maburgs::LadderCfg ladder = c.link.ladder_cfg;
+  ladder.exact_attrib = cfg.link.exact_loss;
+  chan.replace_ladder(ladder, static_cast<double>(host.now_ms()));
   if (logs.ctl) logs.ctl->header(ctl_header());
   // The new controller starts with no probe edge and no penalty: re-arm
   // their change-detect so the swap writes no phantom P/N line. Its rung
@@ -369,6 +373,7 @@ void GsCore::set_nack(bool on) {
     nack_interval_t0 = 0;
   }
   nack_on = on;
+  fstream.set_resend_wait(on);
 }
 
 void GsCore::set_width(uint8_t w) {
@@ -582,9 +587,13 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
       nack.clear();
     } else {
       mabur::NackInputs ni;
+      // What to ask for: with the loss record, the packets its dead frames
+      // are short of, however far back in the frame they are; without it,
+      // the decoder's holes among the newest packets.
       ni.missing = [&] {
-        return agg.decoder().missing_sources(
-            0, maburgs::block_limits().nack_lookback);
+        return cfg.link.exact_loss
+                   ? agg.ledger().wanted(0)
+                   : agg.decoder().missing_sources(0, maburgs::block_limits().nack_lookback);
       };
       ni.state = [&](uint32_t s) { return agg.decoder().source_state(0, s); };
       // The tail trigger maps fragment k of the newest frame to wire seq
@@ -837,14 +846,15 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
     }
   const uint64_t enh_lost_now = cfg.link.exact_loss ? dead_cur[1] : fstream.enh_lost();
   const bool new_enh = cfg.link.enh_lost_demote && enh_lost_now != enh_lost_seen;
-  if (new_enh) last_health.s3_residual_loss = std::max(last_health.s3_residual_loss, 1e-3);
+  if (new_enh) last_health.enh_residual_loss = std::max(last_health.enh_residual_loss, 1e-3);
   // One early decision per loss: the windows hold a loss long after it is new.
   bool new_base = last_health.residual_loss > 0.0 && !base_loss_seen;
   if (cfg.link.exact_loss && dead_cur[0] != base_dead_seen) {
     last_health.residual_loss = std::max(last_health.residual_loss, 1e-3);
     new_base = true;
   }
-  if (cfg.link.decide_on_loss) last_health.decide_now = new_enh || new_base;
+  // Exact loss is decided on at once, not at the next feedback period.
+  if (cfg.link.exact_loss) last_health.decide_now = new_enh || new_base;
   log_event_counters(drained_ms);
   const maburgs::LinkHealth& health = last_health;
   // Loss episodes (fec.log): drained every tick whether or not the log is
@@ -991,8 +1001,8 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
     // count, so a post-mortem can tell "clean probe" from "no probe data".
     const auto pg = vrx.ctl().probe_gate(now_ms);
     logs.ctl->sample(now_ms, c.measured_rung(), c.util(), health.rf_snr_db,
-                      lha.residual().value_or(0.0), c.util3(),
-                      health.s3_residual_loss, health.rf_evm_db,
+                      lha.residual().value_or(0.0), c.util_enh(),
+                      health.enh_residual_loss, health.rf_evm_db,
                       lha.residual_cur().value_or(0.0), c.fade_drssi(),
                       c.fade_dsnr(), health.rf_rssi_dbm, pg.rung,
                       (pg.state == maburgs::ProbeGateState::Clean ||
@@ -1060,7 +1070,7 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                                 static_cast<unsigned long long>(fstream.frames_dropped()),
                                 static_cast<unsigned long long>(fstream.bad_fragments()),
                                 static_cast<unsigned long long>(fstream.stall_resets()));
-    if (cfg.video.enh_skip_ms > 0)
+    if (cfg.link.exact_loss)
       stats_line += maburgs::strf(" enhskip[skip/group]=%llu/%llu",
                                   static_cast<unsigned long long>(fstream.enh_skipped()),
                                   static_cast<unsigned long long>(fstream.enh_group_dropped()));
@@ -1249,12 +1259,11 @@ void GsCore::fill_stats(StatsInput& sin, uint64_t drained_ms) {
     ci.last_event_u = e.u;
     ci.last_event_snr_db = e.snr_db;
     ci.last_event_evm_db = e.evm_db;
-    ci.util3 = c.util3();
+    ci.util_enh = c.util_enh();
     ci.promotes_probed = cnt.promotes_probed;
     ci.probe_holds = cnt.probe_holds;
-    ci.demotes_s3_residual = cnt.demotes_s3_residual;
-    ci.demotes_s3_util = cnt.demotes_s3_util;
-    ci.demotes_fade = cnt.demotes_fade;
+    ci.demotes_enh_residual = cnt.demotes_enh_residual;
+    ci.demotes_enh_util = cnt.demotes_enh_util;
     ci.fade_active = c.fade_active(now_ms);
     ci.fade_drssi = c.fade_drssi();
     ci.fade_dsnr = c.fade_dsnr();
@@ -1268,8 +1277,8 @@ void GsCore::fill_stats(StatsInput& sin, uint64_t drained_ms) {
       rg.ov_enh = lad.ladder[ri].overhead_enh;
       rg.u = rs.u.v;
       rg.resid = rs.resid.v;
-      rg.u3 = rs.u3.v;
-      rg.resid3 = rs.s3_resid.v;
+      rg.u_enh = rs.u_enh.v;
+      rg.resid_enh = rs.enh_resid.v;
       rg.evm_db = rs.evm_db;
       rg.evm_sd_db = rs.evm_n
                           ? std::sqrt(rs.evm_var_db2)

@@ -53,15 +53,7 @@ struct VerdictCardIn {
 
 struct VerdictLinkIn {
   double pre_fec_loss = 0;   // 0..1 over the window
-  uint32_t recovered = 0;    // hop_recovered()
 };
-
-// A window's FEC-recovered count from the decoder's totals, each packet
-// counting 4: the unit hop.verdict.recovered_min is set in. A total below the previous one is a new
-// decoder's: no reading for the window.
-inline uint32_t hop_recovered(uint64_t now, uint64_t prev) {
-  return now < prev ? 0 : static_cast<uint32_t>((now - prev) * 4);
-}
 
 struct VerdictOut {
   Verdict v = Verdict::Healthy;
@@ -138,13 +130,10 @@ class HopVerdict {
  private:
   HopCfg cfg_;
   BusyCfg busy_;
-  // trailing reference (5 s = 5000 / window_ms samples): link recovered mean.
-  std::deque<double> rec_hist_;
   bool frozen_ = false;
   double prev_ms_ = 0;
   bool have_prev_ = false;
   bool seen_blocked_ = false;   // a first_blocked edge in the current frozen episode
-  double ref_rec_ = 0;
   int ref_rung_ = -1;
   int healthy_streak_ = 0;
   // Consecutive `blocked` windows with a usable busy reading. A window

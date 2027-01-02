@@ -490,7 +490,7 @@ struct OpJam {
   }
 };
 // Detection in this rig is NHM occupancy only (the detect route needs a
-// loss window, and pre_fec_loss/recovered stay 0 here): `interfered` needs
+// loss window, and pre_fec_loss stays 0 here): `interfered` needs
 // the op blocked for hop.verdict.occupied_windows consecutive windows with
 // a busy reading. The windows a blocked op needs on top of the old
 // three-window trigger shape.
@@ -499,7 +499,7 @@ static int occ_lead(const Rig& g) { return g.cfg.hop.verdict.occupied_windows - 
 // still decodes some of the drone's frames; the window fill gives a card
 // that decoded nothing no busy reading at all (its own airtime cannot be
 // told from what the air carried), so every jammed window below decodes.
-// The body misroutes (not a packet, not RC): no FEC loss, no recovered symbols.
+// The body misroutes (not a packet, not RC): no FEC loss.
 static mabur::node::RxBody junk_body(uint8_t card, uint16_t seq);
 static void decode_one(Rig& g) {
   if (g.seq_next.size() < g.cards.size()) g.seq_next.resize(g.cards.size(), 100);
@@ -510,7 +510,7 @@ static void decode_one(Rig& g) {
 // Interfered verdict windows: the op jammed (OpJam: every NHM sample above
 // busy_dbm on every usable card), foreign frames added alongside as
 // context only -- the verdict does not read them. This rig's Aggregator never
-// decodes a real body, so pre_fec_loss/recovered stay 0: the only route to
+// decodes a real body, so pre_fec_loss stays 0: the only route to
 // `impaired` here is occupancy. The first window arms NHM (no reading yet);
 // the occupied_windows-th blocked window after it is the first `impaired`
 // window (and also the first `interfered`, since occupancy is both at

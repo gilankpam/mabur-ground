@@ -425,7 +425,7 @@ TEST(pinned_link_reads_pre_fec_loss_from_link_level) {
   CHECK(*s.post_loss_pct > 0.39 && *s.post_loss_pct < 0.41);
 }
 
-// A null link-level gauge (no valid s1 window this poll) must stay an empty
+// A null link-level gauge (no valid base window this poll) must stay an empty
 // optional and render as the em-dash, never as a real 0.0% loss.
 TEST(null_pre_fec_loss_stays_empty_not_zero) {
   const char* j = R"({"v":1,"link":{"ctl":null,"pre_fec_loss":null}})";

@@ -10,9 +10,9 @@ namespace maburgs {
 // totals; emits windowed loss. expected/arrived semantics: expected =
 // symbols the seq framing says should have arrived; arrived = symbols
 // actually received (pre-repair).
-class S1LossWindow {
+class LossWindow {
  public:
-  explicit S1LossWindow(int window_ms = 500)
+  explicit LossWindow(int window_ms = 500)
       : window_ms_(window_ms),
         prev_expected_(0),
         prev_arrived_(0),
@@ -84,7 +84,9 @@ class S1LossWindow {
     double loss;
   };
 
-  Sample sample(double now_ms) const {
+  // min_expected: a window holding fewer packets is read as if the missing
+  // ones had arrived, so one lost packet of a handful is not a large ratio.
+  Sample sample(double now_ms, uint64_t min_expected = 0) const {
     // Prune entries outside the window: older than window_ms AND in the future.
     const double cutoff_time = now_ms - window_ms_;
 
@@ -109,14 +111,15 @@ class S1LossWindow {
     // Compute loss and clamp to [0, 1].
     // Cast to double first to avoid uint64_t underflow when arrived > expected.
     double loss_val =
-        (static_cast<double>(total_expected) - static_cast<double>(total_arrived)) / total_expected;
+        (static_cast<double>(total_expected) - static_cast<double>(total_arrived)) /
+        static_cast<double>(std::max(total_expected, min_expected));
     loss_val = std::max(0.0, std::min(1.0, loss_val));
 
     return {true, loss_val};
   }
 
   // Sum of d_expected over entries in [now_ms - window_ms, now_ms].
-  // Used for the s3 availability floor (BlockLimits::s3_min_syms).
+  // Used for the enh availability floor (BlockLimits::enh_min_syms).
   uint64_t expected_in_window(double now_ms) const {
     const double cutoff_time = now_ms - window_ms_;
     uint64_t total = 0;

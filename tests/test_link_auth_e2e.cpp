@@ -20,7 +20,6 @@ struct LoopActuator : Actuator {
   void apply_op(const AppliedOp& op) override { applied.push_back(op); }
   void send_control(const std::vector<uint8_t>& b) override { controls.push_back(b); }
   bool set_bitrate_kbps(int) override { return true; }
-  bool set_roi_qp(int) override { return true; }
   bool set_fps(int) override { return true; }
   void request_idr() override {}
   void retune(uint8_t ch, const char*) override { retunes.push_back(ch); }
@@ -38,9 +37,6 @@ static Config drone_cfg(const LinkKey& k) {
   cfg.encoder.airtime_budget = 0.65;
   cfg.encoder.bitrate_min_kbps = 1000;
   cfg.encoder.bitrate_max_kbps = 20000;
-  cfg.encoder.roi_threshold_kbps = 3000;
-  cfg.encoder.roi_qp_low = 8;
-  cfg.encoder.roi_qp_normal = 0;
   cfg.radio.channels = {136, 149, 161};
   cfg.venc.core.fps = 60;
   cfg.msp.enable = true;

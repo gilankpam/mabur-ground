@@ -11,6 +11,7 @@ void FrameLedger::reset() {
   aged_ = kNone;
   have_ = false;
   new_dead_.clear();
+  end_[0] = end_[1] = End{};
   ++resets_;
 }
 
@@ -117,8 +118,15 @@ void FrameLedger::scan() {
     }
     const int total = f->n + f->r;
     const int end = cursor_.first < limit.first ? total : std::min(total, limit.second);
+    Counts& c = counts_[f->sid & 1];
+    const bool was = old(f->mcs);
     for (int k = cursor_.second; k < end; ++k) {
-      if (f->got[static_cast<size_t>(k)]) continue;
+      const bool got = f->got[static_cast<size_t>(k)];
+      ++c.pkts;
+      c.pkts_got += got;
+      c.pkts_old += was;
+      c.pkts_got_old += was && got;
+      if (got) continue;
       f->lost[static_cast<size_t>(k)] = true;
       ++lost_n_;
     }
@@ -129,9 +137,52 @@ void FrameLedger::scan() {
       // Only a host that runs the exact-loss rule takes these.
       if (new_dead_.size() < kMaxNewDead) new_dead_.push_back({f->sid, f->first_seq, f->n, f->id, f->mcs});
     }
-    if (cursor_.first < limit.first) cursor_ = {cursor_.first + 1, 0};
+    if (cursor_.first < limit.first) { close(*f); cursor_ = {cursor_.first + 1, 0}; }
     else { cursor_.second = std::max(cursor_.second, end); break; }
   }
+}
+
+// Every packet of f is settled: book its sources, and the sources of the
+// frames of its layer no card heard any packet of since the last one.
+void FrameLedger::close(const Frame& f) {
+  Counts& c = counts_[f.sid & 1];
+  End& e = end_[f.sid & 1];
+  const uint32_t gap = e.have ? f.first_seq - e.seq : 0;
+  if (gap > 0 && gap <= 4 * kMaxPkts) {
+    // Sent at the earlier frame's rate or at this one's: the earlier one's is
+    // named, so a frame lost across a step down is not the new rung's loss.
+    const bool was = old(e.mcs);
+    c.pkts += gap;
+    c.pkts_old += was ? gap : 0;
+    c.src += gap;
+    c.src_lost += gap;
+    c.src_lost_old += was ? gap : 0;
+    ++dead_n_[f.sid & 1];
+    if (new_dead_.size() < kMaxNewDead)
+      new_dead_.push_back({f.sid, e.seq, static_cast<uint8_t>(std::min<uint32_t>(gap, 255)),
+                           f.id - 1, e.mcs});
+  }
+  e = {true, f.first_seq + f.n, f.mcs};
+  c.src += f.n;
+  if (f.dead && f.got_n < f.n) {
+    int lost = 0;
+    for (int k = 0; k < f.n; ++k) lost += !f.got[static_cast<size_t>(k)];
+    c.src_lost += static_cast<uint64_t>(lost);
+    if (old(f.mcs)) c.src_lost_old += static_cast<uint64_t>(lost);
+  }
+}
+
+// How many packets a dead frame is asked for. Any n of the frame's packets
+// rebuild it, and its repairs make up for as many lost ones: it is short by
+// the packets lost beyond that. The rest of the frame may still be on its
+// way and counts as coming.
+//
+// A re-send crosses the same link at the same rate, so the ask carries the
+// frame's own protection: (n + r) / n packets for each one it is short of.
+// Asking for the bare shortfall needs every re-sent packet to arrive.
+int FrameLedger::want(const Frame& f) {
+  const int short_by = static_cast<int>((f.lost & ~f.got).count()) - f.r;
+  return (short_by * (f.n + f.r) + f.n - 1) / f.n;
 }
 
 int FrameLedger::verdict(uint8_t sid, uint32_t seq) const {
@@ -150,20 +201,45 @@ int FrameLedger::verdict(uint8_t sid, uint32_t seq) const {
   if (!f->dead || f->got_n >= f->n) return 0;
   const size_t place = seq - f->first_seq;
   if (!f->lost[place] || f->got[place]) return 0;
-  // Any n of the frame's packets rebuild it, and its repairs make up for as
-  // many lost ones: it is short by the packets lost beyond that. The rest of
-  // the frame may still be on its way and counts as coming.
-  //
-  // A re-send crosses the same link at the same rate, so the ask carries the
-  // frame's own protection: (n + r) / n packets for each one it is short of,
-  // the earliest lost sources. Asking for the bare shortfall needs every
-  // re-sent packet to arrive.
+  // The earliest lost sources are the ones asked for.
   const auto gone = f->lost & ~f->got;
-  const int short_by = static_cast<int>(gone.count()) - f->r;
-  const int want = (short_by * (f->n + f->r) + f->n - 1) / f->n;
   int before = 0;
   for (size_t k = 0; k < place; ++k) before += gone[k];
-  return before < want ? 1 : 0;
+  return before < want(*f) ? 1 : 0;
+}
+
+std::vector<uint32_t> FrameLedger::wanted(uint8_t sid) const {
+  std::vector<uint32_t> out;
+  const Frame* prev = nullptr;
+  for (const auto& f : frames_) {
+    if (f.sid != sid) continue;
+    // The sources of frames no card heard, once the frame after them is settled.
+    const uint32_t gap = prev ? f.first_seq - (prev->first_seq + prev->n) : 0;
+    if (gap > 0 && gap <= 4 * kMaxPkts && cursor_.first >= static_cast<int64_t>(f.id))
+      for (uint32_t k = 0; k < gap; ++k) out.push_back(prev->first_seq + prev->n + k);
+    prev = &f;
+    if (!f.dead || f.got_n >= f.n) continue;
+    const auto gone = f.lost & ~f.got;
+    const int w = want(f);
+    for (int k = 0, taken = 0; k < f.n && taken < w; ++k)
+      if (gone[static_cast<size_t>(k)]) {
+        out.push_back(f.first_seq + static_cast<uint32_t>(k));
+        ++taken;
+      }
+  }
+  return out;
+}
+
+bool FrameLedger::may_heal(uint8_t sid, uint32_t seq) const {
+  const Frame* f = find_seq(sid, seq);
+  return f && !f->dead && f->got_n < f->n &&
+         cursor_ < Pos{static_cast<int64_t>(f->id), f->n + f->r};
+}
+
+std::optional<uint32_t> FrameLedger::oldest_seq(uint8_t sid) const {
+  for (const auto& f : frames_)
+    if (f.sid == sid) return f.first_seq;
+  return std::nullopt;
 }
 
 bool FrameLedger::dead(uint8_t sid, uint32_t seq) const {

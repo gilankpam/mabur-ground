@@ -17,7 +17,7 @@ only what the code emits now.
 ## The stats sideport
 
 maburgs pushes one JSON datagram (schema `v: 1`) per `[stats] interval_ms`
-(code default 500, shipped bundle 200) to every `[[stats.out]]` entry. The
+(200) to every `[[stats.out]]` entry. The
 bundle fans out to `127.0.0.1:8300` (maburtop, ad-hoc capture) and
 `127.0.0.1:8302` (maburplay's `osd.gs.port`). `[stats] enable` gates the UDP
 sinks only: the same snapshot is written to `flight.jsonl` whenever the
@@ -87,6 +87,13 @@ player's GS OSD (:8302), `tools/flightreport.py` (over `flight.jsonl`).
   fresh relocate that landed on the same channel it was already watching.
 
 #### Pre-FEC loss is late, not lost
+
+With `link.exact_loss` (the default) `link.pre_fec_loss` and
+`link.ctl.pre_fec_loss` come from the loss record: every packet the send
+order has settled, repairs included, and the share no card delivered,
+booked within a millisecond of the next packet heard. `streams[*].arr_*`
+are still the decoder's own counters described below. The rest of this
+section is the path without `link.exact_loss` (a relay card).
 
 `link.pre_fec_loss` — the OSD's LOSS row — is the ArrivalTracker's
 "booked missing at the settle line" fraction with BOTH video layers pooled
@@ -568,18 +575,18 @@ One sideport snapshot per `stats.interval_ms`, written straight from
 `StatsExporter` (no UDP round-trip). No format marker; the datagram's `v`
 and `seq` are the self-description.
 
-### `ctl.log` (`ctllog 13`)
+### `ctl.log` (`ctllog 14`)
 
 The adaptive-link record, written also in static-pin mode. Header
-`ctllog 13 <header_info>` (the ladder with per-rung width, thresholds), then
+`ctllog 14 <header_info>` (the ladder with per-rung width, thresholds), then
 compact lines — formats locked in `gs/src/ctl_log.h`. A live ladder swap
-(`set link.ladder` on 8402) writes another `ctllog 13 <header_info>` line
+(`set link.ladder` on 8402) writes another `ctllog 14 <header_info>` line
 in the same file; the rows after it index the new ladder, and the next
 `E` line is the swap's rung re-entry, reason `ladder_swap`. Back to
 adaptive from a live static pin is a re-entry too, reason `unpin` (its
 `from` is the rung the ladder held before the pin):
 
-- `S` — dwell sample every `debug_log.ctl_period_ms`: rung, util `u`/`u3`
+- `S` — dwell sample every `debug_log.ctl_period_ms`: rung, util `u`/`u_enh`
   (arrival-booked pre-FEC loss), residuals, RF labels, fade deltas, and three
   trailing probe columns `probe_rung probe_u probe_n` (`-1 nan 0` when
   nothing is commanded). `probe_n` counts probe packets (FEC
@@ -604,8 +611,8 @@ since the held rung was entered (the last `E` line before the episode,
 either direction) — edges before that transition were measured under a
 different hold and never count — and a lossy edge is a false alarm unless
 the next `E` line is a demote within 10 s. The episode report also prints
-an "s3-settle-refire canary" (demotes landing 300–360 ms after an
-`s3_residual` demote, the debris double-step `transition_edge.h` removed;
+an "enh-settle-refire canary" (demotes landing 300–360 ms after an
+`enh_residual` demote, the debris double-step `transition_edge.h` removed;
 ~0 expected). Controller invariants behind these lines:
 [`docs/link-adaptation.md`](https://github.com/gilankpam/mabur/blob/master/docs/link-adaptation.md).
 
@@ -669,7 +676,9 @@ source symbols on one video layer that the channel never delivered directly
 arrival race), merged with any other such run within one repair window of
 it, since those compete for the same repairs. `SwDecoder` books it at
 horizon eviction — the only point where "never delivered" is final — so a
-row lands roughly a horizon after the loss. Header `feclog 3`, then
+row lands roughly a horizon after the loss: 128 packets, or with
+`link.exact_loss` when the frame leaves the loss record, 64 frames later
+(the same lag for `streams[*].abandoned`). Header `feclog 3`, then
 `<t_ms> <sid> <mcs> <bw> <ov> <first_seq> <span> <m> <rec> <rtx> <aband> <stale> <r> <w>`:
 drain tick (mono ms, ~10 ms coarse), video layer (0 base / 1 enh), the op
 MCS and width and that sid's commanded overhead at drain time (so a row
@@ -706,12 +715,12 @@ heal_ms distribution, and how many requests fall within 2 s of a ladder
 demote / a FEC episode) prints from it — on a bare `fec.log` argument and
 in session mode alike.
 
-### `events.log` (`eventlog 2`)
+### `events.log` (`eventlog 4`)
 
 The timeline of what a lost frame set off. The header names the settings in
-effect: `eventlog 2 enh_skip_ms=<n> enh_lost_demote=<0|1> decide_on_loss=<0|1>
-exact_loss=<0|1> feedback_ms=<n>` (all four loss rules read off with a relay
-card). Every row is a letter, the mono ms and its fields:
+effect: `eventlog 4 enh_lost_demote=<0|1> exact_loss=<0|1> feedback_ms=<n>`
+(the two loss rules read off with a relay card; `eventlog 3` headers also
+carried `decide_on_loss=<0|1>`, `eventlog 2` headers `enh_skip_ms=<n>`). Every row is a letter, the mono ms and its fields:
 
 | Row | Fields | When |
 |---|---|---|
@@ -737,7 +746,7 @@ header does not parse; `whole` is 1 when it parses and the symbol is complete.
 `window_len` and `repair_key` carry the frame fields
 ([`docs/rc-protocol.md`](https://github.com/gilankpam/mabur/blob/master/docs/rc-protocol.md)).
 
-### `scan.log` (`scanlog 8`)
+### `scan.log` (`scanlog 10`)
 
 The channel-selection record (`gs/src/scan_log.h`, formats locked there).
 Six record letters, one line each:
@@ -1445,7 +1454,7 @@ http://127.0.0.1:8301/venc'`:
 - `GET /snapshot.jpg` → a JPEG straight off the encoder's snapshot channel
   at `venc.snapshot_quality`. Answers 503 on a build without the venc core,
   500 on a capture failure — deliberately distinguishable.
-- `POST /venc/set?k=v`, whitelist `bitrate` / `qp_delta` / `roi_qp` /
+- `POST /venc/set?k=v`, whitelist `bitrate` / `qp_delta` /
   `max_ipprop` / `superframe_p_pct` / `min_iqp` / `max_iqp` / `fps` /
   `ov_base_pct` / `ov_enh_pct` (`max_ipprop`/`superframe_p_pct` are
   volatile encoder pokes, [`docs/airtime-model.md`](https://github.com/gilankpam/mabur/blob/master/docs/airtime-model.md) §3; `ov_*_pct` is a
@@ -1537,8 +1546,7 @@ famine, not ring depth, so the honest knob is `encoder.bitrate_max_kbps`.
 maburd detects it from the pts step between consecutive ring reads
 (`drone/src/frame_pipeline.h`, shed-immune: shedding happens downstream of
 the ring read) and prints the counts on the 5 s `frame_ring:` stderr line:
-`vanished=<base>/<enh> self_idr_refused=<n>`. They are not on the sideport.
-`self_idr_refused` counts base vanishes inside the IDR-adjacency guard; the
-self-IDR consumer is deliberately not wired (an earlier attempt amplified
-CPU overload into an IDR storm). Findings:
+`vanished=<base>/<enh>`. They are not on the sideport. The drone never asks
+itself for an IDR on a vanish (an earlier attempt amplified CPU overload
+into an IDR storm). Findings:
 [`docs/findings/2026-08-12-venc-ring-vanish.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-08-12-venc-ring-vanish.md).

@@ -764,7 +764,7 @@ def test_wall_report():
     assert m and 24.5 < float(m.group(1)) < 29.5
     # the 41.0 dB fail is an outlier (mcs6-hole signature), flagged not pooled:
     assert "outlier" in out
-    assert "s3_util" in out          # event summary includes new reasons
+    assert "enh_util" in out          # event summary includes new reasons
     assert "evm" in out              # DWELL and EVENTS now report EVM
 
     print("\n✓ Wall report test passed!")
@@ -772,7 +772,7 @@ def test_wall_report():
 
 def test_ctllog_pre_v7_note():
     """A ctllog older than v7 predates the airtime-balance-uep 4->2 stream
-    collapse: s3_residual/s3_util and u3/resid3/evm_db read the OLD 4-stream
+    collapse: enh_residual/enh_util and u_enh/resid_enh/evm_db read the OLD 4-stream
     layout there, not sid1/ENH -- the report must say so."""
     with tempfile.TemporaryDirectory() as tmp_dir:
         p = Path(tmp_dir) / "ctl-0001_x.log"
@@ -1209,21 +1209,21 @@ def test_false_fade_and_attribution_miss():
     assert misses[0]["t_ms"] == 20150.0
 
 
-def test_s3_settle_refire_canary():
-    # 5->4 s3_residual, then 4->3 at +303 ms = the debris re-fire; a later
+def test_enh_settle_refire_canary():
+    # 5->4 enh_residual, then 4->3 at +303 ms = the debris re-fire; a later
     # 3->2 at +2000 ms is a real second measurement and must not count, nor
     # a 150 ms follow-up whose predecessor is a plain residual.
     E = [
-        {"t_ms": 1000.0, "from": 5, "to": 4, "reason": "s3_residual"},
-        {"t_ms": 1303.0, "from": 4, "to": 3, "reason": "s3_residual"},
-        {"t_ms": 3303.0, "from": 3, "to": 2, "reason": "s3_residual"},
+        {"t_ms": 1000.0, "from": 5, "to": 4, "reason": "enh_residual"},
+        {"t_ms": 1303.0, "from": 4, "to": 3, "reason": "enh_residual"},
+        {"t_ms": 3303.0, "from": 3, "to": 2, "reason": "enh_residual"},
         {"t_ms": 9000.0, "from": 2, "to": 3, "reason": "promote_probed"},
         {"t_ms": 12000.0, "from": 3, "to": 2, "reason": "residual"},
         {"t_ms": 12150.0, "from": 2, "to": 1, "reason": "util"},
     ]
-    hits = flightreport.s3_settle_refires(E)
+    hits = flightreport.enh_settle_refires(E)
     assert [h["t_ms"] for h in hits] == [1303.0], hits
-    print("✓ s3 settle refire canary test passed!")
+    print("✓ enh settle refire canary test passed!")
 
 
 def test_find_episodes_gap_boundary_closes_run():
@@ -1862,6 +1862,27 @@ class HopReportTest(unittest.TestCase):
         self.assertIsNone(c1["nhm_busy"])
         self.assertEqual(c1["own_air"], 34.0)
 
+    def test_scanlog10_v_line_has_no_recovered_column(self):
+        """scanlog 10 drops `recovered` from the V head (6 fields, then the
+        9-field card blocks); a scanlog 9 row ahead of it keeps its value.
+        Revert (head fixed at 7): the scanlog 10 row is skipped as malformed."""
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "scan.log")
+        with open(p, "w") as f:
+            f.write("scanlog 9 channels=40,64 mode=auto dwell_ms=250\n")
+            f.write("V 1000.0 interfered 05 5 0.0 2 0 3 2 9 1 -55.0 30.0 45.0 35.0\n")
+            f.write("scanlog 10 channels=40,64 mode=auto dwell_ms=250\n")
+            f.write("V 2000.0 unknown 01 5 6.1 0 3 2 9 1 -55.0 30.0 45.0 35.0 "
+                    "1 1 0 4 0 -57.0 28.0 - 34.0\n")
+        s = flightreport.load_scanlog(p)
+        self.assertEqual(s["version"], 10)
+        v9, v10 = s["V"]
+        self.assertEqual(v9["recovered"], 2)
+        self.assertIsNone(v10["recovered"])
+        self.assertEqual(v10["link_loss_pct"], 6.1)
+        self.assertEqual(len(v10["cards"]), 2)
+        self.assertEqual(v10["cards"][1]["own_air"], 34.0)
+
     def test_rejoined_scanlog_8_then_9_tallies_each_row_under_its_own_marker(self):
         """A GS restart rejoins the session directory, so a deploy session
         holds scanlog 8 rows followed by scanlog 9 rows in one file. 0x04 is
@@ -2309,7 +2330,7 @@ class RefreshReportTest(unittest.TestCase):
             rr = flightreport.load_refresh_rows(p)
             self.assertEqual([r["reason"] for r in rr["I"]], ["hole", "hole", "dvr"])
             self.assertEqual(rr["H"][0]["heal_ms"], 428)
-            ctl_E = [{"t_ms": 1500.0, "from": 4, "to": 3, "reason": "s3_residual"}]
+            ctl_E = [{"t_ms": 1500.0, "from": 4, "to": 3, "reason": "enh_residual"}]
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 flightreport.print_refresh_report(rr, ctl_E=ctl_E, fec_rows=flightreport.load_feclog(p))
@@ -2599,7 +2620,7 @@ if __name__ == "__main__":
     test_find_episodes_clusters_and_first_reason()
     test_false_fade_and_attribution_miss()
     test_find_episodes_gap_boundary_closes_run()
-    test_s3_settle_refire_canary()
+    test_enh_settle_refire_canary()
     test_salvage_section_totals_and_per_rung()
     test_salvage_section_reads_a_recording_without_the_salvage_keys()
     test_salvage_section_reports_salvage_only_per_stream_and_rung()

@@ -82,7 +82,7 @@ struct CardTrack {
   // above REMAIN untouched (TxSelector + stderr consume them).
   std::array<ClassTrack, kNumRfClasses> cls{};
   // base+enh pooled RF track (scoped to the airtime-balance-uep split-rate
-  // ladder). The RF label source and the predictive fade trigger read THIS,
+  // ladder). The RF label source reads THIS,
   // not cls[S0]/cls[S1] alone. base and enh share one PHY rate (the rung
   // mcs, same-rate fixed pairs), and RSSI/SNR/EVM are channel properties
   // anyway, with TX power constant across MCS — so the two streams stay
@@ -134,6 +134,9 @@ class Aggregator {
 
   const CardTrack& card(int id) const { return cards_[static_cast<size_t>(id)]; }
   int n_cards() const { return static_cast<int>(cards_.size()); }
+  // On: the decoder keeps state back to the oldest frame on the loss record
+  // (FrameLedger::oldest_seq), not a fixed packet count behind the newest.
+  void set_ledger_floor(bool on) { ledger_floor_ = on; }
   FrameLedger& ledger() { return ledger_; }
   const FrameLedger& ledger() const { return ledger_; }
   mabur::UepDecoder& decoder() { return dec_; }
@@ -152,6 +155,7 @@ class Aggregator {
   std::function<void(const std::string&)> gaplog_;
   mabur::UepDecoder dec_;
   FrameLedger ledger_;
+  bool ledger_floor_ = false;
   uint64_t last_base_us_ = 0, last_enh_us_ = 0;
 #ifdef MABUR_LOSS_SIM
   LossSim loss_sim_;

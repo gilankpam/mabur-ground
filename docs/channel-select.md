@@ -684,8 +684,8 @@ the in-flight thread picks the reactive hop back up on its next tick.
 
 ## Observability
 
-- **`scan.log`** (`gs/src/scan_log.h`): marker `scanlog 8`. Header line:
-  `scanlog 8 channels=<c1,c2,...> mode=<auto|pinned> dwell_ms=<n>
+- **`scan.log`** (`gs/src/scan_log.h`): marker `scanlog 10`. Header line:
+  `scanlog 10 channels=<c1,c2,...> mode=<auto|pinned> dwell_ms=<n>
   min_rounds=<n> cards=<n>`. Record shapes are documented in
   `scan_log.h` ([`docs/bw40.md`](https://github.com/gilankpam/mabur/blob/master/docs/bw40.md),
   [`docs/findings/2026-09-25-nhm-airtime-spike.md`](https://github.com/gilankpam/mabur/blob/master/docs/findings/2026-09-25-nhm-airtime-spike.md) for the width and NHM
@@ -732,7 +732,7 @@ the in-flight thread picks the reactive hop back up on its next tick.
   /etc/maburgs.channel`; `maburd: retune <a> -> <b> (<reason>)`.
 - **`tools/maburtop.py`**: shows `scan.state` (including `moving`) and
   `scan.rounds` next to the channel, and `pin` while `scan.pinned`.
-- **`tools/flightreport.py`**: reads `scanlog` up to 8 (an `H` line's
+- **`tools/flightreport.py`**: reads `scanlog` up to 10 (an `H` line's
   reason as `reason`, `None` before 7); treats `relocate`
   (and the bench builds' `boot_order`) as a HOP-section order kind
   alongside `order`/`verify_fail`/`escape`; still parses `split_home` out

@@ -106,7 +106,6 @@ wall_margin_db    = 1.0
 shed_ms       = 25
 efficiency_20 = [0.93, 0.88, 0.84, 0.8, 0.76, 0.76, 0.78, 0.76]
 efficiency_40 = [0.77, 0.75, 0.75, 0.75, 0.74, 0.77, 0.76, 0.75]
-body_us       = 0
 )";
 constexpr double kFixtureEff20[8] = {0.93, 0.88, 0.84, 0.8, 0.76, 0.76, 0.78, 0.76};
 constexpr double kFixtureEff40[8] = {0.77, 0.75, 0.75, 0.75, 0.74, 0.77, 0.76, 0.75};

@@ -84,16 +84,15 @@ starved_confirm_ms     = 300    # no video this long = fall to the most robust r
 
 # A second loss check on the droppable enhance-layer frames, which show
 # trouble earlier than the base layer.
-s3_demote              = true   # step down on enhance-layer loss too
-enh_lost_demote        = true   # step down as soon as an enhance frame is given up (with exact_loss off it also needs video.enh_skip_ms)
-decide_on_loss         = true   # decide on a lost frame at once, not at the next feedback period
-exact_loss             = true   # read loss from the drone's send order: give up a dead enhance frame, ask for a base re-send and count the loss without a wait
-                                # (these three and video.enh_skip_ms are not used with a relay card)
-s3_down_util           = 0.15   # enhance-layer loss level that triggers a step down
-s3_settle_ms           = 300    # ignore this check just after a rung change
+enh_demote              = true   # step down on enhance-layer loss too
+enh_lost_demote        = true   # step down as soon as an enhance frame is given up (with exact_loss off: at its gap timeout)
+exact_loss             = true   # read loss from the drone's send order: the link's loss numbers, giving up a dead frame, asking for a base re-send and deciding on a loss, each without a wait
+                                # (these two are not used with a relay card)
+enh_down_util           = 0.15   # enhance-layer loss level that triggers a step down
+enh_settle_ms           = 300    # ignore this check just after a rung change that keeps the mcs (width only)
 
 static_overhead_base   = 0.5    # FEC overhead with static_mcs only
-static_overhead_enh    = 0.5    # ...and on the enhance layer
+static_overhead_enh    = 0.25   # ...and on the enhance layer
 
 # Ladder rungs, from most robust to fastest. Each rung is an MCS, a channel
 # width (20 or 40 MHz; any 40 here makes the GS's receiver width 40 --
@@ -148,16 +147,11 @@ clean_bodies = 90          # clean probes needed in a row (1.5 s at 60 fps)
 silence_ms   = 500         # no probe results this long = the probe counts as failed
 pin_mcs      = -1          # -1 = normal; 0..7 always probes this MCS (bench testing)
 
-# Fade handling: step down early when the signal is fading, before loss hits.
+# Fade handling: after a loss-driven step down, react faster for a while.
 [link.fade]
 cascade    = true          # after a loss-driven step down, react faster for hold_ms
-predict    = true          # step down on a sudden RSSI + SNR drop
 hold_ms    = 2500          # how long the faster reaction lasts
 confirm_ms = 100           # loss must persist this long to step down during it
-rssi_db    = 14.0          # RSSI drop that counts as a fade...
-snr_db     = 6.0           # ...together with this SNR drop...
-trigger_ms = 300           # ...sustained this long
-min_rung   = 2             # never predict-step below this rung
 
 # Software NACK (base layer): ask the drone to re-send symbols FEC could not
 # recover.
@@ -175,7 +169,6 @@ half_life_samples = 600    # samples for old data to count half (600 = about 30 
 frame_gap_timeout_ms     = 50   # how long to wait for a missing piece of a frame
 frame_gap_timeout_max_ms = 100  # the same, upper limit at slow link rates
 frame_lookahead          = 8    # frames that may arrive ahead of a stuck one before it is given up
-enh_skip_ms              = 8    # ms before a holed enhance frame is given up once a later frame arrives, 0 = off; with link.exact_loss a dead one goes at once, also at 0
 
 # Flight-controller OSD relayed from the drone, forwarded to maburplay.
 [msp]
@@ -252,8 +245,6 @@ one_card_repeats     = 5      # single card: send the hop order this many times 
 # What counts as a bad channel.
 [hop.verdict]
 loss_pct             = 3.0    # packet loss % (worse video layer); also the detect route's confirming loss
-recovered_x          = 3.0    # FEC repairs this many times above normal
-recovered_min        = 8      # ...and at least this many repairs; 0 = off
 weak_rssi_dbm        = -78    # below this signal AND weak_snr_db = range edge: never a hop, even on a blocked channel
 weak_snr_db          = 12
 occupied_windows     = 5      # channel blocked this many checks in a row = interfered: the heavy route; detect_* below is the second

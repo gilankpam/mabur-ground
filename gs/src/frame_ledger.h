@@ -19,10 +19,19 @@
 // each loss beyond its repair count, not every lost source: verdict() names
 // that many plus the frame's own share of repairs, since re-sent packets get
 // lost too.
+//
+// A frame no card heard any packet of leaves a hole in its layer's source
+// seqs between the frames around it. Its sources are lost, and it is dead,
+// once the later of the two is settled.
+//
+// The record is the receiver's one loss source: counts() for the ladder's
+// windows, wanted() for the re-send requests, may_heal() and dead() for the
+// frame reassembly, oldest_seq() for how far back the decoder keeps state.
 #pragma once
 #include <bitset>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <vector>
 
 namespace maburgs {
@@ -48,6 +57,13 @@ class FrameLedger {
     uint64_t frame;   // unwrapped frame number
     uint8_t mcs;      // rate its first delivered packet was heard at
   };
+  // One layer's totals, booked as packets settle. They only grow.
+  struct Counts {
+    uint64_t pkts = 0, pkts_got = 0;   // packets settled (repairs too), and of those delivered
+    uint64_t src = 0, src_lost = 0;    // sources of settled frames, and the undelivered ones of dead frames
+    // The share of the above from frames heard at another rate than set_rate().
+    uint64_t pkts_old = 0, pkts_got_old = 0, src_lost_old = 0;
+  };
 
   explicit FrameLedger(int n_cards) : pos_(static_cast<size_t>(n_cards), kNone) {}
 
@@ -58,6 +74,10 @@ class FrameLedger {
   // Time passed with no packet: now_us on the clock of Pkt::us, read when
   // every packet stamped before it has been given to on_packet().
   void settle(uint64_t now_us);
+  // The rate the drone is commanded to send at. A frame heard at another
+  // rate was sent before the last change took effect: its counts book as old.
+  void set_rate(uint8_t mcs) { rate_ = mcs; }
+  const Counts& counts(int sid) const { return counts_[sid & 1]; }
 
   // For a source seq of layer sid: 1 = lost, its frame is dead and it is one
   // of the packets the frame is short of (ask for it), 0 = its frame is
@@ -69,6 +89,14 @@ class FrameLedger {
   // True when every packet of every frame sent before the frame holding
   // this seq is settled: nothing of them is still to come but a re-send.
   bool settled_before(uint8_t sid, uint32_t seq) const;
+  // True while the frame holding this source seq is incomplete, not dead and
+  // not fully settled: packets of it are still to come.
+  bool may_heal(uint8_t sid, uint32_t seq) const;
+  // Every source seq of layer sid to ask for now (verdict() == 1), ascending
+  // through the record.
+  std::vector<uint32_t> wanted(uint8_t sid) const;
+  // The first source seq of the oldest frame of layer sid on record.
+  std::optional<uint32_t> oldest_seq(uint8_t sid) const;
 
   // Frames that died since the last call, oldest first; at most kMaxNewDead
   // are kept between two calls.
@@ -96,6 +124,9 @@ class FrameLedger {
 
   Frame* find(uint64_t id);
   const Frame* find_seq(uint8_t sid, uint32_t seq) const;
+  static int want(const Frame& f);
+  void close(const Frame& f);
+  bool old(uint8_t mcs) const { return rate_ != 255 && mcs != 255 && mcs != rate_; }
   void scan();
   void reset();
 
@@ -109,6 +140,11 @@ class FrameLedger {
   uint64_t newest_ = 0;        // unwrapped id of the newest frame seen
   std::vector<Dead> new_dead_;
   uint64_t dead_n_[2] = {0, 0};
+  Counts counts_[2];
+  uint8_t rate_ = 255;
+  // Where the last settled frame of each layer ended, and the rate it was heard at.
+  struct End { bool have = false; uint32_t seq = 0; uint8_t mcs = 255; };
+  End end_[2];
   uint64_t lost_n_ = 0, late_n_ = 0, missing_n_ = 0, resets_ = 0;
 };
 

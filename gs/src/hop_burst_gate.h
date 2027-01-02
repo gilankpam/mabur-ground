@@ -24,7 +24,7 @@ namespace maburgs {
 // Pure: whether the in-session hop block as a whole -- verdict window,
 // freshness burst, controller tick -- may run this tick. Found on the
 // bench: unconditional, the block ran during the boot
-// rendezvous, where the s1 loss window reads 80-90 % while the link is
+// rendezvous, where the base loss window reads 80-90 % while the link is
 // still coming up and the boot scout's own 250 ms dwells read as `raised`
 // -- `interfered` by construction. The shadow controller then ordered
 // every candidate in turn and exhausted before the boot pick had even

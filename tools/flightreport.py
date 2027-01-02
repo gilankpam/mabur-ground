@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Post-flight analysis of a mabur sideport flight.jsonl (schema v1 + link.ctl)
-or a maburgs ctl-NNNN_<date>.log (see gs/src/ctl_log.h; parses ctllog v1-v13,
-warns on pre-v4, pre-v7, pre-v8, pre-v9 and pre-v10; prints a u/u3
+or a maburgs ctl-NNNN_<date>.log (see gs/src/ctl_log.h; parses ctllog v1-v14,
+warns on pre-v4, pre-v7, pre-v8, pre-v9 and pre-v10; prints a u/u_enh
 definition label -- arrival-booked vs completion-booked -- at the v11
 boundary). Format is auto-detected from the first line.
 Usage: flightreport.py <session-dir> | flight.jsonl | ctl-*.log | probe-*.log [au-*.log]
@@ -16,7 +16,7 @@ a lower bound due to this schema limitation."""
 import glob, json, math, os, re, statistics, sys
 
 # Same clamp sentinel CtlLog writes at the source (mirrors StatsExporter's
-# clamp_util(): u3/u_pred/E's u carry a 1e9 zero-guard sentinel from
+# clamp_util(): u_enh/u_pred/E's u carry a 1e9 zero-guard sentinel from
 # LadderController when the divisor budget is 0, clamped to <=1e3 at the
 # write site). Anything at or above this is "unmeasurable", not a reading.
 SENTINEL = 1000.0
@@ -137,8 +137,8 @@ def load_ctllog(path):
                         "ladder": lad,
                         "t_ms": float(toks[1]), "rung": int(toks[2]),
                         "u": float(toks[3]), "snr_db": float(toks[4]),
-                        "resid": float(toks[5]), "u3": float(toks[6]),
-                        "resid3": float(toks[7]),
+                        "resid": float(toks[5]), "u_enh": float(toks[6]),
+                        "resid_enh": float(toks[7]),
                         # EVM label; absent on older logs.
                         "evm_db": float(toks[8]) if len(toks) >= 9 else float("nan"),
                         # attribution (ctllog 2); absent on older logs.
@@ -155,6 +155,8 @@ def load_ctllog(path):
                     })
                 elif tag == "E" and len(toks) >= 7:
                     reason = toks[4]
+                    if reason.startswith("s3_"):      # the name before ctllog 14
+                        reason = "enh_" + reason[3:]
                     if swap_e_due and reason == "hop_restore" and toks[2] == "0":
                         reason = "ladder_swap"
                     swap_e_due = False
@@ -186,7 +188,7 @@ def load_ctllog(path):
                         "ladder": lad,
                         "t_ms": float(toks[1]), "rung": int(toks[2]),
                         "u": float(toks[3]), "resid": float(toks[4]),
-                        "u3": float(toks[5]), "resid3": float(toks[6]),
+                        "u_enh": float(toks[5]), "resid_enh": float(toks[6]),
                         "evm_db": float(toks[7]), "evm_sd_db": float(toks[8]),
                         "n": int(toks[9]), "age_s": float(toks[10]),
                         "probe_u": float(toks[11]), "probe_n": int(toks[12]),
@@ -257,12 +259,12 @@ def print_rung_store_report(R):
     for r in R:          # file order is time order; last line per rung wins
         last[r["rung"]] = r
     print("RUNG STORE (final R snapshot per rung)")
-    print("  rung      u  resid     u3 resid3    evm evm_sd      n  age_s"
+    print("  rung      u  resid  u_enh resid_enh    evm evm_sd      n  age_s"
           "  probe_u probe_n")
     for i in sorted(last):
         r = last[i]
-        print(f"  {i:4d} {r['u']:6.3f} {r['resid']:6.3f} {r['u3']:6.3f}"
-              f" {r['resid3']:6.3f} {r['evm_db']:6.1f} {r['evm_sd_db']:6.2f}"
+        print(f"  {i:4d} {r['u']:6.3f} {r['resid']:6.3f} {r['u_enh']:6.3f}"
+              f" {r['resid_enh']:9.3f} {r['evm_db']:6.1f} {r['evm_sd_db']:6.2f}"
               f" {r['n']:6d} {r['age_s']:6.1f} {r['probe_u']:8.3f}"
               f" {r['probe_n']:7d}")
     MIN_N = 300
@@ -391,10 +393,10 @@ def print_wall_report(ctllog):
     if ver and ver < 7:
         print("  NOTE: ctllog v%d -- predates the 2026-08-29 airtime-balance-uep "
               "collapse from 4 UEP streams to 2 (BASE sid0 + ENH sid1). "
-              "s3_residual/s3_util and the S/R lines' u3/resid3/evm_db read "
+              "enh_residual/enh_util and the S/R lines' u_enh/resid_enh/evm_db read "
               "the OLD 4-stream layout (stream 3 = the T2 canary layer) here; "
               "on v7+ the SAME reason strings/fields read sid1 (ENH) instead, "
-              "and the ordinary s1 quantities (u, resid) read sid0 (BASE) "
+              "and the base quantities (u, resid) read sid0 (BASE) "
               "instead of the old stream 1. Not directly comparable with "
               "v7+ recordings." % ver)
     if ver and ver < 6:
@@ -402,16 +404,16 @@ def print_wall_report(ctllog):
               "sample with loss that coincides with a demote is filed against "
               "the rung the link demoted TO, not the one that caused it." % ver)
     if ver and ver < 4:
-        print("  NOTE: ctllog v%d -- snr_db/evm_db are s1-class only, and "
+        print("  NOTE: ctllog v%d -- snr_db/evm_db are base-class only, and "
               "drssi/dsnr were zeroed on ~25%% of ticks by the card-hop "
               "re-baseline. Not comparable with v4+ recordings." % ver)
     for k, v in header.items():
         if k.startswith("_"): continue  # internal, e.g. _version -- not a header field
         print(f"  {k}={v}")
     if ver >= 11:
-        print("  u/u3: arrival-booked pre-FEC loss (ArrivalTracker, ctllog 11+)")
+        print("  u/u_enh: arrival-booked pre-FEC loss (ArrivalTracker, ctllog 11+)")
     elif ver:
-        print("  u/u3: completion-booked pre-FEC loss (lags the air; transition-inflated) -- pre-ctllog-11")
+        print("  u/u_enh: completion-booked pre-FEC loss (lags the air; transition-inflated) -- pre-ctllog-11")
 
     print("DWELL (S records)")
     # The rung's mcs/bw from the ladder of the header above each sample
@@ -429,22 +431,22 @@ def print_wall_report(ctllog):
         samples = by_rung[(rung, label)]
         snrs = [s["snr_db"] for s in samples if not math.isnan(s["snr_db"])]
         nan_n = len(samples) - len(snrs)
-        sentinel_n = sum(1 for s in samples if is_sentinel(s["u3"]))
+        sentinel_n = sum(1 for s in samples if is_sentinel(s["u_enh"]))
         snr_str = f"{min(snrs):.1f}..{max(snrs):.1f} dB" if snrs else "n/a"
         evms = [s["evm_db"] for s in samples if not math.isnan(s["evm_db"])]
         evm_str = f" evm={min(evms):.1f}..{max(evms):.1f} dB" if evms else ""
         extra = ""
         if nan_n: extra += f" nan_snr={nan_n}"
-        if sentinel_n: extra += f" u3_sentinel={sentinel_n}"
+        if sentinel_n: extra += f" u_enh_sentinel={sentinel_n}"
         print(f"  rung {rung}{label}: n={len(samples)} snr={snr_str}{evm_str}{extra}")
 
     print("EVENTS")
     reason_counts = {}
     for e in E:
         reason_counts[e["reason"]] = reason_counts.get(e["reason"], 0) + 1
-        # u carries u3 (layer-3 util), not the s1 util, whenever reason
-        # starts with "s3_" -- label accordingly rather than mislabeling it.
-        label = "u3" if e["reason"].startswith("s3_") else "u"
+        # u carries u_enh (the enh util), not the base util, whenever reason
+        # starts with "enh_" -- label accordingly rather than mislabeling it.
+        label = "u_enh" if e["reason"].startswith("enh_") else "u"
         u_str = "sentinel" if is_sentinel(e["u"]) else f"{e['u']:.4f}"
         evm_str = f" evm={e['evm_db']:.1f}" if not math.isnan(e["evm_db"]) else ""
         print(f"  t={e['t_ms']:.0f} rung {e['from']}->{e['to']} "
@@ -584,8 +586,8 @@ def attribution_misses(E, window_ms=200):
     Attribution is unconditional (link.attrib was removed and now fails
     boot; before that it was a default-on kill switch), so on any recording
     this should be ~zero; hits mean the transition watermark missed a debris
-    class. This canary only scores `reason == "residual"` (s1); it does not
-    cover the s3-residual sliding-window mechanism — see find_episodes() for
+    class. This canary only scores `reason == "residual"` (base); it does not
+    cover the enh-residual sliding-window mechanism — see find_episodes() for
     that split instead."""
     out = []
     for i, ev in enumerate(E):
@@ -596,20 +598,20 @@ def attribution_misses(E, window_ms=200):
     return out
 
 
-def s3_settle_refires(E, settle_ms=300, slack_ms=60):
-    """Canary for the s3 debris double-step (flights 20/21: 13 of
-    14 s3_residual cascades took a second step at exactly s3_settle_ms and
+def enh_settle_refires(E, settle_ms=300, slack_ms=60):
+    """Canary for the enh debris double-step (flights 20/21: 13 of
+    14 enh_residual cascades took a second step at exactly enh_settle_ms and
     were promoted straight back). A demote whose predecessor is a demote of
-    reason s3_residual landing settle_ms..settle_ms+slack_ms earlier is the
+    reason enh_residual landing settle_ms..settle_ms+slack_ms earlier is the
     window re-firing on old-rung debris the instant the controller's gate
     opens, not a second measurement. Should be ~0 once transition_edge.h
-    blanks s3_resid_cur; a nonzero count on a new recording means the
-    settle blank regressed or s3_settle_ms was tuned below the horizon lag."""
+    blanks enh_resid_cur; a nonzero count on a new recording means the
+    settle blank regressed or enh_settle_ms was tuned below the horizon lag."""
     out = []
     for prev, ev in zip(E, E[1:]):
         if ev["to"] >= ev["from"] or prev["to"] >= prev["from"]:
             continue
-        if prev["reason"] != "s3_residual":
+        if prev["reason"] != "enh_residual":
             continue
         dt = ev["t_ms"] - prev["t_ms"]
         if settle_ms <= dt <= settle_ms + slack_ms:
@@ -635,8 +637,8 @@ def print_episode_report(ctllog):
     misses = attribution_misses(E)
     print(f"  attribution-miss canary (residual <=200ms after a transition): "
           f"{len(misses)}" + ("" if not misses else " ⚠"))
-    refires = s3_settle_refires(E)
-    print(f"  s3-settle-refire canary (demote 300-360ms after an s3_residual demote): "
+    refires = enh_settle_refires(E)
+    print(f"  enh-settle-refire canary (demote 300-360ms after an enh_residual demote): "
           f"{len(refires)}" + ("" if not refires else " ⚠"))
 
 
@@ -1523,6 +1525,9 @@ def load_scanlog(path):
     per round, bw 40; scanlog <= 7 files have two, one per half, at bw 20.
     No column change, so D's parsing above is unaffected.
 
+    scanlog 10: V drops the `recovered` column (the verdict no longer reads
+    FEC repairs; loss is the loss record's); "recovered" is None on those rows.
+
     scanlog 9: the per-card block drops drssi -- the verdict no longer
     freezes a per-card RSSI reference -- evidence bits 0x08/0x10/0x40
     (contended/raised/starved) are retired, and 0x04 (fading) becomes
@@ -1557,14 +1562,15 @@ def load_scanlog(path):
                 version = max(version, current)
                 continue
             try:
-                if tag == "V" and len(toks) >= 7:
+                if tag == "V" and len(toks) >= (6 if current >= 10 else 7):
                     stride = 9 if current >= 9 else (10 if current >= 4 else 8)
-                    n_extra = len(toks) - 7
+                    head = 6 if current >= 10 else 7   # scanlog 10 drops `recovered`
+                    n_extra = len(toks) - head
                     if n_extra % stride != 0:
                         continue  # malformed card block; skip rather than misparse
                     ref_rung = None if toks[4] == "-" else int(toks[4])
                     cards = []
-                    for i in range(7, len(toks), stride):
+                    for i in range(head, len(toks), stride):
                         card = {
                             "card": int(toks[i]), "foreign": int(toks[i + 1]),
                             "fa": int(toks[i + 2]), "cca": int(toks[i + 3]),
@@ -1587,7 +1593,8 @@ def load_scanlog(path):
                     V.append({
                         "t_ms": float(toks[1]), "verdict": toks[2],
                         "evidence": int(toks[3], 16), "ref_rung": ref_rung,
-                        "link_loss_pct": float(toks[5]), "recovered": int(toks[6]),
+                        "link_loss_pct": float(toks[5]),
+                        "recovered": int(toks[6]) if head == 7 else None,
                         "cards": cards, "version": current,
                     })
                 elif tag == "H" and len(toks) >= 7:

@@ -1,9 +1,9 @@
 // The rung-transition edge-detect wiring (gs/src/transition_edge.h): which
 // instant-demote windows get settle-blanked at an op change. Both residual
-// windows are blanked: with only the base (s1) one blanked, the enh (s3)
+// windows are blanked: with only the base (base) one blanked, the enh (enh)
 // window kept the abandonment-horizon's late booking of old-rung loss and
-// re-fired the demote the tick the controller's s3_settle_ms gate opened
-// (flights 20/21: 13 of 14 s3_residual cascades double-stepped at exactly
+// re-fired the demote the tick the controller's enh_settle_ms gate opened
+// (flights 20/21: 13 of 14 enh_residual cascades double-stepped at exactly
 // 300 ms and were promoted straight back). The dry-run e2e never runs the
 // ladder, so this is the host-side pin for that wiring.
 // The util windows are on the edge too (flight 0026): attribution keeps
@@ -36,7 +36,7 @@ OpPoint op_at(int mcs, double ov = 1.0, int bw = 20) {
 }
 
 // Old-rung loss sitting in a window: 40 % abandoned, would demote for 500 ms.
-void book_loss(S1LossWindow& w, double t) {
+void book_loss(LossWindow& w, double t) {
   w.add(0, 0, t - 100.0);
   w.add(100, 60, t);
 }
@@ -45,31 +45,56 @@ void book_loss(S1LossWindow& w, double t) {
 
 TEST(mcs_edge_blanks_both_residual_windows) {
   auto dec = make_dec();
-  S1LossWindow s1(500), s3(500), u1(500), u3(500);
+  LossWindow base(500), enh(500), u_base(500), u_enh(500);
   TransitionEdge edge;
-  CHECK(edge.on_tick(op_at(5), dec, s1, s3, u1, u3, 1000.0));  // first sight arms both
-  book_loss(s1, 2000.0);
-  book_loss(s3, 2000.0);
-  CHECK(s1.sample(2000.0).valid && s1.sample(2000.0).loss > 0.0);
-  CHECK(s3.sample(2000.0).valid && s3.sample(2000.0).loss > 0.0);
+  CHECK(edge.on_tick(op_at(5), dec, base, enh, u_base, u_enh, 1000.0));  // first sight arms both
+  book_loss(base, 2000.0);
+  book_loss(enh, 2000.0);
+  CHECK(base.sample(2000.0).valid && base.sample(2000.0).loss > 0.0);
+  CHECK(enh.sample(2000.0).valid && enh.sample(2000.0).loss > 0.0);
 
   // Demote 5 -> 4 at t=2050: both residual inputs cleared at once.
-  CHECK(edge.on_tick(op_at(4), dec, s1, s3, u1, u3, 2050.0));
-  CHECK(!s1.sample(2050.0).valid);
-  CHECK(!s3.sample(2050.0).valid);
+  CHECK(edge.on_tick(op_at(4), dec, base, enh, u_base, u_enh, 2050.0));
+  CHECK(!base.sample(2050.0).valid);
+  CHECK(!enh.sample(2050.0).valid);
 
   // Horizon-lag booking of old-rung abandonment inside the settle is
   // swallowed, and after the settle the window is still empty.
-  s1.add(200, 120, 2100.0);
-  s3.add(200, 120, 2100.0);
-  CHECK(!s1.sample(2350.0).valid);
-  CHECK(!s3.sample(2350.0).valid);
+  base.add(200, 120, 2100.0);
+  enh.add(200, 120, 2100.0);
+  CHECK(!base.sample(2350.0).valid);
+  CHECK(!enh.sample(2350.0).valid);
 
   // Fresh current-rung loss after the settle still demotes.
-  s3.add(300, 170, 2400.0);
-  auto fresh = s3.sample(2400.0);
+  enh.add(300, 170, 2400.0);
+  auto fresh = enh.sample(2400.0);
   CHECK(fresh.valid);
   CHECK(fresh.loss > 0.49 && fresh.loss < 0.51);
+}
+
+// Loss attributed by rate: an MCS edge clears the residual windows and
+// swallows only the edge tick; the new rung's loss counts from the next one.
+// A width-only edge cannot be told apart by rate and keeps the settle.
+TEST(with_loss_attributed_by_rate_an_mcs_edge_settles_nothing) {
+  auto dec = make_dec();
+  LossWindow base(500), enh(500), u_base(500), u_enh(500);
+  TransitionEdge edge;
+  edge.on_tick(op_at(5), dec, base, enh, u_base, u_enh, 1000.0, true);
+  book_loss(base, 2000.0);
+  book_loss(enh, 2000.0);
+  CHECK(edge.on_tick(op_at(4), dec, base, enh, u_base, u_enh, 2050.0, true));
+  base.add(200, 120, 2050.0);                 // settled before the new rate was named
+  CHECK(!base.sample(2050.0).valid);
+  base.add(300, 170, 2060.0);                 // the new rung's own loss
+  enh.add(300, 170, 2060.0);
+  CHECK(base.sample(2060.0).valid && base.sample(2060.0).loss > 0.49);
+  CHECK(enh.sample(2060.0).valid && enh.sample(2060.0).loss > 0.4);
+
+  OpPoint wide = op_at(4);
+  wide.bw = 40;
+  CHECK(edge.on_tick(wide, dec, base, enh, u_base, u_enh, 3000.0, true));
+  base.add(400, 200, 3100.0);
+  CHECK(!base.sample(3100.0).valid);
 }
 
 TEST(mcs_edge_clears_both_util_windows_without_a_swallow) {
@@ -83,61 +108,61 @@ TEST(mcs_edge_clears_both_util_windows_without_a_swallow) {
   // the window must start taking the new rung's entries at once.
   TransitionEdge e;
   auto dec = make_dec();
-  S1LossWindow s1r, s3r, s1u, s3u;
-  e.on_tick(op_at(5), dec, s1r, s3r, s1u, s3u, 0.0);
-  book_loss(s1u, 1000.0);
-  book_loss(s3u, 1000.0);
-  CHECK(s1u.sample(1000.0).valid && s1u.sample(1000.0).loss > 0.3);
-  CHECK(e.on_tick(op_at(4), dec, s1r, s3r, s1u, s3u, 1050.0));
-  CHECK(!s1u.sample(1050.0).valid);          // old-rung loss gone
-  CHECK(!s3u.sample(1050.0).valid);
-  s1u.add(200, 150, 1050.0);                 // an add AT the edge tick is kept (10 lost of 100)
-  s1u.add(300, 200, 1100.0);                 // 50 lost of 100 -> 60/200 over the window
-  CHECK(s1u.sample(1100.0).valid);
-  CHECK(s1u.sample(1100.0).loss > 0.29 && s1u.sample(1100.0).loss < 0.31);
+  LossWindow base_r, enh_r, base_u, enh_u;
+  e.on_tick(op_at(5), dec, base_r, enh_r, base_u, enh_u, 0.0);
+  book_loss(base_u, 1000.0);
+  book_loss(enh_u, 1000.0);
+  CHECK(base_u.sample(1000.0).valid && base_u.sample(1000.0).loss > 0.3);
+  CHECK(e.on_tick(op_at(4), dec, base_r, enh_r, base_u, enh_u, 1050.0));
+  CHECK(!base_u.sample(1050.0).valid);          // old-rung loss gone
+  CHECK(!enh_u.sample(1050.0).valid);
+  base_u.add(200, 150, 1050.0);                 // an add AT the edge tick is kept (10 lost of 100)
+  base_u.add(300, 200, 1100.0);                 // 50 lost of 100 -> 60/200 over the window
+  CHECK(base_u.sample(1100.0).valid);
+  CHECK(base_u.sample(1100.0).loss > 0.29 && base_u.sample(1100.0).loss < 0.31);
 }
 
 TEST(overhead_only_step_blanks_base_not_enh) {
   auto dec = make_dec();
-  S1LossWindow s1(500), s3(500), u1(500), u3(500);
+  LossWindow base(500), enh(500), u_base(500), u_enh(500);
   TransitionEdge edge;
-  edge.on_tick(op_at(4, 1.0), dec, s1, s3, u1, u3, 1000.0);
-  book_loss(s1, 2000.0);
-  book_loss(s3, 2000.0);
-  CHECK(edge.on_tick(op_at(4, 0.5), dec, s1, s3, u1, u3, 2050.0));
-  CHECK(!s1.sample(2050.0).valid);
-  CHECK(s3.sample(2050.0).valid);
+  edge.on_tick(op_at(4, 1.0), dec, base, enh, u_base, u_enh, 1000.0);
+  book_loss(base, 2000.0);
+  book_loss(enh, 2000.0);
+  CHECK(edge.on_tick(op_at(4, 0.5), dec, base, enh, u_base, u_enh, 2050.0));
+  CHECK(!base.sample(2050.0).valid);
+  CHECK(enh.sample(2050.0).valid);
 }
 
 TEST(width_only_step_blanks_both_residual_windows) {
   // 20/3 -> 40/3 (40 MHz rungs): same MCS, different PHY rate
   // and airtime -- a real rung transition, so both edges fire.
   auto dec = make_dec();
-  S1LossWindow s1(500), s3(500), u1(500), u3(500);
+  LossWindow base(500), enh(500), u_base(500), u_enh(500);
   TransitionEdge edge;
-  edge.on_tick(op_at(3, 1.0, 20), dec, s1, s3, u1, u3, 1000.0);
-  book_loss(s1, 2000.0);
-  book_loss(s3, 2000.0);
-  CHECK(edge.on_tick(op_at(3, 1.0, 40), dec, s1, s3, u1, u3, 2050.0));
-  CHECK(!s1.sample(2050.0).valid);
-  CHECK(!s3.sample(2050.0).valid);
-  CHECK(!edge.on_tick(op_at(3, 1.0, 40), dec, s1, s3, u1, u3, 2100.0));   // and only once
+  edge.on_tick(op_at(3, 1.0, 20), dec, base, enh, u_base, u_enh, 1000.0);
+  book_loss(base, 2000.0);
+  book_loss(enh, 2000.0);
+  CHECK(edge.on_tick(op_at(3, 1.0, 40), dec, base, enh, u_base, u_enh, 2050.0));
+  CHECK(!base.sample(2050.0).valid);
+  CHECK(!enh.sample(2050.0).valid);
+  CHECK(!edge.on_tick(op_at(3, 1.0, 40), dec, base, enh, u_base, u_enh, 2100.0));   // and only once
 }
 
 TEST(no_change_never_blanks) {
   auto dec = make_dec();
-  S1LossWindow s1(500), s3(500), u1(500), u3(500);
+  LossWindow base(500), enh(500), u_base(500), u_enh(500);
   TransitionEdge edge;
-  edge.on_tick(op_at(3), dec, s1, s3, u1, u3, 1000.0);
-  book_loss(s1, 2000.0);
-  book_loss(s3, 2000.0);
-  CHECK(!edge.on_tick(op_at(3), dec, s1, s3, u1, u3, 2050.0));
-  CHECK(s1.sample(2050.0).valid);
-  CHECK(s3.sample(2050.0).valid);
+  edge.on_tick(op_at(3), dec, base, enh, u_base, u_enh, 1000.0);
+  book_loss(base, 2000.0);
+  book_loss(enh, 2000.0);
+  CHECK(!edge.on_tick(op_at(3), dec, base, enh, u_base, u_enh, 2050.0));
+  CHECK(base.sample(2050.0).valid);
+  CHECK(enh.sample(2050.0).valid);
 }
 
-TEST(settle_is_shorter_than_the_s3_gate) {
-  // The controller refuses to read s3 for s3_settle_ms (300); the window
+TEST(settle_is_shorter_than_the_enh_gate) {
+  // The controller refuses to read enh for enh_settle_ms (300); the window
   // blank must expire before that, or a genuine continuing fade could never
   // be seen at the gate's first read.
   CHECK(TransitionEdge::kResidSettleMs < 300.0);

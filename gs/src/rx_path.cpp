@@ -12,14 +12,12 @@ Config loss_rules_for(Config c, const std::vector<LinkCard*>& cards,
                       const std::function<void(const std::string&)>& log) {
   const bool relay = std::any_of(cards.begin(), cards.end(),
                                  [](const LinkCard* k) { return k->relay_stats().has_value(); });
-  const bool any = c.link.exact_loss || c.link.enh_lost_demote || c.link.decide_on_loss ||
-                   c.video.enh_skip_ms != 0;
-  if (!relay || !any) return c;
-  c.link.exact_loss = c.link.enh_lost_demote = c.link.decide_on_loss = false;
-  c.video.enh_skip_ms = 0;
-  if (log)
-    log("relay card: link.exact_loss, link.enh_lost_demote, link.decide_on_loss and "
-        "video.enh_skip_ms are not used");
+  const bool any = c.link.exact_loss || c.link.enh_lost_demote;
+  if (relay && any) {
+    c.link.exact_loss = c.link.enh_lost_demote = false;
+    if (log) log("relay card: link.exact_loss and link.enh_lost_demote are not used");
+  }
+  c.link.ladder_cfg.exact_attrib = c.link.exact_loss;
   return c;
 }
 
@@ -31,13 +29,12 @@ RxPath::RxPath(const Config& cfg, int n_cards, Opts opts, FrameStream::Callbacks
       agg_(mabur::video_layers(0.5), block_limits().seq_horizon, n_cards,
            block_limits().arrival_guard),
       frames_({static_cast<uint64_t>(cfg.video.frame_gap_timeout_ms),
-               cfg.video.frame_lookahead, FrameStreamCfg{}.stall_reset_ms,
-               static_cast<uint64_t>(cfg.link.exact_loss ? std::max(1, cfg.video.enh_skip_ms)
-                                                         : cfg.video.enh_skip_ms)},
+               cfg.video.frame_lookahead, FrameStreamCfg{}.stall_reset_ms},
               std::move(cb)),
       gap_(cfg.video.frame_gap_timeout_ms, cfg.video.frame_gap_timeout_max_ms),
       frame_wire_(!opts.session_gate) {
   if (cfg.link.exact_loss) frames_.set_ledger(&agg_.ledger());
+  agg_.set_ledger_floor(cfg.link.exact_loss);
   if (opts_.arrival_meta)
     agg_.set_frag_sink([this](const mabur::DecodedFrag& f) {
       if (frame_wire_)

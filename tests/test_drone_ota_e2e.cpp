@@ -75,7 +75,6 @@ struct LoopActuator : Actuator {
   void apply_op(const AppliedOp&) override {}
   void send_control(const std::vector<uint8_t>& b) override { controls.push_back(b); }
   bool set_bitrate_kbps(int) override { return true; }
-  bool set_roi_qp(int) override { return true; }
   bool set_fps(int) override { return true; }
   void request_idr() override {}
   void retune(uint8_t, const char*) override {}

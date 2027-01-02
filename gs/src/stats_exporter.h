@@ -95,7 +95,7 @@ struct StatsRungIn {
   int mcs = 0;
   int bw = 20;
   double ov_base = 0.0, ov_enh = 0.0;
-  double u = 0.0, resid = 0.0, u3 = 0.0, resid3 = 0.0;
+  double u = 0.0, resid = 0.0, u_enh = 0.0, resid_enh = 0.0;
   double evm_db = 0.0, evm_sd_db = 0.0;
   uint64_t n = 0, probe_n = 0;
   double age_s = -1.0, probe_age_s = -1.0;
@@ -138,10 +138,10 @@ struct StatsCtlIn {
   std::vector<StatsLadderRung> ladder;  // {mcs, ov_base, ov_enh, bw} per rung
   double down_util = 0.0, up_util = 0.0;
 
-  // --- s3 probe-before-promote / s3 steady-state (Tasks 4/5) ---
-  double util3 = 0.0;  // LadderController::util3(); may carry a 1e9
+  // --- enh probe-before-promote / enh steady-state (Tasks 4/5) ---
+  double util_enh = 0.0;  // LadderController::util_enh(); may carry a 1e9
                         // division-guard sentinel -> clamped at the exporter
-  uint64_t demotes_s3_residual = 0, demotes_s3_util = 0;
+  uint64_t demotes_enh_residual = 0, demotes_enh_util = 0;
   double last_event_snr_db = 0.0;  // NaN -> JSON null
   double last_event_evm_db = 0.0;  // NaN -> JSON null (label-only, like snr)
   // Continuous probe gate counters (probe-stream): promotes
@@ -158,12 +158,7 @@ struct StatsCtlIn {
   // Per-rung EWMA store snapshot, index = rung index.
   std::vector<StatsRungIn> rungs;
 
-  // --- fade-aware demotes ---
-  // demotes_fade counts fade EVENTS that produced a step, not rungs lost to
-  // fade: the predictive trigger latches to exactly one demote per fade
-  // event and re-arms only on an observed recovery (both deltas measurably
-  // back under threshold).
-  uint64_t demotes_fade = 0;
+  // --- fade regime ---
   bool fade_active = false;          // regime state (raw, cascade-independent)
   double fade_drssi = 0.0;           // baseline-minus-fast deltas; NaN -> null
   double fade_dsnr = 0.0;
@@ -403,7 +398,7 @@ struct StatsInput {
   OpPoint op;
   int gap_timeout_ms[2] = {0, 0};  // FrameStream's live per-sid gap timeout
   std::optional<double> residual_loss;  // nullopt -> JSON null
-  // Measured s1 pre-FEC window loss, the unconditional sibling of
+  // Measured base pre-FEC window loss, the unconditional sibling of
   // residual_loss. Exported at LINK level precisely so it survives
   // static-pin mode, where the ladder controller is never ticked and the
   // whole ctl block is null -- the loss is still measured there, and the
@@ -415,7 +410,7 @@ struct StatsInput {
   // window produced no valid sample.
   std::optional<double> pre_fec_loss;
   // Transition attribution (unconditional). residual_cur = the attributed
-  // (current-rung-only) sibling of residual_loss; close_ms = s1's last
+  // (current-rung-only) sibling of residual_loss; close_ms = base's last
   // boundary open->close latency, nullopt = never closed.
   std::optional<double> residual_cur;
   std::optional<double> attrib_close_ms;

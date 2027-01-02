@@ -90,7 +90,7 @@ def main():
     # drained by ~+2000 ms, nothing before it, two IDRs in the bins.
     assert len(r['cascades']) == 1, r['cascades']
     c = r['cascades'][0]
-    assert (c['from'], c['to'], c['steps'], c['first_reason']) == (5, 3, 2, 's3_residual'), c
+    assert (c['from'], c['to'], c['steps'], c['first_reason']) == (5, 3, 2, 'enh_residual'), c
     assert approx(c['peak_ms'], 120.0, 3.0), c['peak_ms']
     # Times are ARRIVAL-referenced (t_first), so the peak frame lands its own
     # 120 ms excess + floor + enc + q after its capture-time peak at +800.

@@ -53,10 +53,6 @@ struct FrameStreamCfg {
                                  // long => self-reset (0 disables). Backstop
                                  // for a wedged emit cursor, e.g. a producer
                                  // restart whose discont signal was lost.
-  uint64_t enh_skip_ms = 0;      // quick skip: an enhance frame (sid 1)
-                                 // with a hole is given up this long after a
-                                 // later frame starts arriving, and the rest
-                                 // of its group with it. 0 = off.
 };
 
 // Reassembles whole frames from raw wide UEP fragments across layers, orders
@@ -123,14 +119,22 @@ class FrameStream {
   uint64_t frames_dropped() const { return dropped_; }
   uint64_t bad_fragments() const { return bad_frags_; }
   uint64_t stall_resets() const { return stall_resets_; }
-  // Quick skip: holed or missing enhance frames given up early, and enhance
-  // frames dropped behind one because their reference is gone.
-  // Quick skip reads the send-order record instead of a wait.
+  // With a loss record set, a holed frame is judged by it, not by a wait:
+  // an enhance frame (sid 1) the record calls dead, or proves missing, is
+  // given up at once and the rest of its group with it, because their
+  // reference is gone; a base frame too when no re-send is asked for
+  // (set_resend_wait); and a frame that can still heal is kept while video
+  // keeps arriving, however long its own packets take on the air. The gap
+  // timeout is left for a base frame waiting for a re-send, a frame the
+  // record does not hold, and a link gone quiet. Without a record every
+  // holed frame waits its gap timeout.
   void set_ledger(const FrameLedger* l) { ledger_ = l; }
+  // false: nobody asks the drone to re-send a dead base frame.
+  void set_resend_wait(bool on) { resend_wait_ = on; }
   uint64_t enh_skipped() const { return enh_skipped_; }
   uint64_t enh_group_dropped() const { return enh_group_dropped_; }
   // Enhance frames the air damaged beyond FEC, salvaged ones included, the
-  // rest of a broken group not. Whole-frame losses only with enh_skip_ms.
+  // rest of a broken group not. Whole-frame losses only with a loss record.
   uint64_t enh_lost() const { return enh_lost_; }
   // Base frames that played whole with a NACK retransmit among their
   // fragments, and base frames that finished with a hole.
@@ -192,10 +196,10 @@ class FrameStream {
   };
   void try_emit(uint64_t now_ms);
   const FrameLedger* ledger_ = nullptr;
+  bool resend_wait_ = true;
+  uint64_t last_push_ms_ = 0;   // when the last fragment of any frame came in
   void finish(Slot& s, bool complete);
   bool lone(const Slot& s) const;
-  // True once a frame later than `s` has been arriving for enh_skip_ms.
-  bool overtaken(const Slot& s, uint64_t now_ms) const;
   // True when the ids missing before `head` are all enhance frames, proven
   // by the per-layer frag sequence.
   bool gap_is_enhance(const Slot& head) const;

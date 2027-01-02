@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include "mtest.h"
+#include "frame_ledger.h"
 #include "frame_stream.h"
 #include "mabur/frag.h"
 #include "mabur/frame_wire.h"
@@ -167,91 +168,193 @@ TEST(skipped_aus_ride_on_the_next_emitted_au) {
   CHECK(cap.evs.size() == 6);            // evicted, never emitted, never re-booked
 }
 
-// Quick skip (enh_skip_ms). sid 0 = base, sid 1 = enhance.
+// Quick skip, driven by the loss record. sid 0 = base, sid 1 = enhance. One
+// card; every fragment is one packet, frame f's first source seq is 100*f.
 namespace {
-FrameStreamCfg skip_cfg(uint64_t ms) { FrameStreamCfg c; c.enh_skip_ms = ms; return c; }
+struct SkipRig {
+  Capture cap;
+  FrameStream fs{FrameStreamCfg{}, cap.cbs()};
+  FrameLedger led{1};
+  mabur::Fragmenter fb, fe;
+  SkipRig() { fs.set_ledger(&led); }
+  // Sends frame `id` of layer `sid` without fragment `hole`; `send` false
+  // loses the whole frame.
+  void push(uint8_t sid, uint16_t id, uint64_t t, size_t bytes, int hole = -1, bool send = true) {
+    const std::vector<uint8_t> pay(bytes, 0x5A);
+    auto v = frag_frame(sid ? fe : fb, id, pay);
+    if (!send) return;
+    for (size_t i = 0; i < v.size(); ++i) {
+      if (static_cast<int>(i) == hole) continue;
+      FrameLedger::Pkt p;
+      p.sid = sid;
+      p.frame_no = id;
+      p.idx = static_cast<uint8_t>(i);
+      p.n = static_cast<uint8_t>(v.size());
+      p.seq = 100u * id + static_cast<uint32_t>(i);
+      led.on_packet(p);
+      FragArrival a;
+      a.sw_seq = p.seq;
+      a.have_sw_seq = true;
+      fs.push_fragment(sid, v[i].data(), v[i].size(), t, a);
+    }
+  }
+};
 }  // namespace
 
-// 1:4 group with a hole in E1: E1 is given up 8 ms after E2 starts arriving,
-// E2..E4 go with it, the next base plays, and no AU counts as skipped.
-TEST(quick_skip_drops_a_holed_enhance_group) {
-  Capture cap;
-  FrameStream fs(skip_cfg(8), cap.cbs());
-  mabur::Fragmenter fb, fe;
-  std::vector<uint8_t> pay(1000, 0x5A);
-  auto push = [&](uint8_t sid, uint16_t id, uint64_t t, int hole = -1) {
-    auto v = frag_frame(sid ? fe : fb, id, pay);
-    for (size_t i = 0; i < v.size(); ++i)
-      if (static_cast<int>(i) != hole) fs.push_fragment(sid, v[i].data(), v[i].size(), t);
-  };
-  push(0, 0, 0);
-  push(1, 1, 16, 2);                     // E1, one chunk short
-  push(1, 2, 32);
-  fs.poll(39);
-  CHECK(cap.evs.size() == 3);            // B E (0), B (1): still inside the 8 ms
-  fs.poll(40);
-  REQUIRE(cap.evs.size() == 4);
-  CHECK(!cap.evs[3].complete);
-  push(1, 3, 48);
-  push(1, 4, 64);
-  push(0, 5, 80);
-  REQUIRE(cap.evs.size() == 6);          // frames 2..4 never begin
-  CHECK(cap.evs[4].hdr.frame_id == 5);
-  CHECK(cap.evs[5].complete);
-  CHECK(cap.evs[5].lat.skipped_before == 0);
-  CHECK(fs.enh_skipped() == 1);
-  CHECK(fs.enh_group_dropped() == 3);
-  CHECK(fs.enh_lost() == 1);             // the ladder hears of the hit, not its fallout
+// 1:4 group with a hole in E1 and no repairs: the record calls E1 dead when
+// the packet behind the hole arrives, E1 is given up at once, E2..E4 go with
+// it, the next base plays, and no AU counts as skipped.
+TEST(quick_skip_drops_a_dead_enhance_group) {
+  SkipRig r;
+  r.push(0, 0, 0, 1000);
+  r.push(1, 1, 16, 1000, 2);             // E1, one fragment short
+  r.fs.poll(16);
+  REQUIRE(r.cap.evs.size() == 4);        // B E (0), B E (1): no wait
+  CHECK(!r.cap.evs[3].complete);
+  r.push(1, 2, 32, 1000);
+  r.push(1, 3, 48, 1000);
+  r.push(1, 4, 64, 1000);
+  r.push(0, 5, 80, 1000);
+  REQUIRE(r.cap.evs.size() == 6);        // frames 2..4 never begin
+  CHECK(r.cap.evs[4].hdr.frame_id == 5);
+  CHECK(r.cap.evs[5].complete);
+  CHECK(r.cap.evs[5].lat.skipped_before == 0);
+  CHECK(r.fs.enh_skipped() == 1);
+  CHECK(r.fs.enh_group_dropped() == 3);
+  CHECK(r.fs.enh_lost() == 1);           // the ladder hears of the hit, not its fallout
 }
 
-// A wholly lost enhance frame is proven enhance by the frag sequence: short
-// wait, no skipped AU. A lost base keeps the full wait and is reported.
+// A wholly lost enhance frame is proven enhance by the frag sequence and
+// settled by the record: no wait, no skipped AU. A lost base keeps the full
+// wait and is reported.
 TEST(quick_skip_tells_a_lost_enhance_from_a_lost_base) {
-  Capture cap;
-  FrameStream fs(skip_cfg(8), cap.cbs());
-  mabur::Fragmenter fb, fe;
-  std::vector<uint8_t> pay(400, 0x5A);
-  auto push = [&](uint8_t sid, uint16_t id, uint64_t t, bool send = true) {
-    for (auto& p : frag_frame(sid ? fe : fb, id, pay))
-      if (send) fs.push_fragment(sid, p.data(), p.size(), t);
-  };
-  push(0, 0, 0);
-  push(1, 1, 16);
-  push(0, 2, 32);
-  push(1, 3, 48, false);
-  push(0, 4, 64);
-  fs.poll(71);
-  CHECK(cap.evs.size() == 6);
-  fs.poll(72);
-  REQUIRE(cap.evs.size() == 8);
-  CHECK(cap.evs[7].lat.skipped_before == 0);
-  CHECK(fs.enh_lost() == 1);
-  push(1, 5, 80);
-  push(0, 6, 96, false);                 // a base is lost
-  push(1, 7, 112);
-  fs.poll(150);
-  CHECK(cap.evs.size() == 10);
-  fs.poll(162);
-  REQUIRE(cap.evs.size() == 12);
-  CHECK(cap.evs[11].lat.skipped_before == 1);
+  SkipRig r;
+  r.push(0, 0, 0, 400);
+  r.push(1, 1, 16, 400);
+  r.push(0, 2, 32, 400);
+  r.push(1, 3, 48, 400, -1, false);
+  r.push(0, 4, 64, 400);
+  r.fs.poll(64);
+  REQUIRE(r.cap.evs.size() == 8);
+  CHECK(r.cap.evs[7].lat.skipped_before == 0);
+  CHECK(r.fs.enh_lost() == 1);
+  r.push(1, 5, 80, 400);
+  r.push(0, 6, 96, 400, -1, false);      // a base is lost
+  r.push(1, 7, 112, 400);
+  r.fs.poll(150);
+  CHECK(r.cap.evs.size() == 10);
+  r.fs.poll(162);
+  REQUIRE(r.cap.evs.size() == 12);
+  CHECK(r.cap.evs[11].lat.skipped_before == 1);
+}
+
+// Nobody asks for a re-send: a dead base frame, and a base frame nobody
+// heard, are given up as soon as the record proves them, not a wait later.
+TEST(a_dead_base_is_given_up_at_once_when_no_resend_is_asked_for) {
+  SkipRig r;
+  r.fs.set_resend_wait(false);
+  r.push(0, 0, 0, 1000, 1);              // dead once the packet behind the hole is in
+  r.fs.poll(0);
+  REQUIRE(r.cap.evs.size() == 2);
+  CHECK(!r.cap.evs[1].complete);
+  CHECK(r.fs.enh_skipped() == 0);        // not an enhance skip
+  r.push(1, 1, 16, 400);
+  r.push(0, 2, 32, 400, -1, false);      // a base nobody heard
+  r.push(1, 3, 48, 400);
+  r.fs.poll(48);
+  REQUIRE(r.cap.evs.size() == 6);
+  CHECK(r.cap.evs[5].lat.skipped_before == 1);
+}
+
+// A frame with a hole its repairs can still fill is kept while its own
+// packets keep coming, however long they take on the air; the gap timeout
+// only ends the wait once the link has gone quiet.
+TEST(a_frame_that_can_still_heal_waits_for_its_repairs) {
+  for (const bool quiet : {false, true}) {
+    Capture cap;
+    FrameStream fs{FrameStreamCfg{}, cap.cbs()};
+    FrameLedger led{1};
+    fs.set_ledger(&led);
+    mabur::Fragmenter f;
+    const auto v = frag_frame(f, 0, std::vector<uint8_t>(6000, 0x5A));
+    REQUIRE(v.size() >= 6);
+    const auto pkt = [&](size_t place) {
+      FrameLedger::Pkt p;
+      p.frame_no = 0;
+      p.n = static_cast<uint8_t>(v.size());
+      p.r = 2;
+      p.repair = place >= v.size();
+      p.idx = static_cast<uint8_t>(p.repair ? place - v.size() : place);
+      p.seq = p.repair ? 0 : static_cast<uint32_t>(place);
+      return p;
+    };
+    const auto frag = [&](size_t i, uint64_t t) {
+      FragArrival a;
+      a.sw_seq = static_cast<uint32_t>(i);
+      a.have_sw_seq = true;
+      fs.push_fragment(0, v[i].data(), v[i].size(), t, a);
+    };
+    // A slow rung: one packet every 30 ms, fragment 1 lost.
+    uint64_t t = 0;
+    const size_t upto = quiet ? 3 : v.size();
+    for (size_t i = 0; i < upto; ++i, t += 30) {
+      if (i == 1) continue;
+      led.on_packet(pkt(i));
+      frag(i, t);
+      fs.poll(t);
+    }
+    if (quiet) {
+      // Nothing more arrives: the frame is cut one gap timeout after the last packet.
+      fs.poll(t - 30 + 49);
+      CHECK(cap.evs.size() == 1);
+      fs.poll(t - 30 + 50);
+      REQUIRE(cap.evs.size() == 2);
+      CHECK(!cap.evs[1].complete);
+      continue;
+    }
+    CHECK(t > 150);                      // three gap timeouts after the hole
+    CHECK(cap.evs.size() == 1);          // begun, still waiting
+    // Its first repair arrives and the decoder hands the lost fragment over.
+    led.on_packet(pkt(v.size()));
+    frag(1, t);
+    REQUIRE(cap.evs.size() == 2);
+    CHECK(cap.evs[1].complete);
+    CHECK(fs.frames_truncated() == 0);
+  }
 }
 
 // A holed base is never skipped early: the NACK needs that time.
 TEST(quick_skip_leaves_a_holed_base_alone) {
+  SkipRig r;
+  r.push(0, 0, 0, 1000, 2);
+  r.push(1, 1, 16, 1000);
+  r.fs.poll(40);
+  CHECK(r.cap.evs.size() == 1);
+  // The re-send fills the hole.
+  mabur::Fragmenter again;
+  auto b = frag_frame(again, 0, std::vector<uint8_t>(1000, 0x5A));
+  r.fs.push_fragment(0, b[2].data(), b[2].size(), 41);
+  REQUIRE(r.cap.evs.size() == 4);
+  CHECK(r.cap.evs[1].complete);
+  CHECK(r.cap.evs[3].complete);
+}
+
+// Without a loss record a holed enhance frame waits its gap timeout.
+TEST(no_quick_skip_without_a_loss_record) {
   Capture cap;
-  FrameStream fs(skip_cfg(8), cap.cbs());
+  FrameStream fs({50, 8}, cap.cbs());
   mabur::Fragmenter fb, fe;
-  std::vector<uint8_t> pay(1000, 0x5A);
-  auto b = frag_frame(fb, 0, pay);
-  for (size_t i = 0; i < b.size(); ++i)
-    if (i != 2) fs.push_fragment(0, b[i].data(), b[i].size(), 0);
-  for (auto& p : frag_frame(fe, 1, pay)) fs.push_fragment(1, p.data(), p.size(), 16);
-  fs.poll(40);
-  CHECK(cap.evs.size() == 1);
-  fs.push_fragment(0, b[2].data(), b[2].size(), 41);
-  REQUIRE(cap.evs.size() == 4);
-  CHECK(cap.evs[1].complete);
-  CHECK(cap.evs[3].complete);
+  const std::vector<uint8_t> pay(1000, 0x5A);
+  for (auto& p : frag_frame(fb, 0, pay)) fs.push_fragment(0, p.data(), p.size(), 0);
+  auto e = frag_frame(fe, 1, pay);
+  for (size_t i = 0; i < e.size(); ++i)
+    if (i != 2) fs.push_fragment(1, e[i].data(), e[i].size(), 16);
+  for (auto& p : frag_frame(fe, 2, pay)) fs.push_fragment(1, p.data(), p.size(), 32);
+  fs.poll(60);
+  CHECK(cap.evs.size() == 3);            // E1 still open
+  fs.poll(66);
+  CHECK(cap.evs.size() >= 4);
+  CHECK(fs.enh_skipped() == 0);
 }
 
 TEST(discontinuity_resets_ordering) {

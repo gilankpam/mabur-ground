@@ -54,17 +54,41 @@ void LinkHealthAssembler::on_probe_body(uint8_t card,
                        static_cast<double>(m.mono_us) / 1000.0);
 }
 
+// The decoder's counters, or with exact_loss the loss record's in their
+// place: pre-FEC loss is every settled packet of the layer (repairs cross
+// the same air), residual loss is the undelivered sources of dead frames,
+// and "stale" is a frame heard at another rate than the commanded one. A
+// re-send does not take a loss back, as with the decoder's counters.
+mabur::UepDecoder::LayerStats LinkHealthAssembler::layer(Aggregator& agg, int sid) const {
+  auto s = agg.decoder().stats(sid);
+  if (!cfg_.exact_loss) return s;
+  const auto& c = agg.ledger().counts(sid);
+  s.arr_expected = c.pkts;
+  s.arr_arrived = c.pkts_got;
+  s.arr_expected_stale = c.pkts_old;
+  s.arr_arrived_stale = c.pkts_got_old;
+  s.syms_delivered = c.src - c.src_lost;
+  s.syms_recovered = 0;
+  s.syms_retx = 0;
+  s.syms_abandoned = c.src_lost;
+  s.syms_abandoned_stale = c.src_lost_old;
+  return s;
+}
+
 LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
                                                     Aggregator& agg,
                                                     const LinkHealthInputs& in) {
   Tick out;
+  agg.ledger().set_rate(static_cast<uint8_t>(in.op.mcs));
+  const auto base = layer(agg, 0);
+  const auto enh = layer(agg, 1);
   // Transition boundaries for loss attribution + settle-blank of the two
   // residual decision windows + clear of the two util decision windows:
   // gs/src/transition_edge.h (extracted so
   // tests/test_transition_edge.cpp can pin what an edge blanks; the util
   // windows rejoined it after flight 0026).
-  edge_.on_tick(in.op, agg.decoder(), s1_resid_cur_, s3_resid_cur_,
-                s1_loss_cur_, s3_loss_cur_, now_ms);
+  edge_.on_tick(in.op, agg.decoder(), base_resid_cur_, enh_resid_cur_,
+                base_loss_cur_, enh_loss_cur_, now_ms, cfg_.exact_loss);
 
   // Control step: post-FEC residual from the FEC decoder's own abandonment
   // counters — ONE formula for every consumer, see
@@ -73,8 +97,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   // dropped it; maburd never read it).
   std::array<uint8_t, 2> ld{};
   for (int s = 0; s < 2; ++s) {
-    const auto lc =
-        maburgs::residual_counts(agg.decoder(), s, /*cur=*/false);
+    const auto lc = maburgs::residual_counts(s == 0 ? base : enh, /*cur=*/false);
     auto& w = layer_resid_[static_cast<size_t>(s)];
     w.add(lc.expected, lc.arrived, now_ms);
     const auto ls = w.sample(now_ms);
@@ -86,10 +109,12 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
     ld[static_cast<size_t>(s)] =
         static_cast<uint8_t>(pct < 0 ? 0 : (pct > 100 ? 100 : pct));
   }
-  const auto rc_tot =
-      maburgs::residual_counts_pooled(agg.decoder(), /*cur=*/false);
-  const auto rc_cur =
-      maburgs::residual_counts_pooled(agg.decoder(), /*cur=*/true);
+  const auto pooled = [&](bool cur) {
+    const auto b = maburgs::residual_counts(base, cur), e = maburgs::residual_counts(enh, cur);
+    return maburgs::ResidualCounts{b.arrived + e.arrived, b.expected + e.expected};
+  };
+  const auto rc_tot = pooled(false);
+  const auto rc_cur = pooled(true);
   pool_resid_.add(rc_tot.expected, rc_tot.arrived, now_ms);
   pool_resid_cur_.add(rc_cur.expected, rc_cur.arrived, now_ms);
   const auto pr = pool_resid_.sample(now_ms);
@@ -112,65 +137,65 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
                             agg.decoder().stats(1).packets_out;
   const bool starved = (pkts_now == prev_pkts_out_) && agg.last_video_us() != 0;
 
-  // s1_* names are historical (predate the 2-stream flatten): this is the
-  // BASE sid's (0) window, the critical always-decode layer that drives
+  // The BASE sid's (0) window, the critical always-decode layer that drives
   // the ladder's ordinary demote/promote decisions.
-  const auto s1 = agg.decoder().stats(0);
   // Pre-FEC (util) accounting from the ArrivalTracker:
   // expected = seq advance past the settle line, arrived = heard, booked
   // at arrival -- no repair/completion lag, and a denominator that does
   // not depend on decoder progress after a re-key. The total feeds the
   // sideport/ctl-log gauge, the current-only side feeds block 5 (util).
-  s1_loss_.add(s1.arr_expected, s1.arr_arrived, now_ms);
-  const auto s1_sample = s1_loss_.sample(now_ms);
-  s1_loss_cur_.add(s1.arr_expected - s1.arr_expected_stale,
-                  s1.arr_arrived - s1.arr_arrived_stale, now_ms);
-  const auto s1_cur_sample = s1_loss_cur_.sample(now_ms);
+  base_loss_.add(base.arr_expected, base.arr_arrived, now_ms);
+  const auto base_sample = base_loss_.sample(now_ms);
+  base_loss_cur_.add(base.arr_expected - base.arr_expected_stale,
+                  base.arr_arrived - base.arr_arrived_stale, now_ms);
+  // The two util inputs are ratios against a threshold: they are read over
+  // at least kMinSample packets, so they mean the same at a rung and frame
+  // rate that puts 20 packets in the window as at one that puts 1000.
+  const uint64_t min_n = cfg_.exact_loss ? kMinSample : 0;
+  const auto base_cur_sample = base_loss_cur_.sample(now_ms, min_n);
   // Both layers pooled for the exported gauge (sin.pre_fec_loss below):
   // the enh layer's erasures are as real on air as the base layer's, and
   // the OSD's LOSS row is the pilot's view of the downlink, not of the
-  // ladder's input. Summed monotonic totals keep S1LossWindow's reset
+  // ladder's input. Summed monotonic totals keep LossWindow's reset
   // detection intact (both layers re-key together).
   {
-    const auto s2 = agg.decoder().stats(1);
-    pre_loss_all_.add((s1.arr_expected - s1.arr_expected_stale) +
-                         (s2.arr_expected - s2.arr_expected_stale),
-                     (s1.arr_arrived - s1.arr_arrived_stale) +
-                         (s2.arr_arrived - s2.arr_arrived_stale),
+    pre_loss_all_.add((base.arr_expected - base.arr_expected_stale) +
+                         (enh.arr_expected - enh.arr_expected_stale),
+                     (base.arr_arrived - base.arr_arrived_stale) +
+                         (enh.arr_arrived - enh.arr_arrived_stale),
                      now_ms);
   }
   const auto pre_all_sample = pre_loss_all_.sample(now_ms);
 
   // Block 4's instant-demote input: BASE post-FEC loss from the FEC
-  // decoder's own abandonment count, mirroring s3_resid_cur below. See
+  // decoder's own abandonment count, mirroring enh_resid_cur below. See
   // gs/src/ladder_residual.cpp for why this replaced the packet-level
   // delivery window.
-  const auto s1_rc = maburgs::ladder_residual_counts(agg.decoder());
-  s1_resid_cur_.add(s1_rc.expected, s1_rc.arrived, now_ms);
-  const auto s1_rcur_sample = s1_resid_cur_.sample(now_ms);
+  const auto base_rc = maburgs::residual_counts(base, /*cur=*/true);
+  base_resid_cur_.add(base_rc.expected, base_rc.arrived, now_ms);
+  const auto base_rcur_sample = base_resid_cur_.sample(now_ms);
 
-  // s3 feedback for the probe-before-promote / s3-demote logic: pre-FEC
-  // loss (same shape as s1's window), scored against the CURRENT rung's
-  // budget. s3_* names are historical too: this is the ENH sid's (1)
+  // enh feedback for the probe-before-promote / enh-demote logic: pre-FEC
+  // loss (same shape as base's window), scored against the CURRENT rung's
+  // budget. This is the ENH sid's (1)
   // window — the shed-able layer the probe candidate rides.
-  const auto s3 = agg.decoder().stats(1);
-  s3_loss_.add(s3.arr_expected, s3.arr_arrived, now_ms);
-  const auto s3_sample = s3_loss_.sample(now_ms);
+  enh_loss_.add(enh.arr_expected, enh.arr_arrived, now_ms);
+  const auto enh_sample = enh_loss_.sample(now_ms);
 
   // + syms_retx mirrors ladder_residual.cpp's abandoned term (enh never has
   // retx today; keeps the two paths symmetric).
-  const uint64_t s3_ab_cur =
-      s3.syms_abandoned - s3.syms_abandoned_stale + s3.syms_retx;
-  const uint64_t s3_exp_cur = s3.syms_delivered + s3.syms_recovered + s3_ab_cur;
-  s3_loss_cur_.add(s3.arr_expected - s3.arr_expected_stale,
-                  s3.arr_arrived - s3.arr_arrived_stale, now_ms);
-  s3_resid_cur_.add(s3_exp_cur, s3_exp_cur - s3_ab_cur, now_ms);
-  const auto s3_cur_sample = s3_loss_cur_.sample(now_ms);
-  const auto s3_rcur_sample = s3_resid_cur_.sample(now_ms);
+  const uint64_t enh_ab_cur =
+      enh.syms_abandoned - enh.syms_abandoned_stale + enh.syms_retx;
+  const uint64_t enh_exp_cur = enh.syms_delivered + enh.syms_recovered + enh_ab_cur;
+  enh_loss_cur_.add(enh.arr_expected - enh.arr_expected_stale,
+                  enh.arr_arrived - enh.arr_arrived_stale, now_ms);
+  enh_resid_cur_.add(enh_exp_cur, enh_exp_cur - enh_ab_cur, now_ms);
+  const auto enh_cur_sample = enh_loss_cur_.sample(now_ms, min_n);
+  const auto enh_rcur_sample = enh_resid_cur_.sample(now_ms);
 
   // Probe window: union block counters for
   // the profile currently commanded, windowed by the same machinery as the
-  // s1/s3 windows above. Blanked on a commanded-profile change so it
+  // base/enh windows above. Blanked on a commanded-profile change so it
   // refills only from bodies carrying the new profile (RCF lag + the
   // finalize window). Per-card siblings are diagnostics only -- the ladder
   // reads the union, because that is the path production video takes.
@@ -210,12 +235,12 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
   // process.
   probe_rows_ = probe_track_.take_finalized();
 
-  // The strongest card that ACTUALLY RECEIVED s1-or-s3 this feedback
+  // The strongest card that ACTUALLY RECEIVED base-or-enh this feedback
   // window supplies all three RF labels. Freshness is part of the argmax,
   // not a filter after it (select_label_card, rf_labels.h): a card whose
   // front-end wedged keeps a frozen-high EMA and would otherwise outrank
   // a live sibling forever. -1 = nothing measured this window, so all
-  // three labels stay NaN -- inert for the fade trigger, null on the wire.
+  // three labels stay NaN -- null on the wire.
   for (int i = 0; i < cfg_.n_cards; ++i) {
     const auto& ct = agg.card(i).rf_pool;
     label_card_inputs_[static_cast<size_t>(i)] = maburgs::CardLabelInput{
@@ -223,7 +248,7 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
         ct.snr_ema, snr_ok(i)};
   }
   const int best_card = maburgs::select_label_card(label_card_inputs_);
-  // SNR (label + fade input) and EVM (label only) come from that ONE card,
+  // SNR and EVM (labels only) come from that ONE card,
   // never independently-best across cards, so the three are a coherent
   // single-card snapshot of the same radio at the same instant.
   double rf_snr_db = std::numeric_limits<double>::quiet_NaN();
@@ -240,21 +265,21 @@ LinkHealthAssembler::Tick LinkHealthAssembler::tick(double now_ms,
 
   // Every demote input reads the CURRENT-rung (attributed) value; stale
   // transition debris can no longer fire any demote. Unconditional.
-  // sample_valid / s3_valid / s3_expected_syms stay
+  // sample_valid / enh_valid / enh_expected_syms stay
   // total-based on purpose: they gate "was there traffic at all", and an
   // all-stale window must still count as feedback (a cur-based valid
   // would un-stamp last_feedback_ms_ and could walk into the blind-side
   // timeout during a long boundary).
   maburgs::LinkHealth health{
-      s1_sample.valid,
-      s1_cur_sample.valid ? s1_cur_sample.loss : 0.0,
-      s1_rcur_sample.valid ? s1_rcur_sample.loss : 0.0,
+      base_sample.valid,
+      base_cur_sample.valid ? base_cur_sample.loss : 0.0,
+      base_rcur_sample.valid ? base_rcur_sample.loss : 0.0,
       starved};
-  health.s3_valid = s3_sample.valid;
-  health.s3_pre_fec_loss = s3_cur_sample.valid ? s3_cur_sample.loss : 0.0;
-  health.s3_residual_loss =
-      s3_rcur_sample.valid ? s3_rcur_sample.loss : 0.0;
-  health.s3_expected_syms = s3_loss_.expected_in_window(now_ms);
+  health.enh_valid = enh_sample.valid;
+  health.enh_pre_fec_loss = enh_cur_sample.valid ? enh_cur_sample.loss : 0.0;
+  health.enh_residual_loss =
+      enh_rcur_sample.valid ? enh_rcur_sample.loss : 0.0;
+  health.enh_expected_syms = enh_loss_.expected_in_window(now_ms);
   // Probe gate inputs. probe_rung is the rung
   // the sample was commanded at. The h.probe_rung == pr equality the
   // controller checks against is always true in practice -- both sides

@@ -39,18 +39,15 @@ TEST(missing_keys_fall_back_to_defaults) {
   CHECK(cfg.video.frame_lookahead == 8);
 }
 
-// Actual-overhead ranges (airtime-balance-uep): static_overhead's default
-// and validation range are doubled from cmd-value semantics ([0.10, 1.0]
-// default 0.25) to actual-air semantics ([0.1, 2.0] default 0.5).
-// Same-rate-fixed-pairs: static_overhead split into a base/enh
-// pair, both keeping the old scalar's default/range.
+// The static pin's overhead is a base/enh pair in actual-air terms
+// ([0.1, 2.0]), defaulting to the ladder rungs' pair.
 TEST(static_overhead_default_and_range) {
   auto cfg = maburgs::load_config(write_tmp(""));
   CHECK(cfg.link.static_overhead_base > 0.499 && cfg.link.static_overhead_base < 0.501);
-  CHECK(cfg.link.static_overhead_enh > 0.499 && cfg.link.static_overhead_enh < 0.501);
+  CHECK(cfg.link.static_overhead_enh > 0.249 && cfg.link.static_overhead_enh < 0.251);
   auto cfg2 = maburgs::load_config(write_tmp("[link]\n"));
   CHECK(cfg2.link.static_overhead_base > 0.499 && cfg2.link.static_overhead_base < 0.501);
-  CHECK(cfg2.link.static_overhead_enh > 0.499 && cfg2.link.static_overhead_enh < 0.501);
+  CHECK(cfg2.link.static_overhead_enh > 0.249 && cfg2.link.static_overhead_enh < 0.251);
 
   bool threw = false;
   try {
@@ -95,7 +92,7 @@ TEST(stale_video_silence_ms_key_throws) {
   CHECK(threw);
 }
 
-// Removed when the s3 residual demote became instant: with attribution
+// Removed when the enh residual demote became instant: with attribution
 // unconditional, the confirm window had nothing left to guard against. Strict
 // keys mean a tuned device config naming it must be edited by hand BEFORE the
 // new binary starts, or maburgs crash-loops at 2 s.
@@ -251,7 +248,7 @@ TEST(stats_defaults_disabled) {
   REQUIRE(cfg.stats.out.size() == 1);
   CHECK(cfg.stats.out[0].host == "127.0.0.1");
   CHECK(cfg.stats.out[0].port == 8300);
-  CHECK(cfg.stats.interval_ms == 500);
+  CHECK(cfg.stats.interval_ms == 200);
 }
 
 TEST(stats_section_parses_and_validates) {
@@ -414,11 +411,11 @@ TEST(gs_load_config_reports_defaulted_keys) {
       "\n[stats]\ninterval_ms = 500\n");
   std::vector<std::string> defaulted;
   auto cfg = maburgs::load_config(path, &defaulted);
-  CHECK(cfg.link.feedback_ms == 100);
+  CHECK(cfg.link.feedback_ms == 50);
   bool saw_bool = false, saw_int = false, saw_section = false;
   for (const std::string& d : defaulted) {
     if (d == "stats.enable=false") saw_bool = true;       // via get_bool
-    if (d == "link.feedback_ms=100") saw_int = true;      // via get_int
+    if (d == "link.feedback_ms=50") saw_int = true;       // via get_int
     if (d == "radio=(section absent)") saw_section = true;
   }
   CHECK(saw_bool);
@@ -443,7 +440,7 @@ TEST(gs_load_config_errors_carry_file_and_line) {
 // Four keys were once guarded by a bare `if (contains(...))` with no `get_*`
 // call and no `else note_default`, so their absence silently vanished from the
 // defaulted-key report -- radio.cards, link.ladder, plus the two
-// sentinel-guarded keys link.s3_down_util and link.probe.max_util (whose guard
+// sentinel-guarded keys link.enh_down_util and link.probe.max_util (whose guard
 // must stay: an absent value resolves to link.down_util, not to get_num's own
 // default).
 TEST(gs_load_config_reports_previously_invisible_defaults) {
@@ -457,27 +454,21 @@ TEST(gs_load_config_reports_previously_invisible_defaults) {
   CHECK(cfg.link.ladder_cfg.ladder.size() == 6);
 
   bool saw_cards = false, saw_ladder = false,
-       saw_s3_down_util = false, saw_probe_max_util = false;
+       saw_enh_down_util = false, saw_probe_max_util = false;
   for (const std::string& d : defaulted) {
     if (d == "radio.cards=(auto-scan)") saw_cards = true;
     if (d == "link.ladder=(6 default rungs)") saw_ladder = true;
-    if (d == "link.s3_down_util=(defaults to link.down_util)") saw_s3_down_util = true;
-    if (d == "link.probe.max_util=(defaults to link.down_util)") saw_probe_max_util = true;
-    // The "report a fake number" trap: an absent link.s3_down_util must
-    // never be reported as get_num's own default (0.35) -- it resolves to
-    // link.down_util (0.4 in this fixture, not 0.35) after this function
-    // returns, so a line naming 0.35 would be a lie.
-    if (d.rfind("link.s3_down_util=", 0) == 0)
-      CHECK(d.find("0.35") == std::string::npos);
+    if (d.rfind("link.enh_down_util=0.15", 0) == 0) saw_enh_down_util = true;
+    if (d.rfind("link.probe.max_util=0.05", 0) == 0) saw_probe_max_util = true;
   }
   CHECK(saw_cards);
   CHECK(saw_ladder);
-  CHECK(saw_s3_down_util);
+  CHECK(saw_enh_down_util);
   CHECK(saw_probe_max_util);
-  // Confirms the sentinel resolution actually ran to down_util (0.4), not
-  // to get_num's own out-of-band default (0.35).
-  CHECK(std::abs(cfg.link.ladder_cfg.s3_down_util - 0.4) < 1e-9);
-  CHECK(std::abs(cfg.link.ladder_cfg.probe.max_util - 0.4) < 1e-9);
+  // An absent enh_down_util / probe.max_util is the flight value, whatever
+  // down_util the file sets.
+  CHECK(std::abs(cfg.link.ladder_cfg.enh_down_util - 0.15) < 1e-9);
+  CHECK(std::abs(cfg.link.ladder_cfg.probe.max_util - 0.05) < 1e-9);
 }
 
 TEST(radio_channels_default_set_and_auto) {
@@ -587,7 +578,7 @@ TEST(hop_defaults_when_absent) {
   auto cfg = maburgs::load_config(write_tmp(""));
   CHECK(cfg.hop.window_ms == 150 && cfg.hop.persist == 2);
   CHECK(cfg.hop.dwell_observe_ms == 20 && cfg.hop.dwell_period_ms == 1000);
-  CHECK(cfg.hop.confirm_ms == 500 && cfg.hop.verify_ms == 1000 && cfg.hop.cooldown_ms == 2000);
+  CHECK(cfg.hop.confirm_ms == 1000 && cfg.hop.verify_ms == 1000 && cfg.hop.cooldown_ms == 2000);
   CHECK(cfg.hop.max_hops_per_min == 4 && cfg.hop.backoff_ms == 30000 && cfg.hop.one_card_repeats == 5);
   CHECK(cfg.hop.verdict.loss_pct == 3.0 && cfg.hop.verdict.weak_rssi_dbm == -78);
   CHECK(cfg.radio.scan.busy.busy_dbm == -83 && cfg.radio.scan.busy.blocked_pct == 30.0);
@@ -625,9 +616,9 @@ TEST(hop_verdict_rejects_starved_frac) {
 TEST(hop_parses_and_validates) {
   auto cfg = maburgs::load_config(write_tmp(
       "[hop]\nwindow_ms = 200\npersist = 3\ndwell_observe_ms = 8\n"
-      "[hop.verdict]\nrecovered_x = 5\nweak_rssi_dbm = -80\n"));
+      "[hop.verdict]\nloss_pct = 5\nweak_rssi_dbm = -80\n"));
   CHECK(cfg.hop.window_ms == 200 && cfg.hop.persist == 3 && cfg.hop.dwell_observe_ms == 8);
-  CHECK(cfg.hop.verdict.recovered_x == 5 && cfg.hop.verdict.weak_rssi_dbm == -80);
+  CHECK(cfg.hop.verdict.loss_pct == 5 && cfg.hop.verdict.weak_rssi_dbm == -80);
   bool threw = false;
   try { maburgs::load_config(write_tmp("[hop]\nwindow_ms = 10\n")); }
   catch (const std::runtime_error& e) { threw = std::string(e.what()).find("hop.window_ms") != std::string::npos; }
@@ -890,23 +881,17 @@ TEST(video_frame_keys) {
 // bundle json's ladder -- a regression back to half-scale values here would
 // parse and validate silently (all in-range), so this test exists to catch
 // exactly that.
-TEST(ladder_defaults_to_spec_six_rung_ladder) {
+TEST(ladder_defaults_to_the_flight_ladder) {
+  // No "link.ladder" key: the ladder the bundle ships.
   auto cfg = maburgs::load_config(write_tmp(""));
   auto& L = cfg.link.ladder_cfg.ladder;
-  CHECK(L.size() == 6);
-  for (auto& r : L) CHECK(r.bw == 20);
-  CHECK(L[0].mcs == 0); CHECK(L[0].overhead_base > 1.999 && L[0].overhead_base < 2.001);
-  CHECK(L[1].mcs == 2); CHECK(L[1].overhead_base > 0.999 && L[1].overhead_base < 1.001);
-  CHECK(L[2].mcs == 4); CHECK(L[2].overhead_base > 0.499 && L[2].overhead_base < 0.501);
-  CHECK(L[3].mcs == 5); CHECK(L[3].overhead_base > 0.499 && L[3].overhead_base < 0.501);
-  // mcs6 rung at 0.5 (cmd-value 0.25, not the originally designed cmd-value
-  // 0.15) — see the ladder_cfg comment in gs/src/config.h and
-  // docs/findings/2026-07-27-mcs6-bench-anomaly.md.
-  CHECK(L[4].mcs == 6); CHECK(L[4].overhead_base > 0.499 && L[4].overhead_base < 0.501);
-  CHECK(L[5].mcs == 7); CHECK(L[5].overhead_base > 0.199 && L[5].overhead_base < 0.201);
-  // Same-rate-fixed-pairs: the struct default duplicates each
-  // rung's value into overhead_enh too.
-  for (auto& r : L) CHECK(std::abs(r.overhead_enh - r.overhead_base) < 1e-9);
+  REQUIRE(L.size() == 6);
+  for (size_t i = 0; i < L.size(); ++i) {
+    CHECK(L[i].mcs == static_cast<int>(i));
+    CHECK(L[i].bw == 20);
+    CHECK(std::abs(L[i].overhead_base - 0.5) < 1e-9);
+    CHECK(std::abs(L[i].overhead_enh - 0.25) < 1e-9);
+  }
 }
 
 // Same-rate-fixed-pairs: rung overhead is now a base/enh pair.
@@ -1030,10 +1015,10 @@ TEST(ladder_over_eight_entries_rejected) {
 }
 
 TEST(max_mcs_filters_effective_ladder) {
-  auto cfg = maburgs::load_config(write_tmp("[link]\nmax_mcs = 5\n"));
+  auto cfg = maburgs::load_config(write_tmp("[link]\nmax_mcs = 3\n"));
   auto& L = cfg.link.ladder_cfg.ladder;
   CHECK(L.size() == 4);
-  for (auto& r : L) CHECK(r.mcs <= 5);
+  for (auto& r : L) CHECK(r.mcs <= 3);
 }
 
 TEST(max_mcs_zero_keeps_single_mcs0_rung) {
@@ -1087,14 +1072,14 @@ TEST(up_util_must_be_strictly_positive) {
 
 TEST(ladder_threshold_keys_parse_with_defaults) {
   auto cfg = maburgs::load_config(write_tmp(""));
-  CHECK(cfg.link.ladder_cfg.down_util > 0.599 && cfg.link.ladder_cfg.down_util < 0.601);
+  CHECK(cfg.link.ladder_cfg.down_util > 0.349 && cfg.link.ladder_cfg.down_util < 0.351);
   CHECK(cfg.link.ladder_cfg.up_util > 0.149 && cfg.link.ladder_cfg.up_util < 0.151);
   CHECK(cfg.link.ladder_cfg.confirm_ms == 250);
-  CHECK(cfg.link.ladder_cfg.clean_ms == 5000);
+  CHECK(cfg.link.ladder_cfg.clean_ms == 1500);
   CHECK(cfg.link.ladder_cfg.probation_ms == 3000);
-  CHECK(cfg.link.ladder_cfg.penalty_base_ms == 10000);
-  CHECK(cfg.link.ladder_cfg.penalty_max_ms == 60000);
-  CHECK(cfg.link.ladder_cfg.hold_after_down_ms == 4000);
+  CHECK(cfg.link.ladder_cfg.penalty_base_ms == 5000);
+  CHECK(cfg.link.ladder_cfg.penalty_max_ms == 10000);
+  CHECK(cfg.link.ladder_cfg.hold_after_down_ms == 0);
   CHECK(cfg.link.ladder_cfg.min_between_changes_ms == 150);
   CHECK(cfg.link.ladder_cfg.feedback_timeout_ms == 1000);
 
@@ -1126,25 +1111,35 @@ TEST(au_ring_values_load) {
   CHECK(c.au_ring.slot_count == 8);
 }
 
-// link.s3_* keys: s3 steady-state demote tuning (LadderCfg). Strict keys
+// link.enh_* keys: enh steady-state demote tuning (LadderCfg). Strict keys
 // apply here like every other "link" key. The five flat probe_* keys went
-// with the s3 probe; link.probe replaces them.
-TEST(s3_keys_parse) {
+// with the enh probe; link.probe replaces them.
+TEST(enh_keys_parse) {
   auto cfg = maburgs::load_config(write_tmp(
-      "[link]\ns3_demote = false\ns3_down_util = 0.4\n"));
-  CHECK(!cfg.link.ladder_cfg.s3_demote);
-  CHECK(cfg.link.ladder_cfg.s3_down_util > 0.399 && cfg.link.ladder_cfg.s3_down_util < 0.401);
+      "[link]\nenh_demote = false\nenh_down_util = 0.4\n"));
+  CHECK(!cfg.link.ladder_cfg.enh_demote);
+  CHECK(cfg.link.ladder_cfg.enh_down_util > 0.399 && cfg.link.ladder_cfg.enh_down_util < 0.401);
 }
 
-// An absent s3_down_util (< 0 sentinel) resolves to the loaded down_util,
-// not the struct default 0.6 -- sentinel resolution must happen AFTER
-// down_util parses.
-TEST(s3_defaults_and_sentinel_resolution) {
-  auto cfg = maburgs::load_config(write_tmp("[link]\ndown_util = 0.35\n"));
+// The names these keys had before: a file that carries them starts, and
+// their values are not read.
+TEST(old_s3_keys_start_and_do_nothing) {
+  const auto c = maburgs::load_config(write_tmp(
+      "[link]\ns3_demote = false\ns3_down_util = 0.4\ns3_settle_ms = 100\n"));
+  CHECK(c.ignored_keys == std::vector<std::string>({
+      "link.s3_demote", "link.s3_down_util", "link.s3_settle_ms"}));
+  CHECK(c.link.ladder_cfg.enh_demote);
+  CHECK(std::abs(c.link.ladder_cfg.enh_down_util - 0.15) < 1e-9);
+  CHECK(c.link.ladder_cfg.enh_settle_ms == 300);
+}
+
+// An absent enh_down_util is the flight value, whatever down_util is set to.
+TEST(enh_defaults) {
+  auto cfg = maburgs::load_config(write_tmp("[link]\ndown_util = 0.5\n"));
   auto& lc = cfg.link.ladder_cfg;
-  CHECK(lc.s3_down_util > 0.349 && lc.s3_down_util < 0.351);
-  CHECK(lc.s3_demote);
-  CHECK(lc.s3_settle_ms == 300);
+  CHECK(lc.enh_down_util > 0.149 && lc.enh_down_util < 0.151);
+  CHECK(lc.enh_demote);
+  CHECK(lc.enh_settle_ms == 300);
 }
 
 // The four keys the debug-log consolidation removed. Unknown keys fail boot
@@ -1212,7 +1207,7 @@ TEST(rung_stats_parses_and_validates) {
 }
 
 // Removed: attribution is unconditional. The switch's remaining
-// value was reproducing pre-attribution numbers, and the instant s3
+// value was reproducing pre-attribution numbers, and the instant enh
 // residual demote makes attrib=false unsafe rather than merely different.
 TEST(stale_link_attrib_key_throws) {
   bool threw = false;
@@ -1223,32 +1218,20 @@ TEST(stale_link_attrib_key_throws) {
   CHECK(threw);
 }
 
-// link.fade: config surface for fade-aware demotes.
+// link.fade: the fade regime's config surface.
 TEST(link_fade_defaults) {
   auto cfg = maburgs::load_config(write_tmp("[link]\n"));
   CHECK(cfg.link.ladder_cfg.fade.cascade == true);
-  CHECK(cfg.link.ladder_cfg.fade.predict == true);
   CHECK(cfg.link.ladder_cfg.fade.hold_ms == 2500);
   CHECK(cfg.link.ladder_cfg.fade.confirm_ms == 100);
-  CHECK(cfg.link.ladder_cfg.fade.rssi_db == 8.0);
-  CHECK(cfg.link.ladder_cfg.fade.snr_db == 4.0);
-  CHECK(cfg.link.ladder_cfg.fade.trigger_ms == 300);
-  CHECK(cfg.link.ladder_cfg.fade.min_rung == 2);
 }
 
-TEST(link_fade_explicit_values_and_kill_switches) {
+TEST(link_fade_explicit_values_and_kill_switch) {
   auto cfg = maburgs::load_config(write_tmp(
-      "[link.fade]\ncascade = false\npredict = false\n"
-      "hold_ms = 1000\nconfirm_ms = 50\nrssi_db = 6.0\nsnr_db = 3.0\n"
-      "trigger_ms = 200\nmin_rung = 1\n"));
+      "[link.fade]\ncascade = false\nhold_ms = 1000\nconfirm_ms = 50\n"));
   CHECK(cfg.link.ladder_cfg.fade.cascade == false);
-  CHECK(cfg.link.ladder_cfg.fade.predict == false);
   CHECK(cfg.link.ladder_cfg.fade.hold_ms == 1000);
   CHECK(cfg.link.ladder_cfg.fade.confirm_ms == 50);
-  CHECK(cfg.link.ladder_cfg.fade.rssi_db == 6.0);
-  CHECK(cfg.link.ladder_cfg.fade.snr_db == 3.0);
-  CHECK(cfg.link.ladder_cfg.fade.trigger_ms == 200);
-  CHECK(cfg.link.ladder_cfg.fade.min_rung == 1);
 }
 
 TEST(link_fade_rejects_unknown_key_and_bad_ranges) {
@@ -1257,16 +1240,92 @@ TEST(link_fade_rejects_unknown_key_and_bad_ranges) {
     maburgs::load_config(write_tmp("[link.fade]\nbogus = 1\n"));
     CHECK(false);
   } catch (const std::exception&) {}
-  // bounds: confirm_ms 20-1000, trigger_ms 50-5000, hold_ms 0-60000,
-  // min_rung 0-15, rssi_db/snr_db 0.5-40
+  // bounds: confirm_ms 20-1000, hold_ms 0-60000
   try {
     maburgs::load_config(write_tmp("[link.fade]\nconfirm_ms = 5\n"));
     CHECK(false);
   } catch (const std::exception&) {}
   try {
-    maburgs::load_config(write_tmp("[link.fade]\nrssi_db = 0.1\n"));
+    maburgs::load_config(write_tmp("[link.fade]\nhold_ms = -1\n"));
     CHECK(false);
   } catch (const std::exception&) {}
+}
+
+// A settings file that leaves a key out is tuned like the shipped bundle:
+// the defaults ARE the flight values. link.max_mcs is left out on purpose:
+// it caps the file's own ladder, and the bundle's 5 equals its top rung.
+TEST(an_empty_file_is_tuned_like_the_bundle) {
+  const auto b = maburgs::load_config(std::string(MABUR_GS_BUNDLE_DIR) + "/maburgs.default.toml");
+  for (const maburgs::Config& d : {maburgs::Config{}, maburgs::load_config(write_tmp("")),
+                                    maburgs::load_config(write_tmp("[link]\n[link.probe]\n[hop]\n[video]\n"
+                                                                   "[stats]\n[debug_log]\n"))}) {
+    const auto& l = d.link.ladder_cfg;
+    const auto& bl = b.link.ladder_cfg;
+    REQUIRE(l.ladder.size() == bl.ladder.size());
+    for (size_t i = 0; i < l.ladder.size(); ++i) {
+      CHECK(l.ladder[i].mcs == bl.ladder[i].mcs);
+      CHECK(l.ladder[i].bw == bl.ladder[i].bw);
+      CHECK(l.ladder[i].overhead_base == bl.ladder[i].overhead_base);
+      CHECK(l.ladder[i].overhead_enh == bl.ladder[i].overhead_enh);
+    }
+    CHECK(l.down_util == bl.down_util);
+    CHECK(l.up_util == bl.up_util);
+    CHECK(l.confirm_ms == bl.confirm_ms);
+    CHECK(l.clean_ms == bl.clean_ms);
+    CHECK(l.probation_ms == bl.probation_ms);
+    CHECK(l.penalty_base_ms == bl.penalty_base_ms);
+    CHECK(l.penalty_max_ms == bl.penalty_max_ms);
+    CHECK(l.hold_after_down_ms == bl.hold_after_down_ms);
+    CHECK(l.min_between_changes_ms == bl.min_between_changes_ms);
+    CHECK(l.feedback_timeout_ms == bl.feedback_timeout_ms);
+    CHECK(l.starved_confirm_ms == bl.starved_confirm_ms);
+    CHECK(l.enh_demote == bl.enh_demote);
+    CHECK(l.enh_down_util == bl.enh_down_util);
+    CHECK(l.enh_settle_ms == bl.enh_settle_ms);
+    CHECK(l.probe.enable == bl.probe.enable);
+    CHECK(l.probe.rung_offset == bl.probe.rung_offset);
+    CHECK(l.probe.clean_bodies == bl.probe.clean_bodies);
+    CHECK(l.probe.max_util == bl.probe.max_util);
+    CHECK(l.probe.silence_ms == bl.probe.silence_ms);
+    CHECK(l.fade.cascade == bl.fade.cascade);
+    CHECK(l.fade.hold_ms == bl.fade.hold_ms);
+    CHECK(l.fade.confirm_ms == bl.fade.confirm_ms);
+    CHECK(d.link.feedback_ms == b.link.feedback_ms);
+    CHECK(d.link.rcf_slot_hold_ms == b.link.rcf_slot_hold_ms);
+    CHECK(d.link.beacon_keepalive_ms == b.link.beacon_keepalive_ms);
+    CHECK(d.link.static_mcs == b.link.static_mcs);
+    CHECK(d.link.static_overhead_base == b.link.static_overhead_base);
+    CHECK(d.link.static_overhead_enh == b.link.static_overhead_enh);
+    CHECK(d.link.exact_loss == b.link.exact_loss);
+    CHECK(d.link.enh_lost_demote == b.link.enh_lost_demote);
+    CHECK(d.video.frame_gap_timeout_ms == b.video.frame_gap_timeout_ms);
+    CHECK(d.video.frame_gap_timeout_max_ms == b.video.frame_gap_timeout_max_ms);
+    CHECK(d.video.frame_lookahead == b.video.frame_lookahead);
+    CHECK(d.stats.interval_ms == b.stats.interval_ms);
+    CHECK(d.debug_log.ctl_period_ms == b.debug_log.ctl_period_ms);
+    CHECK(d.debug_log.rung_period_s == b.debug_log.rung_period_s);
+    CHECK(d.hop.window_ms == b.hop.window_ms);
+    CHECK(d.hop.persist == b.hop.persist);
+    CHECK(d.hop.confirm_ms == b.hop.confirm_ms);
+    CHECK(d.hop.confirm_extend_ms == b.hop.confirm_extend_ms);
+    CHECK(d.hop.verify_ms == b.hop.verify_ms);
+    CHECK(d.hop.cooldown_ms == b.hop.cooldown_ms);
+    CHECK(d.hop.verdict.loss_pct == b.hop.verdict.loss_pct);
+    CHECK(d.hop.verdict.weak_rssi_dbm == b.hop.verdict.weak_rssi_dbm);
+    CHECK(d.hop.verdict.weak_snr_db == b.hop.verdict.weak_snr_db);
+  }
+}
+
+// The fade predictor's keys and the enhance-skip wait are gone: a file that
+// still carries them starts, they set nothing, and the start log names them.
+TEST(removed_fade_and_skip_keys_start_and_do_nothing) {
+  const auto c = maburgs::load_config(write_tmp(
+      "[link.fade]\ncascade = true\npredict = true\nrssi_db = 14.0\nsnr_db = 6.0\n"
+      "trigger_ms = 300\nmin_rung = 2\n[video]\nenh_skip_ms = 8\n"));
+  CHECK(c.ignored_keys == std::vector<std::string>({
+      "link.fade.predict", "link.fade.rssi_db", "link.fade.snr_db",
+      "link.fade.trigger_ms", "link.fade.min_rung", "video.enh_skip_ms"}));
+  CHECK(c.link.ladder_cfg.fade.cascade);
 }
 
 // --- link.rcf_slot_hold_ms (gs-uplink-self-blanking) ------------------------
@@ -1289,7 +1348,7 @@ TEST(probe_block_defaults) {
   auto c = maburgs::load_config(write_tmp(""));
   const auto& p = c.link.ladder_cfg.probe;
   CHECK(p.enable); CHECK(p.rung_offset == 1); CHECK(p.clean_bodies == 90);
-  CHECK(p.max_util == c.link.ladder_cfg.down_util);  // sentinel resolved
+  CHECK(p.max_util == 0.05);
   CHECK(p.silence_ms == 500); CHECK(p.pin_mcs == -1);
 }
 
@@ -1342,7 +1401,7 @@ TEST(debug_log_defaults) {
   auto c = maburgs::load_config(write_tmp(""));
   CHECK(!c.debug_log.enable);
   CHECK(c.debug_log.dir == "/media/dvr/log");
-  CHECK(c.debug_log.ctl_period_ms == 1000);
+  CHECK(c.debug_log.ctl_period_ms == 50);
   CHECK(c.debug_log.rung_period_s == 10);
 }
 
@@ -1408,24 +1467,11 @@ TEST(scan_busy_keys_parse_and_validate) {
   CHECK(threw);   // -82 is not an NHM bucket edge
 }
 
-// The floor on the recovered-symbols impaired term (bench session 0232: 97 %
-// of recovered-only impaired windows had <= 8). Revert (drop the key from
-// check_keys / the parse): the first load throws "unknown key" and the default
-// read is not 8.
-TEST(hop_verdict_recovered_min_key) {
-  auto c = maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_min = 0\n"));
-  CHECK(c.hop.verdict.recovered_min == 0);
-  auto d = maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_min = 25\n"));
-  CHECK(d.hop.verdict.recovered_min == 25);
-  bool threw = false;
-  try { maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_min = 1001\n")); }
-  catch (const std::runtime_error& e) { threw = std::string(e.what()).find("hop.verdict") != std::string::npos; }
-  CHECK(threw);
-  threw = false;
-  try { maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_min = -1\n")); }
-  catch (const std::runtime_error&) { threw = true; }
-  CHECK(threw);
-  CHECK(maburgs::HopVerdictCfg{}.recovered_min == 8);
+// The verdict no longer reads FEC repairs: a file that still carries the
+// two keys starts, and the start log names them.
+TEST(hop_verdict_recovered_keys_are_ignored) {
+  auto c = maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_x = 5\nrecovered_min = 25\nloss_pct = 4\n"));
+  CHECK(c.hop.verdict.loss_pct == 4);
 }
 
 // The confirm extension while the op reads blocked.
@@ -1614,12 +1660,9 @@ TEST(loss_rules_default_on) {
   const auto c = maburgs::load_config(write_tmp(""));
   CHECK(c.link.exact_loss);
   CHECK(c.link.enh_lost_demote);
-  CHECK(c.link.decide_on_loss);
-  CHECK(c.video.enh_skip_ms == 8);
   const auto off = maburgs::load_config(write_tmp(
-      "[link]\nexact_loss = false\nenh_lost_demote = false\ndecide_on_loss = false\n[video]\nenh_skip_ms = 0\n"));
-  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote && !off.link.decide_on_loss);
-  CHECK(off.video.enh_skip_ms == 0);
+      "[link]\nexact_loss = false\nenh_lost_demote = false\ndecide_on_loss = false\n"));
+  CHECK(!off.link.exact_loss && !off.link.enh_lost_demote);   // decide_on_loss: a removed key, skipped
 }
 
 // A relay's settings file starts whether or not it names the loss rules: the

@@ -85,7 +85,7 @@ on the GS's old op on its own.
    hop target. The core loop passes each video body's `rx_channel` to
    `ChannelCore::note_video()`, and `HopTick::video_on_target` is
    `plan.hopping() && last_video_ch == hop_target`.
-4. No video within `hop.confirm_ms` (bundle 1000 ms; code default 500):
+4. No video within `hop.confirm_ms` (1000 ms):
    `HopController` withdraws — epoch bumps again, `hop_ch()` reverts to the
    old channel, the lead card returns, the target is backed off (§5),
    unless the confirm extension (§5) holds the order.
@@ -133,7 +133,7 @@ run on `WindowSampler` (`gs/src/window_sampler.{h,cpp}`), not on the core
 thread: every `hop.window_ms` the sampler samples each card and publishes
 one `WindowRecord`; `ChannelCore::step_hop_edge_and_window_` takes the
 latest record and runs the verdict on it, reading its own in-memory inputs
-(per-card CRC failures, RSSI/SNR EMAs, recovered symbols) at that
+(per-card CRC failures, RSSI/SNR EMAs) at that
 moment. Per-window spans (`own_air_pct`) are measured between sample
 instants. The sampler runs on its own thread wherever `ChannelCore` runs
 threaded -- maburgs, and the web GS page build (`core_threads`); with
@@ -152,10 +152,10 @@ across `stop()` + `open_and_start()`, so no read lands on a card being
 torn down or tuned away. Lock order: `inflight_mu_` before the card lock.
 
 On every edge of `hop_active`, `ChannelCore::
-step_hop_edge_and_window_()` resets the engine, re-primes the recovered
-baseline and calls `HopVerdict::new_session()`; on the falling
+step_hop_edge_and_window_()` resets the engine and calls
+`HopVerdict::new_session()`; on the falling
 edge it also hands `HopController::on_session_lost()`'s action to the
-dispatcher. Without the gate the boot rendezvous (80–90 % s1 loss while
+dispatcher. Without the gate the boot rendezvous (80–90 % base loss while
 the link comes up) and a calibration run (video stopped on purpose) read as
 `interfered`.
 
@@ -170,17 +170,20 @@ is excluded; during `Ordered` the op verdict runs on the TX card alone, and
 a one-card GS after `OneCardRetune` has no valid card (`unknown`, no
 `kEvBlocked`).
 
-Link-level inputs: the pre-FEC loss of the worse video layer and the FEC
-recovered-symbol delta (both layers), each repaired packet counting 4
-(`hop_recovered()` in `gs/src/hop_verdict.h`). The loss input is the
-verdict's own pair of 500 ms windows, one per layer (`ChannelCore::s1_hop_loss_` on the
+Link-level input: the pre-FEC loss of the worse video layer. With
+`link.exact_loss` it is read from the loss record (every packet the send
+order has settled, repairs included, at whatever rate it was sent) and
+taken over at least 100 packets, so a lost packet or two in a thin window
+is not "3 % loss"; without it (a relay card) from the decoder's arrival
+counters. The loss input is the
+verdict's own pair of 500 ms windows, one per layer (`ChannelCore::base_hop_loss_` on the
 base stream, `enh_hop_loss_` on the enhancement stream), combined by
 `hop_verdict_link_loss()` in `gs/src/hop_blank.h`: the larger valid
 reading, so a jam that hurts the enhancement layer first (UEP gives it the
 thinner FEC, and the ladder demotes on either layer) is not read as a clean
 link. Both windows are blanked when a hop lands (`HopAction::Confirm`
 + 150 ms settle, `hop_verdict_loss_blank_until()`) so a verify is judged
-on the channel it verifies; `s1_loss`, which feeds the
+on the channel it verifies; `base_loss`, which feeds the
 sideport/ctl-log/OSD gauge, is never blanked.
 
 **Detection reads NHM foreign airtime, by two routes.** A fade (range, a
@@ -201,9 +204,9 @@ routes to `interfered` read it:
   enough: foreign airtime under `blocked_pct` with no loss is a neighbour
   we coexist with, and loss with no foreign airtime is a fade.
 
-Loss and recovered on their own are still computed and reported (sideport
+Loss on its own is still computed and reported (sideport
 `hop.evidence`, scan.log `V` lines) and still mark a window `impaired`
-(which freezes the reference), but neither triggers a hop without a
+(which freezes the reference), but does not trigger a hop without a
 foreign reading behind it: each also moves when the link merely fades.
 The cost is detection latency, taken on purpose (accuracy over speed):
 the occupied route's first `interfered` window comes `occupied_windows ×
@@ -221,18 +224,18 @@ starved bits; 0x04 was the retired fading bit):
 
 | bit | rule | key (default) |
 |---|---|---|
-| impaired (0x01) | `loss_impaired` — the worse layer's pre-FEC loss % > `loss_pct` **or** (recovered count > `recovered_x` × its 5 s trailing mean **and** recovered count >= `recovered_min`) — **or** `occupied` **or** `detected` | `hop.verdict.loss_pct` (3.0), `recovered_x` (3.0), `recovered_min` (8) |
+| impaired (0x01) | `loss_impaired` — the worse layer's pre-FEC loss % > `loss_pct` — **or** `occupied` **or** `detected` | `hop.verdict.loss_pct` (3.0) |
 | weak (0x02) | best card's RSSI < `weak_rssi_dbm` **and** SNR < `weak_snr_db` (RSSI alone when that card has no real SNR — `snr_valid` false on a CPE510 relay) | `weak_rssi_dbm` (−78), `weak_snr_db` (12) |
 | detected (0x04) | the detect ring (one slot per window with a usable card — reading-less windows take a slot too) is full, at least ⌈`detect_windows`/2⌉ of its slots had a busy reading, the median of those readings (the same minimum-across-cards foreign % `blocked` uses; with an even count, the mean of the middle two) >= `detect_pct`, and at least `detect_impaired` of its slots were `loss_impaired` (not `occupied` — that would make the confirmation circular) ⇒ `impaired`; with this window's own busy reading, the trigger | `hop.verdict.detect_pct` (8), `detect_windows` (5), `detect_impaired` (1) |
 | blocked (0x20) | the MINIMUM, across cards with a busy reading, of that card's busy % minus its own reconstructed airtime % >= `blocked_pct` | `radio.scan.busy_dbm` (−83), `radio.scan.blocked_pct` (30) |
 | occupied (0x80) | `blocked` has held, across windows with a usable busy reading, for `occupied_windows` consecutive windows; a window with no busy reading (mid-dwell, no usable card) neither resets nor advances the count ⇒ `impaired`; with `blocked` in the same window, the trigger | `hop.verdict.occupied_windows` (5) |
 
-Why `recovered_min` exists: on a clean channel the recovered term's
-trailing mean sits near 0.2/window, so a handful of recovered symbols
-reads "3× the reference" at 0 % loss — `recovered_min` keeps that from
-marking a clean window `impaired` and freezing the reference. A jammed
-link that delivers no frames at all has no loss or recovered symbols
-either, so with `starved` gone it reads `healthy` unless the jam also
+The two weak levels are not a rate's sensitivity and do not move with the
+rung: below them our own frames fall under the NHM busy level
+(`radio.scan.busy_dbm`), so the foreign reading itself is not to be
+trusted. A jammed
+link that delivers no frames at all has no loss
+either, so it reads `healthy` unless the jam also
 fills NHM airtime for `occupied_windows` consecutive windows — neither
 route (above) is a fallback for the zero-frames case.
 
@@ -309,7 +312,7 @@ else o.v = Verdict::Unknown;
 ```
 
 `impaired` is `loss_impaired || occupied || detected`, where
-`loss_impaired` is the loss / recovered terms. So a single lossy window
+`loss_impaired` is the loss term. So a single lossy window
 with a blocked reading but no occupancy and no detection yet is `unknown`
 (`loss_and_blocked_without_occupancy_is_unknown`), and so is a lossy
 window full of foreign frames or false alarms with no NHM reading
@@ -359,12 +362,8 @@ hop trigger
 (`VerdictOut::trigger`) is `interfered` in `hop.persist` (2) of the last 3
 windows. `fade` and `unknown` never hop.
 
-**References.** Link-level, the 5 s trailing mean of the FEC recovered
-count. It is frozen at the first impaired window, along with `ref_rung`
-(the ladder's rung at that instant), so an interferer cannot raise its own
-baseline mid-episode; impaired windows push nothing into the trailing
-history, so the frozen mean holds steady through a sustained jam
-(`recovered_rate_alone_marks_impaired_and_its_reference_freezes`). The
+**Reference.** `ref_rung`, the ladder's rung at the first impaired
+window, is frozen there: it is the rung a hop restores. The
 reference thaws after 3 consecutive `healthy` windows, or on
 `HopVerdict::reset()`, which
 `apply_hop_action_()` calls on `HopAction::VerifyPass` and only there. A
@@ -420,7 +419,7 @@ or not. `landed()` also records the landing time: a window whose span
 starts inside the landing settle (`kHopSettleBlankMs` after the confirm)
 keeps its foreign reading in the ring but never counts as the ring's loss
 window (`settle_debris_never_confirms_the_detect_ring`). The hop's own
-retune gap is still being repaired then and reads as recovered symbols —
+retune gap is booked as loss then —
 the same debris `HopController` ignores for its fail decision (§5) — and
 counting it would confirm a target's foreign reading a ring later and fail
 verify on a channel with no loss of its own. The cost: the detect route
@@ -609,7 +608,7 @@ pair").
   (§2) and rides the hop-order RCF as `profile`/`fec_overhead_*`.
 - **The ladder runs unfrozen during detection** ("a demote or two, each an
   IDR" is accepted). Only `LadderController::blank_store()` — the rung
-  store's residual/util EWMA writes — is suspended; s3 demote decisions
+  store's residual/util EWMA writes — is suspended; enh demote decisions
   keep running, so a fading enh layer can still demote itself. A demote
   taken on mid-hop evidence is overwritten by `restore()`; the per-rung
   store stays clean because it was not written during the blank.
@@ -690,7 +689,7 @@ has no home or fallback channel.
     than the confirm plus the 150 ms landing settle (`kHopSettleBlankMs`).
     The cached verdict right after a `Confirm` is the pre-hop one —
     `interfered` by construction — and the settle span still carries the
-    retune gap's repairs as `recovered` symbols. The first eligible window
+    retune gap's loss. The first eligible window
     lands ~3 × `window_ms` after the confirm, leaving four in a 1000 ms
     verify.
   - A raw `Verdict::Interfered` window inside it → the target is backed
@@ -803,7 +802,7 @@ relay_burst_period_ms = 1000
 lease_sweep_period_ms = 1000
 rank_visits          = 5
 rank_max_age_ms      = 10000
-confirm_ms           = 1000   # code default 500
+confirm_ms           = 1000
 confirm_extend_ms    = 3000
 verify_ms            = 1000
 cooldown_ms          = 2000
@@ -813,8 +812,6 @@ one_card_repeats     = 5
 
 [hop.verdict]
 loss_pct             = 3.0
-recovered_x          = 3.0
-recovered_min        = 8
 weak_rssi_dbm        = -78
 weak_snr_db          = 12
 occupied_windows     = 5
@@ -823,7 +820,7 @@ detect_windows       = 5
 detect_impaired      = 1
 ```
 
-The bundle ships `confirm_ms = 1000` because hops to or from the 8822E
+`confirm_ms` is 1000 because hops to or from the 8822E
 spur pairs (149+153, 157+161) confirm in 423–460 ms, too close to 500.
 The busy threshold and level the `blocked` bit and both rankers use are
 `radio.scan.busy_dbm` / `radio.scan.blocked_pct`, shared with the boot scan
@@ -868,8 +865,6 @@ Validation (`gs/src/config.cpp`) — unknown keys fail boot:
 | `backoff_ms` | 1000–600000 |
 | `one_card_repeats` | 1–50 |
 | `hop.verdict.loss_pct` | 0.1–100.0 |
-| `hop.verdict.recovered_x` | 1.0–100.0 |
-| `hop.verdict.recovered_min` | 0–1000 (0 = no floor) |
 | `hop.verdict.weak_rssi_dbm` | −110 – −20 |
 | `hop.verdict.weak_snr_db` | 0–40 |
 | `hop.verdict.occupied_windows` | 1–100 |
@@ -881,12 +876,12 @@ Validation (`gs/src/config.cpp`) — unknown keys fail boot:
 
 ## 8. Observability
 
-**`scan.log`** (`gs/src/scan_log.{h,cpp}`, marker `scanlog 9`; formats
+**`scan.log`** (`gs/src/scan_log.{h,cpp}`, marker `scanlog 10`; formats
 locked by `tests/test_scan_log.cpp`; marker history in
 [`docs/data-provenance.md`](https://github.com/gilankpam/mabur/blob/master/docs/data-provenance.md)). The hop adds two record kinds and extends `D`:
 
 ```
-V <t> <verdict> <evidence_hex> <ref_rung|-> <link_loss_pct> <recovered>
+V <t> <verdict> <evidence_hex> <ref_rung|-> <link_loss_pct>
   [<card> <foreign> <fa> <cca> <crc> <rssi> <snr> <nhm_busy|->
    <own_air>]...                                             # a verdict window
 H <t> <kind> <epoch> <target> <score> <elapsed_ms> <reason|->  # a hop event
@@ -900,7 +895,9 @@ H <t> <kind> <epoch> <target> <score> <elapsed_ms> <reason|->  # a hop event
   files from before 2026-11-04, [`docs/data-provenance.md`](https://github.com/gilankpam/mabur/blob/master/docs/data-provenance.md)). The evidence
   field is the §2 bitmask
   in hex: impaired 0x01, weak 0x02, detected 0x04, blocked 0x20, occupied
-  0x80 (0x08/0x10/0x40 unassigned). `scanlog <= 8` files carry a tenth
+  0x80 (0x08/0x10/0x40 unassigned). `scanlog <= 9` files carry a
+  `<recovered>` column after `<link_loss_pct>` (FEC repairs in the window,
+  a verdict input then). `scanlog <= 8` files carry a tenth
   per-card field, `drssi` (the link-level best-card RSSI minus its
   reference), and may set the retired fading/contended/raised/starved bits
   (0x04/0x08/0x10/0x40) — 0x04 is `fading` there, not `detected`.
@@ -1069,8 +1066,8 @@ DJI O4), [`docs/findings/2026-09-25-analog-vtx.md`](https://github.com/gilankpam
   one. The default 5 holds; config validation allows up to 100.
 - **The detect route's confirmation waits on `loss_pct`.** Its loss window
   is `loss_impaired`: the worse video layer's pre-FEC loss over
-  `hop.verdict.loss_pct`, or the recovered rule. On a ladder with bitrate
-  headroom the quality trade (`residual`/`s3_residual` demotes) can hold
+  `hop.verdict.loss_pct`. On a ladder with bitrate
+  headroom the quality trade (`residual`/`enh_residual` demotes) can hold
   that loss under `loss_pct` while the ladder sinks, and confirmation
   waits for a window over it. `loss_pct` is shared with `impaired`:
   lowering it also widens the reference freeze and the `fade`/`unknown`

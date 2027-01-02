@@ -10,7 +10,7 @@ using namespace maburgs;
 
 TEST(first_window_counts_as_fresh) {
   // prev_frames is zero-initialised at daemon start, so on the very first
-  // feedback window "fresh" degenerates to "has ever received an s1 frame".
+  // feedback window "fresh" degenerates to "has ever received an base frame".
   // That is the right answer: with no previous window, ever == this window.
   const std::vector<CardLabelInput> cards{{true, 1, 0, 20.0}};
   CHECK(select_label_card(cards) == 0);
@@ -51,7 +51,7 @@ TEST(strongest_snr_wins_among_fresh_cards) {
 }
 
 TEST(wedged_card_never_outranks_a_live_sibling) {
-  // THE fix-1 case. Card 0's front-end is wedged: its s1 EMA froze at a high
+  // THE fix-1 case. Card 0's front-end is wedged: its base EMA froze at a high
   // value and never decays, so a freshness-blind argmax picks it forever and
   // (with the gate below it) NaNs the labels permanently — losing the live
   // sibling's real measurement and silently disabling the fade trigger on a
@@ -83,7 +83,7 @@ TEST(selection_follows_freshness_across_windows) {
 }
 
 TEST(card_without_ema_is_never_selected) {
-  // has_ema guards snr_ema's validity: a card that has never folded an s1
+  // has_ema guards snr_ema's validity: a card that has never folded an base
   // frame has a meaningless 0.0 EMA that must not enter the argmax.
   const std::vector<CardLabelInput> cards{{false, 8, 2, 99.0},
                                             {true, 5, 4, 12.0}};

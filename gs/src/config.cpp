@@ -46,11 +46,15 @@ int g_line = 0;
   throw std::runtime_error(where + field + ": " + why);
 }
 
-// Settings that counted FEC blocks. An old file may still carry them, with any
-// value: check_keys books them here by line, nothing reads them.
+// Removed settings. An old file may still carry them, with any value:
+// check_keys books them here by line, nothing reads them.
 constexpr const char* kIgnoredKeys[] = {
     "fec.symbol_size",  "fec.seq_horizon",     "link.arrival_guard_syms",
-    "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback"};
+    "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback",
+    "video.enh_skip_ms", "link.fade.predict",  "link.fade.rssi_db",
+    "link.fade.snr_db", "link.fade.trigger_ms", "link.fade.min_rung",
+    "link.decide_on_loss", "hop.verdict.recovered_x", "hop.verdict.recovered_min",
+    "link.s3_demote",   "link.s3_down_util",   "link.s3_settle_ms"};
 std::multimap<int, std::string> g_ignored;
 
 void check_keys(const Value& o, const std::string& where,
@@ -324,7 +328,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     hc.burst_period_ms = (int)get_int(h, "burst_period_ms", 333, 100, 60000, "hop");
     hc.rank_visits = (int)get_int(h, "rank_visits", 5, 1, 100, "hop");
     hc.rank_max_age_ms = (int)get_int(h, "rank_max_age_ms", 10000, 1000, 600000, "hop");
-    hc.confirm_ms = (int)get_int(h, "confirm_ms", 500, 100, 5000, "hop");
+    hc.confirm_ms = (int)get_int(h, "confirm_ms", hc.confirm_ms, 100, 5000, "hop");
     hc.confirm_extend_ms = (int)get_int(h, "confirm_extend_ms", 3000, 0, 30000, "hop");
     hc.verify_ms = (int)get_int(h, "verify_ms", 1000, 200, 10000, "hop");
     hc.cooldown_ms = (int)get_int(h, "cooldown_ms", 2000, 0, 60000, "hop");
@@ -335,12 +339,10 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     hc.lease_sweep_period_ms = (int)get_int(h, "lease_sweep_period_ms", 1000, 500, 60000, "hop");
     if (h.contains("verdict")) {
       const Value& v = h["verdict"];
-      check_keys(v, "hop.verdict", {"loss_pct", "recovered_x", "weak_rssi_dbm", "weak_snr_db",
-                                    "recovered_min", "occupied_windows", "detect_pct", "detect_windows", "detect_impaired"});
+      check_keys(v, "hop.verdict", {"loss_pct", "weak_rssi_dbm", "weak_snr_db",
+                                    "occupied_windows", "detect_pct", "detect_windows", "detect_impaired"});
       HopVerdictCfg& vc = hc.verdict;
       vc.loss_pct = get_num(v, "loss_pct", 3.0, 0.1, 100.0, "hop.verdict");
-      vc.recovered_x = get_num(v, "recovered_x", 3.0, 1.0, 100.0, "hop.verdict");
-      vc.recovered_min = (int)get_int(v, "recovered_min", 8, 0, 1000, "hop.verdict");
       vc.weak_rssi_dbm = (int)get_int(v, "weak_rssi_dbm", -78, -110, -20, "hop.verdict");
       vc.weak_snr_db = (int)get_int(v, "weak_snr_db", 12, 0, 40, "hop.verdict");
       vc.occupied_windows = (int)get_int(v, "occupied_windows", 5, 1, 100, "hop.verdict");
@@ -378,8 +380,8 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
                 "ladder", "max_mcs", "down_util", "up_util", "confirm_ms",
                 "clean_ms", "probation_ms", "penalty_base_ms", "penalty_max_ms",
                 "hold_after_down_ms", "min_between_changes_ms", "feedback_timeout_ms",
-                "starved_confirm_ms", "s3_demote", "enh_lost_demote", "decide_on_loss", "exact_loss", "s3_down_util",
-                "s3_settle_ms",
+                "starved_confirm_ms", "enh_demote", "enh_lost_demote", "exact_loss", "enh_down_util",
+                "enh_settle_ms",
                 "rung_stats", "fade", "probe",
                 "rcf_slot_hold_ms",
                 "nack",
@@ -392,7 +394,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     // "link.key=" under every plain boot's "config: N key(s) defaulted"
     // list, right next to the real DEFAULT-key warning, diluting it.
     if (r.contains("key")) link_inline_key = get_str(r, "key", "", "link");
-    c.link.feedback_ms = static_cast<int>(get_int(r, "feedback_ms", 100, 20, 5000, "link"));
+    c.link.feedback_ms = static_cast<int>(get_int(r, "feedback_ms", c.link.feedback_ms, 20, 5000, "link"));
     c.link.rcf_slot_hold_ms = static_cast<int>(get_int(r, "rcf_slot_hold_ms", 30, 0, 1000, "link"));
     c.link.beacon_keepalive_ms = static_cast<int>(get_int(r, "beacon_keepalive_ms", 1000, 100, 60000, "link"));
     c.link.static_mcs = static_cast<int>(get_int(r, "static_mcs", -1, -1, 7, "link"));
@@ -402,7 +404,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     c.link.static_overhead_base =
         get_num(r, "static_overhead_base", 0.5, 0.1, 2.0, "link");
     c.link.static_overhead_enh =
-        get_num(r, "static_overhead_enh", 0.5, 0.1, 2.0, "link");
+        get_num(r, "static_overhead_enh", c.link.static_overhead_enh, 0.1, 2.0, "link");
     c.link.static_bw = static_cast<int>(get_int(r, "static_bw", 20, 20, 40, "link"));
     if (c.link.static_bw != 20 && c.link.static_bw != 40)
       fail("link.static_bw", "must be 20 or 40");
@@ -455,7 +457,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
       if (effective.empty()) fail("link.ladder", "empty after max_mcs filter");
       c.link.ladder_cfg.ladder = effective;
     }
-    c.link.ladder_cfg.down_util = get_num(r, "down_util", 0.6, 0.0, 1.0, "link");
+    c.link.ladder_cfg.down_util = get_num(r, "down_util", c.link.ladder_cfg.down_util, 0.0, 1.0, "link");
     c.link.ladder_cfg.up_util = get_num(r, "up_util", 0.15, 0.0, 1.0, "link");
     if (c.link.ladder_cfg.up_util <= 0.0)
       fail("link.up_util", "must be > 0");
@@ -464,15 +466,15 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     c.link.ladder_cfg.confirm_ms =
         static_cast<int>(get_int(r, "confirm_ms", 250, 0, 600000, "link"));
     c.link.ladder_cfg.clean_ms =
-        static_cast<int>(get_int(r, "clean_ms", 5000, 0, 600000, "link"));
+        static_cast<int>(get_int(r, "clean_ms", c.link.ladder_cfg.clean_ms, 0, 600000, "link"));
     c.link.ladder_cfg.probation_ms =
         static_cast<int>(get_int(r, "probation_ms", 3000, 0, 600000, "link"));
     c.link.ladder_cfg.penalty_base_ms =
-        static_cast<int>(get_int(r, "penalty_base_ms", 10000, 0, 600000, "link"));
+        static_cast<int>(get_int(r, "penalty_base_ms", c.link.ladder_cfg.penalty_base_ms, 0, 600000, "link"));
     c.link.ladder_cfg.penalty_max_ms =
-        static_cast<int>(get_int(r, "penalty_max_ms", 60000, 0, 600000, "link"));
+        static_cast<int>(get_int(r, "penalty_max_ms", c.link.ladder_cfg.penalty_max_ms, 0, 600000, "link"));
     c.link.ladder_cfg.hold_after_down_ms =
-        static_cast<int>(get_int(r, "hold_after_down_ms", 4000, 0, 600000, "link"));
+        static_cast<int>(get_int(r, "hold_after_down_ms", c.link.ladder_cfg.hold_after_down_ms, 0, 600000, "link"));
     c.link.ladder_cfg.min_between_changes_ms =
         static_cast<int>(get_int(r, "min_between_changes_ms", 150, 0, 600000, "link"));
     c.link.ladder_cfg.feedback_timeout_ms =
@@ -480,9 +482,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     c.link.ladder_cfg.starved_confirm_ms =
         static_cast<int>(get_int(r, "starved_confirm_ms", 300, 0, 600000, "link"));
 
-    // s3 steady-state demote tuning (LadderCfg). s3_down_util keeps its
-    // struct default (-1 sentinel) when absent from JSON and is resolved to
-    // down_util below, AFTER down_util has parsed above.
+    // enh steady-state demote tuning (LadderCfg).
     auto& lc = c.link.ladder_cfg;
     // Probe stream gate. Optional block with live defaults; the old flat
     // probe_* keys are gone and fail boot.
@@ -497,10 +497,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
       // gate's confidence is fixed by config alone, not by fps or the
       // layer split. clean_ms is gone: it fails boot like any unknown key.
       pc.clean_bodies = static_cast<int>(get_int(pj, "clean_bodies", 90, 10, 100000, "link.probe"));
-      if (pj.contains("max_util"))
-        pc.max_util = get_num(pj, "max_util", 0.35, 0.01, 2.0, "link.probe");
-      else
-        note_default("link.probe", "max_util", "(defaults to link.down_util)");
+      pc.max_util = get_num(pj, "max_util", pc.max_util, 0.01, 2.0, "link.probe");
       pc.silence_ms = static_cast<int>(get_int(pj, "silence_ms", 500, 100, 10000, "link.probe"));
       pc.pin_mcs = static_cast<int>(get_int(pj, "pin_mcs", -1, -1, 7, "link.probe"));
     } else {
@@ -510,32 +507,22 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
       note_default("link", "probe", "(section absent)");
     }
     // get_bool reports its own default when absent (no wrapping "section"
-    // to collapse -- s3_demote is a single scalar, not a sub-table).
-    lc.s3_demote = get_bool(r, "s3_demote", lc.s3_demote, "link");
+    // to collapse -- enh_demote is a single scalar, not a sub-table).
+    lc.enh_demote = get_bool(r, "enh_demote", lc.enh_demote, "link");
     c.link.enh_lost_demote = get_bool(r, "enh_lost_demote", c.link.enh_lost_demote, "link");
-    c.link.decide_on_loss = get_bool(r, "decide_on_loss", c.link.decide_on_loss, "link");
     c.link.exact_loss = get_bool(r, "exact_loss", c.link.exact_loss, "link");
-    if (r.contains("s3_down_util"))
-      lc.s3_down_util = get_num(r, "s3_down_util", 0.35, 0.01, 2.0, "link");
-    else
-      note_default("link", "s3_down_util", "(defaults to link.down_util)");
-    lc.s3_settle_ms = static_cast<int>(get_int(r, "s3_settle_ms", 300, 0, 5000, "link"));
+    lc.enh_down_util = get_num(r, "enh_down_util", lc.enh_down_util, 0.01, 2.0, "link");
+    lc.enh_settle_ms = static_cast<int>(get_int(r, "enh_settle_ms", 300, 0, 5000, "link"));
 
-    // Fade-aware demotes (LadderController's fade cascade and predictor).
+    // The fade regime (LadderController's faster confirms after a demote).
     if (r.contains("fade")) {
       const Value& fj = r["fade"];
       check_keys(fj, "link.fade",
-                 {"cascade", "predict", "hold_ms", "confirm_ms", "rssi_db",
-                  "snr_db", "trigger_ms", "min_rung"});
+                 {"cascade", "hold_ms", "confirm_ms"});
       auto& fc = lc.fade;
       fc.cascade = get_bool(fj, "cascade", fc.cascade, "link.fade");
-      fc.predict = get_bool(fj, "predict", fc.predict, "link.fade");
       fc.hold_ms = static_cast<int>(get_int(fj, "hold_ms", 2500, 0, 60000, "link.fade"));
       fc.confirm_ms = static_cast<int>(get_int(fj, "confirm_ms", 100, 20, 1000, "link.fade"));
-      fc.rssi_db = get_num(fj, "rssi_db", 8.0, 0.5, 40.0, "link.fade");
-      fc.snr_db = get_num(fj, "snr_db", 4.0, 0.5, 40.0, "link.fade");
-      fc.trigger_ms = static_cast<int>(get_int(fj, "trigger_ms", 300, 50, 5000, "link.fade"));
-      fc.min_rung = static_cast<int>(get_int(fj, "min_rung", 2, 0, 15, "link.fade"));
     } else {
       note_default("link", "fade", "(section absent)");
     }
@@ -559,15 +546,6 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
       note_default("link", "rung_stats", "(section absent)");
     }
   }
-  // Sentinel resolution: an absent link.probe.max_util/link.s3_down_util
-  // tracks down_util. Runs unconditionally (not just when "link" was
-  // present) so a wholly-absent config still resolves to down_util's
-  // struct default.
-  if (c.link.ladder_cfg.probe.max_util < 0)
-    c.link.ladder_cfg.probe.max_util = c.link.ladder_cfg.down_util;
-  if (c.link.ladder_cfg.s3_down_util < 0)
-    c.link.ladder_cfg.s3_down_util = c.link.ladder_cfg.down_util;
-
   // Pairing key resolution: an inline
   // [link] key overrides key_file; otherwise the key file is read (missing
   // -> compiled-in default). Runs unconditionally so a config with no
@@ -609,17 +587,15 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     const Value& r = j["video"];
     check_keys(r, "video",
                {"frame_gap_timeout_ms", "frame_gap_timeout_max_ms",
-                "frame_lookahead", "enh_skip_ms"});
+                "frame_lookahead"});
     c.video.frame_gap_timeout_ms = static_cast<int>(
         get_int(r, "frame_gap_timeout_ms", 50, 10, 1000, "video"));
     // Range top 400 keeps the ceiling under FrameStream's 500 ms
     // stall-reset backstop by construction.
     c.video.frame_gap_timeout_max_ms = static_cast<int>(
-        get_int(r, "frame_gap_timeout_max_ms", 150, 0, 400, "video"));
+        get_int(r, "frame_gap_timeout_max_ms", c.video.frame_gap_timeout_max_ms, 0, 400, "video"));
     c.video.frame_lookahead = static_cast<int>(
         get_int(r, "frame_lookahead", 8, 2, 64, "video"));
-    c.video.enh_skip_ms = static_cast<int>(
-        get_int(r, "enh_skip_ms", c.video.enh_skip_ms, 0, 100, "video"));
   }
 
   if (j.contains("msp")) {
@@ -646,7 +622,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     check_keys(r, "stats", {"enable", "host", "port", "interval_ms", "out"});
     c.stats.enable = get_bool(r, "enable", c.stats.enable, "stats");
     c.stats.interval_ms =
-        static_cast<int>(get_int(r, "interval_ms", 500, 100, 10000, "stats"));
+        static_cast<int>(get_int(r, "interval_ms", c.stats.interval_ms, 100, 10000, "stats"));
 
     const bool has_legacy = r.contains("host") || r.contains("port");
     if (r.contains("out")) {
@@ -693,7 +669,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     c.debug_log.enable = get_bool(r, "enable", c.debug_log.enable, "debug_log");
     c.debug_log.dir = get_str(r, "dir", "/media/dvr/log", "debug_log");
     c.debug_log.ctl_period_ms = static_cast<int>(
-        get_int(r, "ctl_period_ms", 1000, 50, 60000, "debug_log"));
+        get_int(r, "ctl_period_ms", c.debug_log.ctl_period_ms, 50, 60000, "debug_log"));
     c.debug_log.rung_period_s = static_cast<int>(
         get_int(r, "rung_period_s", 10, 1, 600, "debug_log"));
   }

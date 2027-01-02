@@ -163,7 +163,7 @@ TEST(rf_labels_nan_without_fresh_frames) {
 
 TEST(residual_settle_blank_on_op_change) {
   // TransitionEdge is owned by the assembler: an op change must blank
-  // s1_resid_cur for kResidSettleMs (test_transition_edge pins the edge
+  // base_resid_cur for kResidSettleMs (test_transition_edge pins the edge
   // itself; this pins that the assembler routes its own windows into it).
   Aggregator agg(layers(), 128, 1, 48);
   LinkHealthAssembler a({1});
@@ -217,6 +217,57 @@ TEST(probes_read_no_loss) {
   CHECK(h.probe_loss == 0.0);
   // Finalized 100 ms after they arrive: the last 6 are still pending.
   CHECK(h.probe_bodies_total >= 45 && h.probe_bodies_total <= 60);
+}
+
+// Exact loss: the windows read the loss record. A packet counts when the
+// send order settles it and a dead frame's sources when the frame is
+// settled, with no packet count to wait out; a frame heard at the rate
+// before a step down is not the new rung's loss.
+TEST(exact_loss_windows_read_the_loss_record) {
+  Aggregator agg(layers(), 128, 1, 48);
+  LinkHealthAssembler a{LinkHealthCfg{1, {}, /*exact_loss=*/true}};
+  LinkHealthInputs in;
+  in.op.mcs = 3;
+  in.op.bw = 20;
+  const auto pkt = [](int sid, int f, int place, uint32_t first, int mcs) {
+    maburgs::FrameLedger::Pkt p;
+    p.sid = static_cast<uint8_t>(sid);
+    p.frame_no = static_cast<uint16_t>(f);
+    p.n = 4;
+    p.r = 2;
+    p.repair = place >= 4;
+    p.idx = static_cast<uint8_t>(p.repair ? place - 4 : place);
+    p.seq = first + (p.repair ? 0u : static_cast<uint32_t>(place));
+    p.mcs = static_cast<uint8_t>(mcs);
+    return p;
+  };
+  a.tick(0.0, agg, in);
+  a.tick(199.0, agg, in);   // past the settle blank the first commanded rate starts
+  // A whole base frame, then one that keeps two of its six packets.
+  for (int k = 0; k < 6; ++k) agg.ledger().on_packet(pkt(0, 0, k, 0, 3));
+  for (int k : {0, 5}) agg.ledger().on_packet(pkt(0, 2, k, 4, 3));
+  agg.ledger().on_packet(pkt(1, 3, 0, 0, 3));   // the next frame settles it
+  LinkHealth h = a.tick(200.0, agg, in).health;
+  CHECK(h.sample_valid);
+  // 4 of 12 packets lost, read over the 100-packet minimum: a ratio input
+  // is not made of a handful of packets.
+  CHECK(h.pre_fec_loss > 0.039 && h.pre_fec_loss < 0.041);
+  CHECK(h.residual_loss > 0.37 && h.residual_loss < 0.38);  // 3 of 8 sources
+  // The decoder saw none of it: the numbers are the record's.
+  CHECK(agg.decoder().stats(0).arr_expected == 0);
+
+  // The same loss on a frame still heard at the old rate is not this rung's.
+  Aggregator agg2(layers(), 128, 1, 48);
+  LinkHealthAssembler b{LinkHealthCfg{1, {}, /*exact_loss=*/true}};
+  b.tick(0.0, agg2, in);
+  b.tick(199.0, agg2, in);
+  for (int k = 0; k < 6; ++k) agg2.ledger().on_packet(pkt(0, 0, k, 0, 3));
+  for (int k : {0, 5}) agg2.ledger().on_packet(pkt(0, 2, k, 4, 5));
+  agg2.ledger().on_packet(pkt(1, 3, 0, 0, 3));
+  h = b.tick(200.0, agg2, in).health;
+  CHECK(h.sample_valid);
+  CHECK(h.pre_fec_loss == 0.0);
+  CHECK(h.residual_loss == 0.0);
 }
 
 MTEST_MAIN

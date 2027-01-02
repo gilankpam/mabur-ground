@@ -20,19 +20,19 @@ namespace maburgs {
 // Record formats are LOCKED (a Python parser -- flightreport.py -- and
 // tests/test_ctl_log.cpp depend on the exact byte layout):
 //
-//   ctllog 13 <header_info>          # first line; again at a live ladder swap
-//   S <t_ms> <rung> <u> <snr_db> <resid> <u3> <resid3> <evm_db> <resid_cur>
+//   ctllog 14 <header_info>          # first line; again at a live ladder swap
+//   S <t_ms> <rung> <u> <snr_db> <resid> <u_enh> <resid_enh> <evm_db> <resid_cur>
 //     <drssi> <dsnr> <rssi_dbm> <probe_rung> <probe_u> <probe_n>
 //                                              # dwell sample, debug_log.ctl_period_ms
 //   E <t_ms> <from> <to> <reason> <u> <snr_db> <evm_db>      # rung transition
 //   P <t_ms> <rung> <clean|lossy|noinfo> <snr_db> <u> <dur_ms> <evm_db>
 //                                                            # probe gate EDGE
 //   N <t_ms> <rung> <k> <until_ms>                           # penalty booked
-//   R <t_ms> <rung> <u> <resid> <u3> <resid3> <evm> <evm_sd> <n> <age_s> <probe_u> <probe_n>
+//   R <t_ms> <rung> <u> <resid> <u_enh> <resid_enh> <evm> <evm_sd> <n> <age_s> <probe_u> <probe_n>
 //                                                            # per-rung EWMA store snapshot
 //
-// evm_db is the RF EVM label in dB (base+enh pooled since ctllog 4 -- s1-
-// class before it, re-scoped from s1+s3 to sid0+sid1 by ctllog 7 -- see the
+// evm_db is the RF EVM label in dB (base+enh pooled since ctllog 4 -- stream 1's
+// class before it, re-scoped from streams 1+3 to sid0+sid1 by ctllog 7 -- see the
 // ctllog 4/7 notes below), nan when unsampled -- label-only, like snr_db
 // (see LinkHealth::rf_evm_db).
 //
@@ -41,13 +41,17 @@ namespace maburgs {
 // against symbols the ladder could still have acted on (excludes stale
 // abandons attributable to a transition already past), added in ctllog 2.
 //
-// drssi/dsnr are the fade-trigger deltas (baseline-minus-fast, raw dB;
+// drssi/dsnr are the RSSI/SNR drop labels (baseline-minus-fast, raw dB;
 // LadderController::fade_drssi()/fade_dsnr()), added in ctllog 3.
 // Each reads nan until its underlying signal has ever been sampled -- nan is
 // a normal steady-state value on a GS whose RF labels are stale, not a bug.
 //
+// ctllog 14 (layer names): no column change. The E reasons `s3_residual`
+// and `s3_util` are now `enh_residual` and `enh_util`. (Before it, "s1" and
+// "s3" named the base and enh layers, after the stream ids they once had.)
+//
 // ctllog 13 (live ladder swap): no column change. A `set link.ladder` on
-// the running GS writes a fresh `ctllog 13 <header_info>` line into the
+// the running GS writes a fresh `ctllog <N> <header_info>` line into the
 // same file (a swap is not a new flight) and the rows after it index the
 // new ladder; a reader keys every row to the most recent header line above
 // it. A rejoined session's restated marker has the same form. The swap's
@@ -61,7 +65,7 @@ namespace maburgs {
 // indices in S/E/P/N/R are unchanged; width follows from the header.
 //
 // ctllog 11 (arrival tracker): no column change. The S line's
-// <u> and <u3> (and the E line's u for util/probation reasons) are now
+// <u> and <u_enh> (and the E line's u for util/probation reasons) are now
 // ARRIVAL-booked pre-FEC loss (SwDecoder::arr_*, current-only side) --
 // before this they were completion-booked (delivered+recovered+abandoned)
 // and lagged the air by a repair window, reading a transition's re-key as
@@ -145,14 +149,14 @@ namespace maburgs {
 // treats it as both base and enh (they were the same rung table entry).
 //
 // ctllog 7 (airtime-balance-uep): line formats are UNCHANGED
-// from v6, but the u3/resid3/evm_db/drssi/dsnr MEANING shifts again: the
+// from v6, but the u_enh/resid_enh/evm_db/drssi/dsnr MEANING shifts again: the
 // link collapsed from 4 UEP streams to 2 (BASE sid 0, ENH sid 1), and every
 // quantity that used to read "stream 3" (the probe/enhancement layer) now
-// reads sid 1, while the ordinary s1 quantities (u, resid) that used to read
+// reads sid 1, while the base quantities (u, resid) that used to read
 // "stream 1" now read sid 0 (BASE; it rode mcs-1 when v7 landed, the same
 // rung mcs as ENH from ctllog 8).
 // The pooled RF label source moved with it: base+enh (sid0+sid1), not
-// s1+s3. budget()/util3() are also now the LITERAL FEC command overhead
+// streams 1+3. budget()/util_enh() are also now the LITERAL FEC command overhead
 // (overhead / (1 + overhead)) rather than a per-layer uep_layer_overhead
 // scaling -- the two were numerically identical since the UEP
 // flatten, so no logged value actually moved, only what it is computed from.
@@ -169,29 +173,29 @@ namespace maburgs {
 //
 // ctllog 4: line formats are UNCHANGED from v3, but snr_db,
 // evm_db, drssi and dsnr all change MEANING -- the label source is the
-// s1+s3 pooled track rather than the s1 class, and the fade deltas are no
+// streams 1+3 pooled track rather than stream 1's class, and the fade deltas are no
 // longer periodically zeroed by the card-hop re-baseline. The bump exists
 // so a recording identifies its own semantics; this repo has twice been
 // bitten by recordings that could not (the SNR scale break, the EVM
 // freshness gate -- docs/data-provenance.md).
 //
 // Two encoding notes callers must know:
-//  - S's u3 reads 0 while a probe is active (steady-state ENH/sid1
+//  - S's u_enh reads 0 while a probe is active (steady-state ENH/sid1
 //    utilization is meaningless then -- sid 1 is deliberately running the
 //    probe candidate's MCS, not the current rung's -- see
-//    LadderController::util3()).
-//  - E's u is u3, not the ordinary (BASE/sid0) util, whenever reason is one
-//    of the s3_* reasons (S3Residual/S3Util); the reason string is what
+//    LadderController::util_enh()).
+//  - E's u is u_enh, not the ordinary (BASE/sid0) util, whenever reason is one
+//    of the enh_* reasons (EnhResidual/EnhUtil); the reason string is what
 //    disambiguates which quantity `u` holds.
-// u3 (S) and u_pred (P) both come from LadderController ratios that carry a
+// u_enh (S) and u_pred (P) both come from LadderController ratios that carry a
 // 1e9 zero-guard sentinel when the divisor budget is 0 (see
 // ladder_controller.cpp); CtlLog clamps both to <= 1e3 at the write site
 // (mirrors the sideport's clamp_util()) so a degenerate config never
 // puts a nonsense magnitude in the log. The clamp also applies to E's u for
-// s3_* reasons, since that field is u3 under the hood.
+// enh_* reasons, since that field is u_enh under the hood.
 //  - R lines are the per-rung EWMA store: one line per
 //    rung with any data, every debug_log.rung_period_s AND a
-//    full snapshot right after every E line. u/u3/probe_u get the same
+//    full snapshot right after every E line. u/u_enh/probe_u get the same
 //    <= 1e3 clamp; evm/evm_sd are nan until the rung has an EVM sample;
 //    age_s is -1 when the rung was never parked-sampled.
 //
@@ -212,13 +216,13 @@ class CtlLog {
   // Session rotation: same file name under a new session directory, which
   // opens on the most recent header.
   void rotate(const std::string& dir) { w_.reopen(s_, dir); }
-  // A live ladder swap: writes `ctllog 13 <header_info>` as the next line
+  // A live ladder swap: writes `ctllog 14 <header_info>` as the next line
   // and makes it the header a later rotate() opens the new file with.
   void header(const std::string& header_info);
   const std::string& path() const { return w_.path(s_); }
 
   void sample(double t_ms, int rung, double u, double snr_db, double resid,
-              double u3, double resid3, double evm_db, double resid_cur,
+              double u_enh, double resid_enh, double evm_db, double resid_cur,
               double drssi, double dsnr, double rssi_dbm, int probe_rung,
               double probe_u, uint64_t probe_n);
   void event(double t_ms, int from, int to, const char* reason, double u,
@@ -229,12 +233,12 @@ class CtlLog {
   void probe(double t_ms, int rung, const char* state, double snr_db,
              double u, int prev_dur_ms, double evm_db);
   void penalty(double t_ms, int rung, int k, double until_ms);
-  void rung(double t_ms, int rung, double u, double resid, double u3,
-            double resid3, double evm_db, double evm_sd_db, uint64_t n,
+  void rung(double t_ms, int rung, double u, double resid, double u_enh,
+            double resid_enh, double evm_db, double evm_sd_db, uint64_t n,
             double age_s, double probe_u, uint64_t probe_n);
 
  private:
-  static constexpr const char* kMarker = "ctllog 13 ";
+  static constexpr const char* kMarker = "ctllog 14 ";
   LogWriter& w_;
   LogWriter::Stream s_;
 };

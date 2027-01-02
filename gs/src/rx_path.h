@@ -15,8 +15,8 @@
 namespace maburgs {
 
 // The settings a receiver with these cards runs on: `c`, without the loss
-// rules (link.exact_loss, link.enh_lost_demote, link.decide_on_loss,
-// video.enh_skip_ms) when one of them is a relay. A relay hands a packet over
+// rules (link.exact_loss, link.enh_lost_demote) when
+// one of them is a relay. A relay hands a packet over
 // later than the loss record waits for a card and stamps it in whole
 // milliseconds: every packet only the relay heard would be called lost. `log`
 // gets one line when that turned a rule off.

@@ -204,7 +204,7 @@ class TestLadderBlockCount(unittest.TestCase):
         with open(BUNDLE) as f:
             text = f.read()
         self.assertGreater(text.count("[[link.ladder]]"), 5)
-        self.assertEqual(gsparam.ladder_block_count(text), 5)
+        self.assertEqual(gsparam.ladder_block_count(text), 6)
 
     def test_indented_header_counts(self):
         self.assertEqual(gsparam.ladder_block_count(

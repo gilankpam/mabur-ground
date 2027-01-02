@@ -404,10 +404,10 @@ int run_replay(const ReplayOpts& o) {
       last_rung = rung;
       const maburgs::LinkHealth& h = gs->core().link_health();
       std::fprintf(trace,
-                   "%.0f rung=%d valid=%d pre=%.6f resid=%.6f s3pre=%.6f s3resid=%.6f "
+                   "%.0f rung=%d valid=%d pre=%.6f resid=%.6f enh_pre=%.6f enh_resid=%.6f "
                    "pv=%d pl=%.6f starved=%d sent=",
                    static_cast<double>(now_us / 1000), rung, h.sample_valid ? 1 : 0,
-                   h.pre_fec_loss, h.residual_loss, h.s3_pre_fec_loss, h.s3_residual_loss,
+                   h.pre_fec_loss, h.residual_loss, h.enh_pre_fec_loss, h.enh_residual_loss,
                    h.probe_valid ? 1 : 0, h.probe_loss, h.video_starved ? 1 : 0);
       if (card.sent.empty()) std::fputc('-', trace);
       for (size_t k = 0; k < card.sent.size(); ++k) {
