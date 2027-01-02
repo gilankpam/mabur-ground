@@ -126,6 +126,23 @@ TEST(spotter_loss_row_reads_real_loss) {
   CHECK(*heavy.in.residual_loss > 0.0);
 }
 
+// The loss row reads the loss record, as the decoder's floor does: a frame's
+// lost sources are booked when the frame is settled, not when the floor
+// passes them, which is as late as the record is long (64 frames).
+TEST(spotter_residual_loss_does_not_wait_for_the_decoder_floor) {
+  EngineIo io;
+  io.on_au = [](Au&&) {};
+  Spotter g(cfg(), 136, 40, {}, io, {});
+  for (auto& b : gen_bodies(/*aus=*/40, /*dt_ms=*/16.0, /*drop_every=*/2)) {
+    b.mcs = 4;
+    rx(g, b);
+    g.tick(b.mono_us);
+  }
+  const auto s = g.stats();
+  REQUIRE(s.in.residual_loss.has_value());
+  CHECK(*s.in.residual_loss > 0.0);
+}
+
 // trunc_base: the sid-0 share of the truncated AUs, the
 // layer the NACK protects. Counted from the same AU-end the page sees.
 TEST(trunc_base_counts_sid0_truncations) {
