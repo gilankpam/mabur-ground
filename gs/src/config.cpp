@@ -53,7 +53,7 @@ constexpr const char* kIgnoredKeys[] = {
     "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback",
     "video.enh_skip_ms", "link.fade.predict",  "link.fade.rssi_db",
     "link.fade.snr_db", "link.fade.trigger_ms", "link.fade.min_rung",
-    "link.decide_on_loss"};
+    "link.decide_on_loss", "hop.verdict.recovered_x", "hop.verdict.recovered_min"};
 std::multimap<int, std::string> g_ignored;
 
 void check_keys(const Value& o, const std::string& where,
@@ -338,12 +338,10 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     hc.lease_sweep_period_ms = (int)get_int(h, "lease_sweep_period_ms", 1000, 500, 60000, "hop");
     if (h.contains("verdict")) {
       const Value& v = h["verdict"];
-      check_keys(v, "hop.verdict", {"loss_pct", "recovered_x", "weak_rssi_dbm", "weak_snr_db",
-                                    "recovered_min", "occupied_windows", "detect_pct", "detect_windows", "detect_impaired"});
+      check_keys(v, "hop.verdict", {"loss_pct", "weak_rssi_dbm", "weak_snr_db",
+                                    "occupied_windows", "detect_pct", "detect_windows", "detect_impaired"});
       HopVerdictCfg& vc = hc.verdict;
       vc.loss_pct = get_num(v, "loss_pct", 3.0, 0.1, 100.0, "hop.verdict");
-      vc.recovered_x = get_num(v, "recovered_x", 3.0, 1.0, 100.0, "hop.verdict");
-      vc.recovered_min = (int)get_int(v, "recovered_min", 8, 0, 1000, "hop.verdict");
       vc.weak_rssi_dbm = (int)get_int(v, "weak_rssi_dbm", -78, -110, -20, "hop.verdict");
       vc.weak_snr_db = (int)get_int(v, "weak_snr_db", 12, 0, 40, "hop.verdict");
       vc.occupied_windows = (int)get_int(v, "occupied_windows", 5, 1, 100, "hop.verdict");

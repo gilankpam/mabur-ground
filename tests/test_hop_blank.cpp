@@ -14,7 +14,7 @@ static VerdictCardIn card(double rssi, double snr, double foreign_ps, double fa_
 static VerdictCardIn clean() { return card(-61, 30, 0, 4); }
 // 5 s of clean windows at rung 5 to build the references
 static double warm(HopVerdict& v, double t = 0) {
-  for (int i = 0; i < 40; ++i, t += 150) v.window(t, {clean(), clean()}, {0.0, 20}, 5);
+  for (int i = 0; i < 40; ++i, t += 150) v.window(t, {clean(), clean()}, {0.0}, 5);
   return t;
 }
 static int occ_n() { return cfg().verdict.occupied_windows; }
@@ -25,7 +25,7 @@ static int det_n() { return cfg().verdict.detect_windows; }
 // whichever comes first; unknown before that.
 static VerdictOut jam(HopVerdict& v, double t) {
   auto c = card(-55, 33, 237, 2); c.busy_valid = true; c.nhm_busy_pct = 95; c.own_air_pct = 3;
-  return v.window(t, {c, c}, {0.06, 80}, 5);
+  return v.window(t, {c, c}, {0.06}, 5);
 }
 // occupied_windows blocked windows from t (t advances past them): the last
 // one is the episode's first interfered window. Returns how many of them
@@ -42,18 +42,18 @@ static int occupy(HopVerdict& v, double& t, VerdictOut* last = nullptr) {
 // A healthy window with a clean NHM reading (resets the blocked streak).
 static VerdictOut quiet(HopVerdict& v, double t) {
   auto c = clean(); c.busy_valid = true; c.nhm_busy_pct = 10; c.own_air_pct = 3;
-  return v.window(t, {c, c}, {0.0, 20}, 5);
+  return v.window(t, {c, c}, {0.0}, 5);
 }
 static VerdictOut fade(HopVerdict& v, double t) {         // impaired + weak
-  return v.window(t, {card(-90, 8, 0, 0), card(-86, 10, 0, 10)}, {0.05, 90}, 5);
+  return v.window(t, {card(-90, 8, 0, 0), card(-86, 10, 0, 10)}, {0.05}, 5);
 }
 static VerdictOut unknown(HopVerdict& v, double t) {      // impaired, no domain evidence
-  return v.window(t, {clean(), clean()}, {0.08, 100}, 5);
+  return v.window(t, {clean(), clean()}, {0.08}, 5);
 }
 
 TEST(no_blank_while_the_link_is_clean) {
   HopVerdict v(cfg(), BusyCfg{}); double t = warm(v);
-  auto o = v.window(t, {clean(), clean()}, {0.0, 20}, 5);
+  auto o = v.window(t, {clean(), clean()}, {0.0}, 5);
   CHECK(o.v == Verdict::Healthy);
   CHECK(!hop_store_blank_until(o, true, 500).has_value());
 }
@@ -90,11 +90,11 @@ static VerdictCardIn low_busy(double nhm) {
 // Revert (arm on `blocked` alone): the first window has no deadline.
 TEST(blank_opens_at_the_first_lossy_low_foreign_window) {
   HopVerdict v(cfg(), BusyCfg{}); double t = warm(v);
-  auto first = v.window(t, {low_busy(45), low_busy(45)}, {0.04, 80}, 5);   // lossy, foreign 10 >= detect_pct, not blocked
+  auto first = v.window(t, {low_busy(45), low_busy(45)}, {0.04}, 5);   // lossy, foreign 10 >= detect_pct, not blocked
   CHECK(!(first.evidence & kEvBlocked));
   REQUIRE(hop_store_blank_until(first, true, 500).has_value());
   CHECK(*hop_store_blank_until(first, true, 500) == t + 500 + kHopSettleBlankMs);
-  auto second = v.window(t + 150, {low_busy(45), low_busy(45)}, {0.04, 80}, 5);
+  auto second = v.window(t + 150, {low_busy(45), low_busy(45)}, {0.04}, 5);
   CHECK(!hop_store_blank_until(second, true, 500).has_value());          // one edge per episode
 }
 // Loss in clean air (foreign 5, under detect_pct) is an unexplained loss,
@@ -103,7 +103,7 @@ TEST(blank_opens_at_the_first_lossy_low_foreign_window) {
 TEST(a_lossy_window_with_low_foreign_never_blanks) {
   HopVerdict v(cfg(), BusyCfg{}); double t = warm(v);
   for (int i = 0; i < 3; ++i, t += 150) {
-    auto o = v.window(t, {low_busy(40), low_busy(40)}, {0.04, 80}, 5);
+    auto o = v.window(t, {low_busy(40), low_busy(40)}, {0.04}, 5);
     CHECK(o.v == Verdict::Unknown);
     CHECK(!hop_store_blank_until(o, true, 500).has_value());
   }
@@ -115,12 +115,12 @@ TEST(a_lossy_window_with_low_foreign_never_blanks) {
 // Revert (drop `|| detected` from the lead-in): no window of the run arms.
 TEST(blank_opens_at_the_first_detected_window_when_the_loss_window_read_low) {
   HopVerdict v(cfg(), BusyCfg{}); double t = warm(v);
-  auto lossy = v.window(t, {low_busy(40), low_busy(40)}, {0.04, 80}, 5); t += 150;   // foreign 5: no lead-in
+  auto lossy = v.window(t, {low_busy(40), low_busy(40)}, {0.04}, 5); t += 150;   // foreign 5: no lead-in
   CHECK(lossy.ref_frozen);
   CHECK(!hop_store_blank_until(lossy, true, 500).has_value());
   VerdictOut o;
   for (int i = 0; i < 2 * det_n() && !(o.evidence & kEvDetected); ++i, t += 150) {
-    o = v.window(t, {low_busy(45), low_busy(45)}, {0.0, 20}, 4);                     // foreign 10, clean
+    o = v.window(t, {low_busy(45), low_busy(45)}, {0.0}, 4);                     // foreign 10, clean
     if (!(o.evidence & kEvDetected)) CHECK(!hop_store_blank_until(o, true, 500).has_value());
   }
   REQUIRE(o.evidence & kEvDetected);
@@ -132,7 +132,7 @@ TEST(blank_opens_at_the_first_detected_window_when_the_loss_window_read_low) {
 TEST(a_weak_blocked_window_never_blanks) {
   HopVerdict v(cfg(), BusyCfg{}); double t = warm(v);
   auto c = card(-90, 8, 237, 2); c.busy_valid = true; c.nhm_busy_pct = 95; c.own_air_pct = 3;
-  auto o = v.window(t, {c, c}, {0.06, 80}, 5);
+  auto o = v.window(t, {c, c}, {0.06}, 5);
   CHECK(o.v == Verdict::Fade);
   CHECK(!hop_store_blank_until(o, true, 500).has_value());
 }

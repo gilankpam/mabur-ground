@@ -69,6 +69,7 @@ GsCore::GsCore(const Config& config, uint8_t start_ch, int n_usb, std::vector<Li
             ccfg.start_ch = start_ch;
             ccfg.n_usb = n_usb;
             ccfg.leak_per_frame = 1.0;   // bench row 7 pins this (docs/channel-select.md)
+            ccfg.exact_loss = cfg.link.exact_loss;
             ccfg.store_name = opts.store_name;
             ccfg.threaded = opts.threaded;
             return ccfg;

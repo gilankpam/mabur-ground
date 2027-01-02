@@ -616,9 +616,9 @@ TEST(hop_verdict_rejects_starved_frac) {
 TEST(hop_parses_and_validates) {
   auto cfg = maburgs::load_config(write_tmp(
       "[hop]\nwindow_ms = 200\npersist = 3\ndwell_observe_ms = 8\n"
-      "[hop.verdict]\nrecovered_x = 5\nweak_rssi_dbm = -80\n"));
+      "[hop.verdict]\nloss_pct = 5\nweak_rssi_dbm = -80\n"));
   CHECK(cfg.hop.window_ms == 200 && cfg.hop.persist == 3 && cfg.hop.dwell_observe_ms == 8);
-  CHECK(cfg.hop.verdict.recovered_x == 5 && cfg.hop.verdict.weak_rssi_dbm == -80);
+  CHECK(cfg.hop.verdict.loss_pct == 5 && cfg.hop.verdict.weak_rssi_dbm == -80);
   bool threw = false;
   try { maburgs::load_config(write_tmp("[hop]\nwindow_ms = 10\n")); }
   catch (const std::runtime_error& e) { threw = std::string(e.what()).find("hop.window_ms") != std::string::npos; }
@@ -1299,7 +1299,6 @@ TEST(an_empty_file_is_tuned_like_the_bundle) {
     CHECK(d.hop.verify_ms == b.hop.verify_ms);
     CHECK(d.hop.cooldown_ms == b.hop.cooldown_ms);
     CHECK(d.hop.verdict.loss_pct == b.hop.verdict.loss_pct);
-    CHECK(d.hop.verdict.recovered_min == b.hop.verdict.recovered_min);
     CHECK(d.hop.verdict.weak_rssi_dbm == b.hop.verdict.weak_rssi_dbm);
     CHECK(d.hop.verdict.weak_snr_db == b.hop.verdict.weak_snr_db);
   }
@@ -1456,24 +1455,11 @@ TEST(scan_busy_keys_parse_and_validate) {
   CHECK(threw);   // -82 is not an NHM bucket edge
 }
 
-// The floor on the recovered-symbols impaired term (bench session 0232: 97 %
-// of recovered-only impaired windows had <= 8). Revert (drop the key from
-// check_keys / the parse): the first load throws "unknown key" and the default
-// read is not 8.
-TEST(hop_verdict_recovered_min_key) {
-  auto c = maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_min = 0\n"));
-  CHECK(c.hop.verdict.recovered_min == 0);
-  auto d = maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_min = 25\n"));
-  CHECK(d.hop.verdict.recovered_min == 25);
-  bool threw = false;
-  try { maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_min = 1001\n")); }
-  catch (const std::runtime_error& e) { threw = std::string(e.what()).find("hop.verdict") != std::string::npos; }
-  CHECK(threw);
-  threw = false;
-  try { maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_min = -1\n")); }
-  catch (const std::runtime_error&) { threw = true; }
-  CHECK(threw);
-  CHECK(maburgs::HopVerdictCfg{}.recovered_min == 8);
+// The verdict no longer reads FEC repairs: a file that still carries the
+// two keys starts, and the start log names them.
+TEST(hop_verdict_recovered_keys_are_ignored) {
+  auto c = maburgs::load_config(write_tmp("[hop.verdict]\nrecovered_x = 5\nrecovered_min = 25\nloss_pct = 4\n"));
+  CHECK(c.hop.verdict.loss_pct == 4);
 }
 
 // The confirm extension while the op reads blocked.

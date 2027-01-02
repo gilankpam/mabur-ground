@@ -862,10 +862,10 @@ TEST(drone_restart_drops_the_half_frame_and_relinks) {
   CHECK(r.link_sessions == 2);  // link_up and the new drone
 }
 
-// The hop verdict's recovered count (scan.log V rows) is in 332 B blocks: one
-// repaired packet counts as 4.
-TEST(hop_verdict_counts_recovered_in_small_blocks) {
-  Rig r;
+// The hop verdict's loss (scan.log V rows) is the loss record's with
+// link.exact_loss: a lossy stretch shows there as lossy windows.
+TEST(hop_verdict_loss_is_the_loss_records) {
+  Rig r(0, 2, true, /*fast_demote=*/true, /*exact=*/true);
   std::string scan_log;
   {
     ScratchLogs l(MABUR_TEST_SCRATCH_DIR, r.core.ctl_header());
@@ -875,17 +875,17 @@ TEST(hop_verdict_counts_recovered_in_small_blocks) {
     r.feed_video(120, /*drop_every=*/7);
     r.logs = {};
   }
+  REQUIRE(r.core.ledger().lost_packets() > 0);
   std::ifstream f(scan_log);
-  int with_repairs = 0;
+  int lossy = 0;
   for (std::string line; std::getline(f, line);) {
     std::istringstream in(line);
-    std::string kind, t, verdict, evidence, ref, loss;
-    unsigned recovered = 0;
-    if (!(in >> kind >> t >> verdict >> evidence >> ref >> loss >> recovered) || kind != "V") continue;
-    CHECK(recovered % 4 == 0);
-    with_repairs += recovered > 0 ? 1 : 0;
+    std::string kind, t, verdict, evidence, ref;
+    double loss = 0;
+    if (!(in >> kind >> t >> verdict >> evidence >> ref >> loss) || kind != "V") continue;
+    lossy += loss > 3.0 ? 1 : 0;
   }
-  CHECK(with_repairs > 0);
+  CHECK(lossy > 0);
 }
 
 // A drone silent for longer than link_lost_ms (a maburd restart): the link

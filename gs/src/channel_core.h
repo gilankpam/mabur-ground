@@ -145,6 +145,9 @@ struct ChannelCoreCfg {
   uint8_t start_ch = 0;        // the pin, else the remembered member, else channels[0]
   int n_usb = 0;               // USB cards come first in the roster
   double leak_per_frame = 1.0; // bench row 7 pins this (docs/channel-select.md)
+  // The verdict's loss comes from the loss record (link.exact_loss as it is
+  // in effect: off with a relay card), not the decoder's arrival counters.
+  bool exact_loss = false;
   // false = no threads: tick() runs one scout step itself; the in-flight
   // body runs only through run_inflight_step() (tests; deterministic with
   // an injected clock).
@@ -449,7 +452,6 @@ class ChannelCore {
 
   // ---- hop state ----
   int hop_lead_latched_ = -1;
-  uint64_t recovered_prev_window_ = 0;
   bool hop_was_active_ = false;
   CalMoveEdgeHold cal_move_hold_;
   Verdict last_verdict_ = Verdict::Healthy;

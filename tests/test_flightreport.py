@@ -1862,6 +1862,27 @@ class HopReportTest(unittest.TestCase):
         self.assertIsNone(c1["nhm_busy"])
         self.assertEqual(c1["own_air"], 34.0)
 
+    def test_scanlog10_v_line_has_no_recovered_column(self):
+        """scanlog 10 drops `recovered` from the V head (6 fields, then the
+        9-field card blocks); a scanlog 9 row ahead of it keeps its value.
+        Revert (head fixed at 7): the scanlog 10 row is skipped as malformed."""
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "scan.log")
+        with open(p, "w") as f:
+            f.write("scanlog 9 channels=40,64 mode=auto dwell_ms=250\n")
+            f.write("V 1000.0 interfered 05 5 0.0 2 0 3 2 9 1 -55.0 30.0 45.0 35.0\n")
+            f.write("scanlog 10 channels=40,64 mode=auto dwell_ms=250\n")
+            f.write("V 2000.0 unknown 01 5 6.1 0 3 2 9 1 -55.0 30.0 45.0 35.0 "
+                    "1 1 0 4 0 -57.0 28.0 - 34.0\n")
+        s = flightreport.load_scanlog(p)
+        self.assertEqual(s["version"], 10)
+        v9, v10 = s["V"]
+        self.assertEqual(v9["recovered"], 2)
+        self.assertIsNone(v10["recovered"])
+        self.assertEqual(v10["link_loss_pct"], 6.1)
+        self.assertEqual(len(v10["cards"]), 2)
+        self.assertEqual(v10["cards"][1]["own_air"], 34.0)
+
     def test_rejoined_scanlog_8_then_9_tallies_each_row_under_its_own_marker(self):
         """A GS restart rejoins the session directory, so a deploy session
         holds scanlog 8 rows followed by scanlog 9 rows in one file. 0x04 is

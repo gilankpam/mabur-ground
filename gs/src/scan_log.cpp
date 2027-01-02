@@ -8,7 +8,7 @@
 namespace maburgs {
 
 ScanLog::ScanLog(LogWriter& w, const std::string& dir, const std::string& header_info)
-    : w_(w), s_(w.open(dir, "scan.log", "scanlog 9 " + header_info)) {}
+    : w_(w), s_(w.open(dir, "scan.log", "scanlog 10 " + header_info)) {}
 
 void ScanLog::put_(const char* b, int n) {
   if (s_ == LogWriter::kBadStream || n <= 0) return;
@@ -105,10 +105,9 @@ void ScanLog::verdict(double t_ms, const VerdictOut& o, const std::vector<Verdic
   if (o.ref_rung < 0) std::snprintf(rung, sizeof(rung), "-");
   else std::snprintf(rung, sizeof(rung), "%d", o.ref_rung);
   char head[128];
-  const int hn = std::snprintf(head, sizeof(head), "V %.1f %s %02x %s %.1f %u", t_ms,
+  const int hn = std::snprintf(head, sizeof(head), "V %.1f %s %02x %s %.1f", t_ms,
                                to_string(o.v), static_cast<unsigned>(o.evidence), rung,
-                               link.pre_fec_loss * 100.0,
-                               static_cast<unsigned>(link.recovered));
+                               link.pre_fec_loss * 100.0);
   std::string line(head, static_cast<size_t>(std::min(hn, static_cast<int>(sizeof(head) - 1))));
   for (size_t i = 0; i < cards.size(); ++i) {
     const VerdictCardIn& c = cards[i];

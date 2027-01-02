@@ -60,7 +60,7 @@ TEST(scan_log_records_are_byte_exact) {
   cards[1].valid = true; cards[1].foreign = 35; cards[1].fa = 1; cards[1].cca = 1;
   cards[1].crc_fail = 6; cards[1].rssi_dbm = -56.0;
   cards[1].snr_db = std::nan("");   // relay card: no SNR (snr_ok false) -> "nan"
-  maburgs::VerdictLinkIn link; link.pre_fec_loss = 0.061; link.recovered = 80;
+  maburgs::VerdictLinkIn link; link.pre_fec_loss = 0.061;
   log.verdict(1234.5, o, cards, link);
   maburgs::HopEvent h{1300.0, "order", 1, 149, 20, 0.0};
   log.hop(h);
@@ -71,7 +71,7 @@ TEST(scan_log_records_are_byte_exact) {
   log.hop(h3);
   w.flush_now();
   std::string text = read_all(log.path());
-  CHECK(text.rfind("scanlog 9 channels=40,64,112,144 mode=auto dwell_ms=250\n", 0) == 0);
+  CHECK(text.rfind("scanlog 10 channels=40,64,112,144 mode=auto dwell_ms=250\n", 0) == 0);
   CHECK(text.find("\nC 1000 1 RTL8822E jaguar3 2x2 1f 5080-6165 1 1 1 1 0\n") != std::string::npos);
   CHECK(text.find("\nC 1001 0 ? ? 0x0 0 0-0 0 0 0 0 0\n") != std::string::npos);
   CHECK(text.find("\nD 1300 1 161 2 250 812 790 3 2 42 -93 10 0 0 0 0 20 - -\n") != std::string::npos);
@@ -83,7 +83,7 @@ TEST(scan_log_records_are_byte_exact) {
   CHECK(text.find("\nM 2100 all 136 149 commit\n") != std::string::npos);
   CHECK(text.find("\nM 2200 all 149 64 link_found\n") != std::string::npos);
   CHECK(text.find(
-      "\nV 1234.5 interfered 01 5 6.1 80 0 36 2 0 5 -55.4 33.1 - 0.0 "
+      "\nV 1234.5 interfered 01 5 6.1 0 36 2 0 5 -55.4 33.1 - 0.0 "
       "1 35 1 1 6 -56.0 nan - 0.0\n") !=
       std::string::npos);
   CHECK(text.find("\nH 1300.0 order 1 149 20 0.0 -\n") != std::string::npos);
@@ -111,7 +111,7 @@ TEST(verdict_line_carries_busy_and_own_air) {
   std::string ln;
   while (std::getline(ss, ln)) lines.push_back(ln);
   CHECK(lines.back() ==
-        "V 1000.0 interfered 21 0 80.0 0 0 0 0 0 0 -48.0 30.0 94.9 2.0 1 0 0 0 0 -48.0 30.0 - 2.0");
+        "V 1000.0 interfered 21 0 80.0 0 0 0 0 0 -48.0 30.0 94.9 2.0 1 0 0 0 0 -48.0 30.0 - 2.0");
 }
 
 TEST(scan_log_bad_dir_is_nonfatal) {

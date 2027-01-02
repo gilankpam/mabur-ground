@@ -1,7 +1,6 @@
 #include "hop_verdict.h"
 
 #include <algorithm>
-#include <numeric>
 
 #include "hop_blank.h"
 
@@ -21,7 +20,6 @@ HopVerdict::HopVerdict(HopCfg cfg, BusyCfg busy) : cfg_(cfg), busy_(busy) {}
 
 void HopVerdict::reset() {
   frozen_ = false;
-  ref_rec_ = 0;
   ref_rung_ = -1;
   healthy_streak_ = 0;
   seen_blocked_ = false;
@@ -33,9 +31,8 @@ void HopVerdict::reset() {
   // latched would hand the controller a trigger built from windows
   // measured on the channel we have just left.
   //
-  // rec_hist_ survives a reset -- it is the trailing baseline, not
-  // per-hop state. ref_rec_/ref_rung_ are the frozen snapshot taken AT a
-  // hop's onset and must not leak across a hop boundary.
+  // ref_rung_ is the frozen snapshot taken AT a hop's onset and must not
+  // leak across a hop boundary.
 }
 
 // A new in-session run: the blocked streak and the detect ring are per-run
@@ -75,7 +72,6 @@ int HopVerdict::ref_rung() const { return ref_rung_; }
 
 VerdictOut HopVerdict::window(double now_ms, const std::vector<VerdictCardIn>& cards,
                               const VerdictLinkIn& link, int rung) {
-  const size_t hist_n = static_cast<size_t>(std::max(1, 5000 / cfg_.window_ms));
   // best card = highest RSSI among valid cards
   int best = -1;
   for (size_t i = 0; i < cards.size(); ++i)
@@ -123,16 +119,7 @@ VerdictOut HopVerdict::window(double now_ms, const std::vector<VerdictCardIn>& c
   if (have_busy_reading) blocked_streak_ = blocked ? blocked_streak_ + 1 : 0;
   const bool occupied = blocked_streak_ >= hv.occupied_windows;
   // ---- terms
-  const double rec_ref = frozen_ ? ref_rec_
-                                  : (rec_hist_.empty() ? 0.0
-                                         : std::accumulate(rec_hist_.begin(), rec_hist_.end(), 0.0) / rec_hist_.size());
-  // recovered_min: a floor under the recovered term. On a clean channel
-  // the trailing mean sits near 0.2/window, so 1-5 recovered symbols read
-  // "3x the reference" with 0 % loss (bench session 0232: 97 %
-  // of recovered-only impaired windows had <= 8).
-  const bool loss_impaired = link.pre_fec_loss * 100.0 > hv.loss_pct ||
-                             (rec_ref > 0 && link.recovered > hv.recovered_x * rec_ref &&
-                              link.recovered >= static_cast<uint32_t>(std::max(hv.recovered_min, 0)));
+  const bool loss_impaired = link.pre_fec_loss * 100.0 > hv.loss_pct;
   // ---- the detect ring: every window with a usable card takes a slot,
   // reading-less ones too (they count against the ceil(N/2) readings rule
   // and can carry the ring's loss window). A window with no valid card at
@@ -190,7 +177,7 @@ VerdictOut HopVerdict::window(double now_ms, const std::vector<VerdictCardIn>& c
   else o.v = Verdict::Unknown;
   // ---- reference freeze / thaw
   if (impaired && !frozen_) {
-    frozen_ = true; ref_rung_ = rung; ref_rec_ = rec_ref;
+    frozen_ = true; ref_rung_ = rung;
   }
   // The rung-store blank's arming edge: the first impaired, non-weak window
   // of this frozen episode that is either route's lead-in (hop_blank.h) --
@@ -215,10 +202,6 @@ VerdictOut HopVerdict::window(double now_ms, const std::vector<VerdictCardIn>& c
   // median sits far under detect_pct and the hold never applies.
   if (frozen_ && healthy_streak_ >= 3 && !ring_holds_detection()) {
     frozen_ = false; ref_rung_ = -1; seen_blocked_ = false;
-  }
-  if (!frozen_) {   // only unfrozen windows feed the trailing reference
-    rec_hist_.push_back(link.recovered);
-    if (rec_hist_.size() > hist_n) rec_hist_.pop_front();
   }
   o.ref_rung = ref_rung_;
   o.ref_frozen = frozen_;

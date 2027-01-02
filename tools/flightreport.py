@@ -1523,6 +1523,9 @@ def load_scanlog(path):
     per round, bw 40; scanlog <= 7 files have two, one per half, at bw 20.
     No column change, so D's parsing above is unaffected.
 
+    scanlog 10: V drops the `recovered` column (the verdict no longer reads
+    FEC repairs; loss is the loss record's); "recovered" is None on those rows.
+
     scanlog 9: the per-card block drops drssi -- the verdict no longer
     freezes a per-card RSSI reference -- evidence bits 0x08/0x10/0x40
     (contended/raised/starved) are retired, and 0x04 (fading) becomes
@@ -1557,14 +1560,15 @@ def load_scanlog(path):
                 version = max(version, current)
                 continue
             try:
-                if tag == "V" and len(toks) >= 7:
+                if tag == "V" and len(toks) >= (6 if current >= 10 else 7):
                     stride = 9 if current >= 9 else (10 if current >= 4 else 8)
-                    n_extra = len(toks) - 7
+                    head = 6 if current >= 10 else 7   # scanlog 10 drops `recovered`
+                    n_extra = len(toks) - head
                     if n_extra % stride != 0:
                         continue  # malformed card block; skip rather than misparse
                     ref_rung = None if toks[4] == "-" else int(toks[4])
                     cards = []
-                    for i in range(7, len(toks), stride):
+                    for i in range(head, len(toks), stride):
                         card = {
                             "card": int(toks[i]), "foreign": int(toks[i + 1]),
                             "fa": int(toks[i + 2]), "cca": int(toks[i + 3]),
@@ -1587,7 +1591,8 @@ def load_scanlog(path):
                     V.append({
                         "t_ms": float(toks[1]), "verdict": toks[2],
                         "evidence": int(toks[3], 16), "ref_rung": ref_rung,
-                        "link_loss_pct": float(toks[5]), "recovered": int(toks[6]),
+                        "link_loss_pct": float(toks[5]),
+                        "recovered": int(toks[6]) if head == 7 else None,
                         "cards": cards, "version": current,
                     })
                 elif tag == "H" and len(toks) >= 7:

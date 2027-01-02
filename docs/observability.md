@@ -746,7 +746,7 @@ header does not parse; `whole` is 1 when it parses and the symbol is complete.
 `window_len` and `repair_key` carry the frame fields
 ([`docs/rc-protocol.md`](https://github.com/gilankpam/mabur/blob/master/docs/rc-protocol.md)).
 
-### `scan.log` (`scanlog 8`)
+### `scan.log` (`scanlog 10`)
 
 The channel-selection record (`gs/src/scan_log.h`, formats locked there).
 Six record letters, one line each:
