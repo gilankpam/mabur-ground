@@ -1060,7 +1060,7 @@ void GsCore::tick(uint64_t drained_ms, bool dump_now) {
                                 static_cast<unsigned long long>(fstream.frames_dropped()),
                                 static_cast<unsigned long long>(fstream.bad_fragments()),
                                 static_cast<unsigned long long>(fstream.stall_resets()));
-    if (cfg.video.enh_skip_ms > 0)
+    if (cfg.link.exact_loss)
       stats_line += maburgs::strf(" enhskip[skip/group]=%llu/%llu",
                                   static_cast<unsigned long long>(fstream.enh_skipped()),
                                   static_cast<unsigned long long>(fstream.enh_group_dropped()));

@@ -644,8 +644,8 @@ static int run_radio(const maburgs::Config& cfg, const std::string& cfg_path,
     const maburgs::Config& on = core.config();
     events = log_writer->open(
         debug.dir(), "events.log",
-        maburgs::strf("eventlog 2 enh_skip_ms=%d enh_lost_demote=%d decide_on_loss=%d exact_loss=%d feedback_ms=%d",
-                      static_cast<int>(on.video.enh_skip_ms), on.link.enh_lost_demote ? 1 : 0,
+        maburgs::strf("eventlog 3 enh_lost_demote=%d decide_on_loss=%d exact_loss=%d feedback_ms=%d",
+                      on.link.enh_lost_demote ? 1 : 0,
                       on.link.decide_on_loss ? 1 : 0, on.link.exact_loss ? 1 : 0,
                       on.link.feedback_ms));
     // Gated on ring.on() too (not just debug.ok()): with au_ring.enable=false

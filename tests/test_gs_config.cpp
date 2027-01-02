@@ -1615,11 +1615,9 @@ TEST(loss_rules_default_on) {
   CHECK(c.link.exact_loss);
   CHECK(c.link.enh_lost_demote);
   CHECK(c.link.decide_on_loss);
-  CHECK(c.video.enh_skip_ms == 8);
   const auto off = maburgs::load_config(write_tmp(
-      "[link]\nexact_loss = false\nenh_lost_demote = false\ndecide_on_loss = false\n[video]\nenh_skip_ms = 0\n"));
+      "[link]\nexact_loss = false\nenh_lost_demote = false\ndecide_on_loss = false\n"));
   CHECK(!off.link.exact_loss && !off.link.enh_lost_demote && !off.link.decide_on_loss);
-  CHECK(off.video.enh_skip_ms == 0);
 }
 
 // A relay's settings file starts whether or not it names the loss rules: the

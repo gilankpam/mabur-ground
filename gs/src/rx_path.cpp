@@ -12,14 +12,12 @@ Config loss_rules_for(Config c, const std::vector<LinkCard*>& cards,
                       const std::function<void(const std::string&)>& log) {
   const bool relay = std::any_of(cards.begin(), cards.end(),
                                  [](const LinkCard* k) { return k->relay_stats().has_value(); });
-  const bool any = c.link.exact_loss || c.link.enh_lost_demote || c.link.decide_on_loss ||
-                   c.video.enh_skip_ms != 0;
+  const bool any = c.link.exact_loss || c.link.enh_lost_demote || c.link.decide_on_loss;
   if (!relay || !any) return c;
   c.link.exact_loss = c.link.enh_lost_demote = c.link.decide_on_loss = false;
-  c.video.enh_skip_ms = 0;
   if (log)
-    log("relay card: link.exact_loss, link.enh_lost_demote, link.decide_on_loss and "
-        "video.enh_skip_ms are not used");
+    log("relay card: link.exact_loss, link.enh_lost_demote and link.decide_on_loss "
+        "are not used");
   return c;
 }
 
@@ -31,9 +29,7 @@ RxPath::RxPath(const Config& cfg, int n_cards, Opts opts, FrameStream::Callbacks
       agg_(mabur::video_layers(0.5), block_limits().seq_horizon, n_cards,
            block_limits().arrival_guard),
       frames_({static_cast<uint64_t>(cfg.video.frame_gap_timeout_ms),
-               cfg.video.frame_lookahead, FrameStreamCfg{}.stall_reset_ms,
-               static_cast<uint64_t>(cfg.link.exact_loss ? std::max(1, cfg.video.enh_skip_ms)
-                                                         : cfg.video.enh_skip_ms)},
+               cfg.video.frame_lookahead, FrameStreamCfg{}.stall_reset_ms},
               std::move(cb)),
       gap_(cfg.video.frame_gap_timeout_ms, cfg.video.frame_gap_timeout_max_ms),
       frame_wire_(!opts.session_gate) {

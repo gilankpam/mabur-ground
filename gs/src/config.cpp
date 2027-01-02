@@ -46,11 +46,12 @@ int g_line = 0;
   throw std::runtime_error(where + field + ": " + why);
 }
 
-// Settings that counted FEC blocks. An old file may still carry them, with any
-// value: check_keys books them here by line, nothing reads them.
+// Removed settings. An old file may still carry them, with any value:
+// check_keys books them here by line, nothing reads them.
 constexpr const char* kIgnoredKeys[] = {
     "fec.symbol_size",  "fec.seq_horizon",     "link.arrival_guard_syms",
-    "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback"};
+    "link.s3_min_syms", "link.probe.min_syms", "link.nack.lookback",
+    "video.enh_skip_ms"};
 std::multimap<int, std::string> g_ignored;
 
 void check_keys(const Value& o, const std::string& where,
@@ -609,7 +610,7 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
     const Value& r = j["video"];
     check_keys(r, "video",
                {"frame_gap_timeout_ms", "frame_gap_timeout_max_ms",
-                "frame_lookahead", "enh_skip_ms"});
+                "frame_lookahead"});
     c.video.frame_gap_timeout_ms = static_cast<int>(
         get_int(r, "frame_gap_timeout_ms", 50, 10, 1000, "video"));
     // Range top 400 keeps the ceiling under FrameStream's 500 ms
@@ -618,8 +619,6 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
         get_int(r, "frame_gap_timeout_max_ms", 150, 0, 400, "video"));
     c.video.frame_lookahead = static_cast<int>(
         get_int(r, "frame_lookahead", 8, 2, 64, "video"));
-    c.video.enh_skip_ms = static_cast<int>(
-        get_int(r, "enh_skip_ms", c.video.enh_skip_ms, 0, 100, "video"));
   }
 
   if (j.contains("msp")) {

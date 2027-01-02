@@ -706,12 +706,12 @@ heal_ms distribution, and how many requests fall within 2 s of a ladder
 demote / a FEC episode) prints from it — on a bare `fec.log` argument and
 in session mode alike.
 
-### `events.log` (`eventlog 2`)
+### `events.log` (`eventlog 3`)
 
 The timeline of what a lost frame set off. The header names the settings in
-effect: `eventlog 2 enh_skip_ms=<n> enh_lost_demote=<0|1> decide_on_loss=<0|1>
-exact_loss=<0|1> feedback_ms=<n>` (all four loss rules read off with a relay
-card). Every row is a letter, the mono ms and its fields:
+effect: `eventlog 3 enh_lost_demote=<0|1> decide_on_loss=<0|1>
+exact_loss=<0|1> feedback_ms=<n>` (the three loss rules read off with a relay
+card; `eventlog 2` headers also carried `enh_skip_ms=<n>`). Every row is a letter, the mono ms and its fields:
 
 | Row | Fields | When |
 |---|---|---|

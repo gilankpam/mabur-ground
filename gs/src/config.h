@@ -156,12 +156,12 @@ struct LinkCfg {
   // Software NACK, base layer (docs/fec-nack.md). Optional
   // [link.nack]: absent = off.
   mabur::NackCfg nack;
-  // The loss rules: these three and video.enh_skip_ms. With a relay card the
-  // core runs without them, whatever they say here (loss_rules_for, rx_path.h).
+  // The loss rules: these three. With a relay card the core runs without
+  // them, whatever they say here (loss_rules_for, rx_path.h).
   //
   // A lost enhance frame steps the ladder down when the player gives it up,
-  // not when its packets pass the decoder's horizon. Without exact_loss it
-  // needs video.enh_skip_ms.
+  // not when its packets pass the decoder's horizon. Without exact_loss that
+  // is at the frame's gap timeout.
   bool enh_lost_demote = true;
   // Decide on a lost frame at once instead of at the next feedback period.
   // The command still waits for its slot (rcf_slot.h).
@@ -230,9 +230,6 @@ struct VideoCfg {
   // 500 ms stall-reset backstop; the config range enforces that.
   int frame_gap_timeout_max_ms = 150;
   int frame_lookahead = 8;
-  // Give a holed enhance frame up this long after a later frame starts
-  // arriving, instead of after the gap timeout. 0 = off.
-  int enh_skip_ms = 8;
 };
 
 /// MSP DisplayPort OSD side-channel output: whole reassembled snapshots go

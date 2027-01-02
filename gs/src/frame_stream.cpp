@@ -146,13 +146,11 @@ void FrameStream::try_emit(uint64_t now_ms) {
         // Gap of whole frames before head. Skip only when the gap frame is
         // stale (timeout) or the pipeline has run ahead (lookahead). The
         // missing frame's sid is unknowable, so wait the slower stream out.
-        const bool enh_gap = cfg_.enh_skip_ms && gap_is_enhance(*head);
-        bool stale = now_ms >= head->first_ms +
-                                   (enh_gap && !ledger_ ? std::min(cfg_.enh_skip_ms, gap_ms_max())
-                                                        : gap_ms_max());
+        const bool enh_gap = ledger_ && gap_is_enhance(*head);
+        bool stale = now_ms >= head->first_ms + gap_ms_max();
         // Every frame sent before head is settled: the missing enhance
         // frames can no longer arrive.
-        if (enh_gap && ledger_ && head->have_seq_at_max &&
+        if (enh_gap && head->have_seq_at_max &&
             ledger_->settled_before(head->sid, head->seq_at_max))
           stale = true;
         if (lone(*head)) {
@@ -225,10 +223,9 @@ void FrameStream::try_emit(uint64_t now_ms) {
     // force-advance if the stream has run lookahead frames ahead.
     bool stale = now_ms >= head->last_progress_ms + frame_gap_ms(*head);
     bool ahead = max_known >= head->id64 + static_cast<uint64_t>(cfg_.lookahead);
-    const bool skip =
-        cfg_.enh_skip_ms && head->sid == 1 &&
-        (ledger_ ? head->have_seq_at_max && ledger_->dead(1, head->seq_at_max)
-                 : overtaken(*head, now_ms));
+    // The loss record says this enhance frame cannot heal: give it up now.
+    const bool skip = ledger_ && head->sid == 1 && head->have_seq_at_max &&
+                      ledger_->dead(1, head->seq_at_max);
     if (skip && !stale && !ahead) ++enh_skipped_;
     if (stale || ahead || skip) { finish(*head, false); continue; }
     return;
@@ -248,16 +245,6 @@ bool FrameStream::lone(const Slot& s) const {
         (t.id64 > s.id64 ? t.id64 - s.id64 : s.id64 - t.id64) <= la)
       return false;
   return true;
-}
-
-bool FrameStream::overtaken(const Slot& s, uint64_t now_ms) const {
-  for (const auto& [k, t] : slots_) {
-    // A later enhance frame may still lack its header; its fseq orders it.
-    const bool later = t.have_hdr ? t.id64 > s.id64
-                                  : t.sid == s.sid && static_cast<int16_t>(t.fseq - s.fseq) > 0;
-    if (later && now_ms >= t.first_ms + cfg_.enh_skip_ms) return true;
-  }
-  return false;
 }
 
 bool FrameStream::gap_is_enhance(const Slot& head) const {
@@ -289,7 +276,7 @@ void FrameStream::finish(Slot& s, bool complete) {
   if (s.sid == 0 && !complete) ++base_lost_;
   if (s.sid == 0 && complete && s.nacked) ++base_nack_saved_;
   // A salvaged picture is still a usable reference; a truncated one is not.
-  if (cfg_.enh_skip_ms && s.sid == 1 && !complete && !s.lat.slice.salvaged) enh_broken_ = true;
+  if (ledger_ && s.sid == 1 && !complete && !s.lat.slice.salvaged) enh_broken_ = true;
   if (s.sid <= 1) { have_fseq_[s.sid] = true; last_fseq_[s.sid] = s.fseq; }
   next_emit_id64_ = s.id64 + 1;
   stall_armed_ = false;

@@ -67,7 +67,6 @@ struct LoopActuator : mabur::Actuator {
   void apply_op(const mabur::AppliedOp&) override {}
   void send_control(const std::vector<uint8_t>& b) override { controls.push_back(b); }
   bool set_bitrate_kbps(int) override { return true; }
-  bool set_roi_qp(int) override { return true; }
   bool set_fps(int) override { return true; }
   void request_idr() override {}
   uint8_t ch = 0;  // the last channel the agent moved to
@@ -89,9 +88,6 @@ mabur::Config drone_cfg() {
   cfg.encoder.airtime_budget = 0.65;
   cfg.encoder.bitrate_min_kbps = 1000;
   cfg.encoder.bitrate_max_kbps = 20000;
-  cfg.encoder.roi_threshold_kbps = 3000;
-  cfg.encoder.roi_qp_low = 8;
-  cfg.encoder.roi_qp_normal = 0;
   cfg.radio.channels = {136, 149, 161};
   cfg.venc.core.fps = 60;
   cfg.msp.enable = true;
@@ -1200,15 +1196,12 @@ TEST(exact_loss_asks_only_for_frames_that_cannot_heal) {
 TEST(a_relay_card_puts_the_loss_rules_out_of_effect) {
   maburgs::Config c = gs_config();
   c.link.exact_loss = c.link.enh_lost_demote = c.link.decide_on_loss = true;
-  c.video.enh_skip_ms = 8;
   FakeCard usb, relay;
   relay.relay = true;
   const auto kept = maburgs::loss_rules_for(c, {&usb, &usb});
   CHECK(kept.link.exact_loss && kept.link.enh_lost_demote && kept.link.decide_on_loss);
-  CHECK(kept.video.enh_skip_ms == 8);
   const auto off = maburgs::loss_rules_for(c, {&usb, &relay});
   CHECK(!off.link.exact_loss && !off.link.enh_lost_demote && !off.link.decide_on_loss);
-  CHECK(off.video.enh_skip_ms == 0);
 }
 
 TEST(a_core_with_a_relay_card_says_it_runs_without_the_loss_rules) {
@@ -1219,7 +1212,6 @@ TEST(a_core_with_a_relay_card_says_it_runs_without_the_loss_rules) {
   };
   Rig with(0, 2, true, /*fast_demote=*/true, /*exact=*/true, /*relay=*/true);
   CHECK(!with.core.config().link.exact_loss);
-  CHECK(with.core.config().video.enh_skip_ms == 0);
   CHECK(says(with) == 1);
   Rig without(0, 2, true, true, true);
   CHECK(without.core.config().link.exact_loss);
