@@ -26,16 +26,7 @@ ResidualCounts residual_counts(const mabur::UepDecoder& dec, int sid, bool cur);
 // The same on one layer's counters, wherever they come from.
 ResidualCounts residual_counts(const mabur::UepDecoder::LayerStats& s, bool cur);
 
-// Both layers summed. Observability only (sideport, ctl log, player OSD):
-// "how much video did not survive FEC", base and enh together.
-ResidualCounts residual_counts_pooled(const mabur::UepDecoder& dec, bool cur);
-
 // Post-FEC delivery as a percent in [0,100]; 100 when nothing was expected.
 int delivery_pct(ResidualCounts rc);
-
-// The ladder's block-4 instant-demote input: BASE, current rung. Named
-// separately from residual_counts(dec, 0, true) so the demote path's scope is
-// greppable -- picking the wrong measure here is a bug this has had before.
-ResidualCounts ladder_residual_counts(const mabur::UepDecoder& dec);
 
 }  // namespace maburgs

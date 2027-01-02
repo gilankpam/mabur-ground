@@ -48,21 +48,10 @@ ResidualCounts residual_counts(const mabur::UepDecoder::LayerStats& s, bool cur)
   return ResidualCounts{expected - abandoned, expected};
 }
 
-ResidualCounts residual_counts_pooled(const mabur::UepDecoder& dec, bool cur) {
-  const auto base = residual_counts(dec, 0, cur);
-  const auto enh = residual_counts(dec, 1, cur);
-  return ResidualCounts{base.arrived + enh.arrived,
-                        base.expected + enh.expected};
-}
-
 int delivery_pct(ResidualCounts rc) {
   if (rc.expected == 0) return 100;  // idle layer is not a 0%-delivered layer
   const uint64_t pct = rc.arrived * 100 / rc.expected;
   return static_cast<int>(pct > 100 ? 100 : pct);
-}
-
-ResidualCounts ladder_residual_counts(const mabur::UepDecoder& dec) {
-  return residual_counts(dec, 0, /*cur=*/true);
 }
 
 }  // namespace maburgs

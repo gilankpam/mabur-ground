@@ -546,13 +546,6 @@ Config load_config(const std::string& path, std::vector<std::string>* defaulted,
       note_default("link", "rung_stats", "(section absent)");
     }
   }
-  // Sentinel resolution: a LadderCfg that leaves probe.max_util or
-  // enh_down_util unset (below 0) tracks down_util.
-  if (c.link.ladder_cfg.probe.max_util < 0)
-    c.link.ladder_cfg.probe.max_util = c.link.ladder_cfg.down_util;
-  if (c.link.ladder_cfg.enh_down_util < 0)
-    c.link.ladder_cfg.enh_down_util = c.link.ladder_cfg.down_util;
-
   // Pairing key resolution: an inline
   // [link] key overrides key_file; otherwise the key file is read (missing
   // -> compiled-in default). Runs unconditionally so a config with no
