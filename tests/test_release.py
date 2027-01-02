@@ -351,5 +351,139 @@ class VersionFile(unittest.TestCase):
         self.assertIn("\ndrone=\n", release.version_file("v0.2.0", "radxa_zero3", None))
 
 
+class SideQuest(unittest.TestCase):
+    APK_URL = ("https://github.com/gilankpam/mabur-ground/releases/download/"
+               "v0.4.2/mabur-ground-quest-v0.4.2.apk")
+    TOKEN = "super-secret-sidequest-token"
+
+    def test_extract_token(self):
+        self.assertEqual(release.extract_sidequest_token(self.TOKEN), self.TOKEN)
+        self.assertEqual(
+            release.extract_sidequest_token(f"  https://sdq.st/release-webhook/{self.TOKEN}/  "),
+            self.TOKEN,
+        )
+        self.assertEqual(
+            release.extract_sidequest_token(f"https://sdq.st/version-webhook/123/{self.TOKEN}"),
+            self.TOKEN,
+        )
+        for bad in ("", "   ", "https://sdq.st/release-webhook/", "has space",
+                    f"{self.TOKEN}?foo=bar", f"{self.TOKEN}#frag"):
+            with self.assertRaises(ValueError):
+                release.extract_sidequest_token(bad)
+
+    def test_sidequest_request_valid_and_invalid(self):
+        url, body = release.sidequest_request(
+            123, self.APK_URL, f"https://sdq.st/release-webhook/{self.TOKEN}"
+        )
+        self.assertEqual(url, f"https://sdq.st/version-webhook/123/{self.TOKEN}")
+        self.assertEqual(body, f'{{"url": "{self.APK_URL}"}}'.encode("utf-8"))
+        for bad_vc in (0, -5, True, False, "123"):
+            with self.assertRaises(ValueError):
+                release.sidequest_request(bad_vc, self.APK_URL, self.TOKEN)
+        for bad_url in ("http://example.com/app.apk", "https://example.com/app.zip",
+                        "https://example.com/app with space.apk", ""):
+            with self.assertRaises(ValueError):
+                release.sidequest_request(123, bad_url, self.TOKEN)
+
+    def test_notify_sidequest_posts_json(self):
+        import io
+        seen = {}
+
+        class FakeResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_open(req, timeout=30):
+            seen["url"] = req.full_url
+            seen["method"] = req.get_method()
+            seen["data"] = req.data
+            seen["content_type"] = req.get_header("Content-type")
+            seen["user_agent"] = req.get_header("User-agent")
+            seen["timeout"] = timeout
+            return FakeResp()
+
+        status = release.notify_sidequest(42, self.APK_URL, self.TOKEN, opener=fake_open)
+        self.assertEqual(status, 200)
+        self.assertEqual(seen["url"], f"https://sdq.st/version-webhook/42/{self.TOKEN}")
+        self.assertEqual(seen["method"], "POST")
+        self.assertEqual(seen["data"], f'{{"url": "{self.APK_URL}"}}'.encode("utf-8"))
+        self.assertEqual(seen["content_type"], "application/json")
+        self.assertEqual(seen["user_agent"], "mabur-ground-release")
+        self.assertEqual(seen["timeout"], 30)
+
+        # Dry run must not invoke opener.
+        self.assertEqual(
+            release.notify_sidequest(42, self.APK_URL, self.TOKEN, dry_run=True,
+                                     opener=lambda *a, **k: (_ for _ in ()).throw(AssertionError("called"))),
+            0,
+        )
+
+    def test_notify_sidequest_redacts_errors(self):
+        import io
+        import urllib.error
+
+        def http_err(req, timeout=30):
+            raise urllib.error.HTTPError(
+                req.full_url, 403, "Forbidden", None,
+                io.BytesIO(f"bad token {self.TOKEN}".encode("utf-8")),
+            )
+
+        with self.assertRaises(RuntimeError) as ctx:
+            release.notify_sidequest(42, self.APK_URL, self.TOKEN, opener=http_err)
+        self.assertIn("HTTP 403", str(ctx.exception))
+        self.assertNotIn(self.TOKEN, str(ctx.exception))
+
+        def url_err(req, timeout=30):
+            raise urllib.error.URLError(f"unreachable {self.TOKEN}")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            release.notify_sidequest(42, self.APK_URL, self.TOKEN, opener=url_err)
+        self.assertNotIn(self.TOKEN, str(ctx.exception))
+
+    def test_cli_sidequest(self):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {"SQ_TOK": f"https://sdq.st/release-webhook/{self.TOKEN}"}):
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = release.main([
+                    "sidequest", "--version-code", "99",
+                    "--apk-url", self.APK_URL, "--token-env", "SQ_TOK", "--dry-run",
+                ])
+        self.assertEqual(rc, 0)
+        self.assertIn("<redacted>", out.getvalue())
+        self.assertNotIn(self.TOKEN, out.getvalue() + err.getvalue())
+
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {"SQ_TOK": self.TOKEN}), \
+                unittest.mock.patch.object(release, "notify_sidequest", return_value=200) as m:
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = release.main([
+                    "sidequest", "--version-code", "99",
+                    "--apk-url", self.APK_URL, "--token-env", "SQ_TOK",
+                ])
+        self.assertEqual(rc, 0)
+        m.assert_called_once()
+        self.assertIn("HTTP 200", out.getvalue())
+        self.assertNotIn(self.TOKEN, out.getvalue() + err.getvalue())
+
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SQ_TOK_MISSING", None)
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = release.main([
+                    "sidequest", "--version-code", "99",
+                    "--apk-url", self.APK_URL, "--token-env", "SQ_TOK_MISSING",
+                ])
+        self.assertEqual(rc, 1)
+        self.assertIn("SQ_TOK_MISSING", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

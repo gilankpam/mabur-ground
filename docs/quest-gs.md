@@ -199,11 +199,12 @@ docker run --rm -v "$PWD:/work/mabur-ground" -w /work/mabur-ground/quest mabur-q
 
 ## APK sources and signing
 
-- The `snapshot` pre-release carries a release-signed
-  `mabur-ground-quest-<version>.apk`, built by `firmware.yml` through the
-  reusable `quest.yml` ([releases.md](releases.md)).
+- Both the `snapshot` pre-release and permanent `v*` releases carry a
+  release-signed `mabur-ground-quest-<version>.apk`, built by `firmware.yml`
+  through the reusable `quest.yml` ([releases.md](releases.md)).
 - A PR run attaches a debug-signed APK as an artifact. The two signatures
-  differ: switching between a PR APK and a snapshot APK needs an uninstall.
+  differ: switching between a PR APK and a snapshot or release APK needs an
+  uninstall.
 
 Release signing reads four repository secrets: `QUEST_KEYSTORE_B64`,
 `QUEST_KEYSTORE_PASSWORD`, `QUEST_KEY_ALIAS`, `QUEST_KEY_PASSWORD`. Create the
@@ -218,3 +219,34 @@ gh secret set QUEST_KEY_PASSWORD
 ```
 
 Back the key up: a lost key means every user uninstalls to update.
+
+### SideQuest
+
+Each `v*` release can automatically update a SideQuest listing by calling
+SideQuest's `version-webhook` endpoint with the release APK's download URL and
+the `versionCode` baked into the APK (`aapt2 dump badging`).
+
+One-time setup:
+
+1. Create the listing in SideQuest App Studio for `com.mabur.quest`
+   (**MaburXR**).
+2. In **Distribution**, copy the GitHub releases webhook URL
+   (`https://sdq.st/release-webhook/<TOKEN>`). **Do not** add it as a
+   repository-level GitHub Releases webhook: the rolling `snapshot` pre-release
+   and kernel pre-releases would trigger it.
+3. Save the token (or the full `sdq.st` webhook URL — `tools/release.py
+   sidequest` extracts the token segment) as a repository secret:
+
+   ```sh
+   gh secret set SIDEQUEST_WEBHOOK_TOKEN
+   ```
+
+When `SIDEQUEST_WEBHOOK_TOKEN` is unset, `firmware.yml` skips the SideQuest
+step without failing the release. To replay or test an update by hand:
+
+```sh
+SIDEQUEST_WEBHOOK_TOKEN=<token> python3 tools/release.py sidequest \
+  --version-code <versionCode> \
+  --apk-url https://github.com/<owner>/<repo>/releases/download/<tag>/mabur-ground-quest-<tag>.apk \
+  --token-env SIDEQUEST_WEBHOOK_TOKEN
+```

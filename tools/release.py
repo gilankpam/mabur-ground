@@ -14,6 +14,7 @@ v* tags must pin a commit on mabur master.
   release.py check <tag>                 exit 1 if <tag> breaks either rule
   release.py package-meta --version V --sha S --board B --out DIR
   release.py notes --version V --sha S --build-info F [--build-info F ...] --files DIR
+  release.py sidequest --version-code N --apk-url URL (--token TOK | --token-env VAR) [--dry-run]
 
 notes and package-meta take the version's section of CHANGELOG.md as committed
 at --sha (docs/releases.md); without one they use the commit titles.
@@ -25,12 +26,16 @@ import argparse
 import contextlib
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+SIDEQUEST_VERSION_WEBHOOK = "https://sdq.st/version-webhook/{version_code}/{token}"
 
 
 def _git(repo, *args, check=True):
@@ -250,6 +255,78 @@ def notes(version, sha, pin_sha, paired_tag, contract, infos, files, changes, se
     return f"{section}\n\n---\n\n{body}" if section else body
 
 
+def extract_sidequest_token(raw):
+    """Extract the bare SideQuest webhook token from a token or sdq.st URL."""
+    s = (raw or "").strip().rstrip("/")
+    if "/" in s:
+        s = s.rsplit("/", 1)[-1]
+    if (not s or s in ("release-webhook", "version-webhook")
+            or any(ch.isspace() for ch in s) or "?" in s or "#" in s):
+        raise ValueError("invalid SideQuest webhook token")
+    return s
+
+
+def sidequest_request(version_code, apk_url, raw_token):
+    """Build (url, json_bytes) for SideQuest's version-webhook endpoint."""
+    if not isinstance(version_code, int) or isinstance(version_code, bool) or version_code <= 0:
+        raise ValueError(f"version_code must be a positive integer, got {version_code!r}")
+    apk_url = (apk_url or "").strip()
+    if (not apk_url.startswith("https://")
+            or not apk_url.endswith(".apk")
+            or any(ch.isspace() for ch in apk_url)):
+        raise ValueError(f"apk_url must be an https:// URL ending in .apk, got {apk_url!r}")
+    token = extract_sidequest_token(raw_token)
+    url = SIDEQUEST_VERSION_WEBHOOK.format(version_code=version_code, token=token)
+    body = json.dumps({"url": apk_url}).encode("utf-8")
+    return url, body
+
+
+def _redact(text, *secrets):
+    out = str(text)
+    for sec in secrets:
+        if sec:
+            out = out.replace(sec, "<redacted>")
+    return out
+
+
+def notify_sidequest(version_code, apk_url, raw_token, *, dry_run=False,
+                     opener=urllib.request.urlopen, timeout=30):
+    """POST an APK release update to SideQuest's version-webhook endpoint."""
+    url, body = sidequest_request(version_code, apk_url, raw_token)
+    token = extract_sidequest_token(raw_token)
+    if dry_run:
+        return 0
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "mabur-ground-release",
+        },
+        method="POST",
+    )
+    try:
+        with opener(req, timeout=timeout) as resp:
+            status = resp.status if hasattr(resp, "status") else resp.getcode()
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", errors="replace").strip()[:200]
+        except Exception:
+            detail = ""
+        msg = f"SideQuest webhook failed with HTTP {e.code}"
+        if detail:
+            msg += f": {detail}"
+        raise RuntimeError(_redact(msg, token, raw_token)) from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(_redact(f"SideQuest webhook request failed: {e.reason}",
+                                   token, raw_token)) from None
+    if not (200 <= status < 300):
+        raise RuntimeError(_redact(f"SideQuest webhook returned HTTP {status}",
+                                   token, raw_token))
+    return status
+
+
 def _read_info(path):
     info = {}
     with open(path) as f:
@@ -294,7 +371,36 @@ def main(argv):
     m.add_argument("--sha", required=True)
     m.add_argument("--board", required=True)
     m.add_argument("--out", required=True)
+    sq = sub.add_parser("sidequest")
+    sq.add_argument("--version-code", type=int, required=True)
+    sq.add_argument("--apk-url", required=True)
+    sq_tok = sq.add_mutually_exclusive_group(required=True)
+    sq_tok.add_argument("--token")
+    sq_tok.add_argument("--token-env")
+    sq.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
+
+    if a.cmd == "sidequest":
+        if a.token_env is not None:
+            raw_token = os.environ.get(a.token_env, "")
+            if not raw_token:
+                print(f"error: environment variable {a.token_env} is unset or empty",
+                      file=sys.stderr)
+                return 1
+        else:
+            raw_token = a.token
+        try:
+            status = notify_sidequest(a.version_code, a.apk_url, raw_token, dry_run=a.dry_run)
+        except (ValueError, RuntimeError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        if a.dry_run:
+            print(f"dry-run: POST https://sdq.st/version-webhook/{a.version_code}/<redacted>"
+                  f" -> {a.apk_url}")
+        else:
+            print(f"sidequest: updated versionCode {a.version_code} -> {a.apk_url}"
+                  f" (HTTP {status})")
+        return 0
 
     if a.cmd == "pin-check":
         sha = pin(a.ref)

@@ -172,10 +172,10 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # Snapshot only: the signed Quest APK ships in the snapshot release.
+  # Snapshot and release: the signed Quest APK ships alongside the GS images.
   quest-apk:
     needs: version
-    if: needs.version.outputs.kind == 'snapshot'
+    if: needs.version.outputs.kind != 'pr'
     uses: ./.github/workflows/quest.yml
     with:
       signed: true
@@ -185,7 +185,7 @@ jobs:
 
   publish:
     needs: [version, build, quest-apk]
-    # quest-apk is skipped off master; when it runs and fails, nothing publishes.
+    # quest-apk is skipped on PR builds; when it runs and fails, nothing publishes.
     if: ${{ !cancelled() && needs.build.result == 'success' && (needs.quest-apk.result == 'success' || needs.quest-apk.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
@@ -213,7 +213,7 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v5
-        if: needs.version.outputs.kind == 'snapshot'
+        if: needs.version.outputs.kind != 'pr'
         with:
           name: mabur-quest-apk
           path: dist
@@ -265,3 +265,18 @@ jobs:
         run: |
           gh release create "$VERSION" dist/mabur-ground-* --verify-tag \
             --title "$VERSION" --notes-file notes.md --latest
+      - name: Publish Quest APK to SideQuest
+        if: needs.version.outputs.kind == 'release'
+        env:
+          SIDEQUEST_WEBHOOK_TOKEN: ${{ secrets.SIDEQUEST_WEBHOOK_TOKEN }}
+          VERSION_CODE: ${{ needs.quest-apk.outputs.version_code }}
+        run: |
+          if [ -z "$SIDEQUEST_WEBHOOK_TOKEN" ]; then
+            echo "SIDEQUEST_WEBHOOK_TOKEN is not set; skipping SideQuest publish."
+            exit 0
+          fi
+          apk_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$VERSION/mabur-ground-quest-$VERSION.apk"
+          python3 tools/release.py sidequest \
+            --version-code "$VERSION_CODE" \
+            --apk-url "$apk_url" \
+            --token-env SIDEQUEST_WEBHOOK_TOKEN

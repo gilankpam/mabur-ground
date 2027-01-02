@@ -1,7 +1,7 @@
 name: Quest APK
 
 # One APK build. On a PR or a manual run it is a debug APK artifact; firmware.yml
-# calls it signed on a snapshot run and ships the result in the release.
+# calls it signed on a snapshot or release run and ships the result in the release.
 on:
   pull_request:
     paths:
@@ -29,10 +29,16 @@ on:
       QUEST_KEYSTORE_PASSWORD:
       QUEST_KEY_ALIAS:
       QUEST_KEY_PASSWORD:
+    outputs:
+      version_code:
+        description: Android versionCode embedded in the signed APK
+        value: ${{ jobs.build-apk.outputs.version_code }}
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    outputs:
+      version_code: ${{ steps.release-apk.outputs.version_code }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -96,6 +102,7 @@ jobs:
           gradle assembleDebug -PskipUiBuild=true --no-daemon
 
       - name: Build signed release APK
+        id: release-apk
         if: ${{ inputs.signed }}
         working-directory: mabur-ground/quest
         env:
@@ -114,6 +121,11 @@ jobs:
           rm -f "$QUEST_KEYSTORE_FILE"
           mkdir -p "$RUNNER_TEMP/apk"
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/apk/mabur-ground-quest-$VERSION.apk"
+          apk="$RUNNER_TEMP/apk/mabur-ground-quest-$VERSION.apk"
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          vc=$("$sdk/build-tools/34.0.0/aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p" | head -n 1)
+          test -n "$vc" || { echo "failed to read versionCode from $apk"; exit 1; }
+          echo "version_code=$vc" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v6
         if: ${{ !inputs.signed }}
