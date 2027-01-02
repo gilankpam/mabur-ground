@@ -100,7 +100,7 @@ struct HopCfg {
   int burst_period_ms = 333;
   int rank_visits = 5;
   int rank_max_age_ms = 10000;
-  int confirm_ms = 500;
+  int confirm_ms = 1000;
   // While the op channel reads blocked, an unconfirmed order is kept this
   // long (from the order) before it is withdrawn -- the jam that blocks the
   // op usually blocks the uplink carrying the order too (bench session
@@ -145,8 +145,24 @@ struct RadioCfg {
 };
 
 /// Link-layer configuration: feedback rate, keepalive.
+// The ladder and thresholds the shipped bundle flies. A settings file that
+// leaves a [link] key out gets these, so an old or short file is tuned like
+// a new one (test_gs_config: the bundle equals the defaults).
+inline LadderCfg flight_ladder_cfg() {
+  LadderCfg c{{{0, 0.5, 0.25}, {1, 0.5, 0.25}, {2, 0.5, 0.25},
+               {3, 0.5, 0.25}, {4, 0.5, 0.25}, {5, 0.5, 0.25}}};
+  c.down_util = 0.35;
+  c.clean_ms = 1500;
+  c.penalty_base_ms = 5000;
+  c.penalty_max_ms = 10000;
+  c.hold_after_down_ms = 0;
+  c.s3_down_util = 0.15;
+  c.probe.max_util = 0.05;
+  return c;
+}
+
 struct LinkCfg {
-  int feedback_ms = 100;
+  int feedback_ms = 50;
   int beacon_keepalive_ms = 1000;
   // RCF slotting (gs-uplink-self-blanking findings): while video
   // flows, hold each control frame until the next AU completes so the send
@@ -175,13 +191,9 @@ struct LinkCfg {
   // (HT, 20 MHz). Rendezvous/keep-alive/failsafe machinery is unaffected.
   // For bench debugging with a fixed operating point.
   int static_mcs = -1;
-  // Actual-air overhead (airtime-balance-uep): literal, not a scaled cmd
-  // value. Default 0.5 is the old cmd-value default (0.25) x2 -- see the
-  // rule note in gs/src/config.cpp's load_config. Same-rate fixed pairs:
-  // a base/enh pair, both defaulting to the old scalar's value, each
-  // applied to its own stream.
+  // Actual-air overhead of the static pin, a base/enh pair like a rung's.
   double static_overhead_base = 0.5;
-  double static_overhead_enh = 0.5;
+  double static_overhead_enh = 0.25;
   // Width of the static-pin op (link.static_mcs >= 0), 20 or 40; 40 here
   // makes the GS's derived receiver width 40 too. Lets the bench pin a
   // 40 MHz rung.
@@ -189,23 +201,9 @@ struct LinkCfg {
 
   // Measured-loss ladder controller config (docs/link-adaptation.md): rungs
   // (post-`max_mcs` filter) plus the util/timing thresholds LadderController
-  // decides on. Default ladder is the static feasibility floor — rung 0 is
-  // the failsafe every controller starts and falls back to. mcs6 rides ov
-  // 0.5, i.e. cmd-value 0.25 (not the originally designed 0.15), which a
-  // bench run found too thin — see
-  // docs/findings/2026-07-27-mcs6-bench-anomaly.md ov0.25 experiment.
-  // Values are actual-air overhead (airtime-balance-uep, global rule:
-  // every cmd-value default this migration touches x2) — {0,1.0}->{0,2.0},
-  // {2,0.5}->{2,1.0}, {4,0.25}->{4,0.5}, {5,0.25}->{5,0.5}, {6,0.25}->{6,0.5},
-  // {7,0.1}->{7,0.2}.
-  // Same-rate fixed pairs: overhead is a base/enh pair; the
-  // struct default duplicates each rung's value into both fields.
-  LadderCfg ladder_cfg{{{0, 2.0, 2.0},
-                        {2, 1.0, 1.0},
-                        {4, 0.5, 0.5},
-                        {5, 0.5, 0.5},
-                        {6, 0.5, 0.5},
-                        {7, 0.2, 0.2}}};
+  // decides on. Rung 0 is the failsafe every controller starts and falls
+  // back to.
+  LadderCfg ladder_cfg = flight_ladder_cfg();
 
   // Pairing key (docs/link-pairing.md): the key FILE path. The
   // file is read at load; a missing file means the compiled-in default (and
@@ -228,7 +226,7 @@ struct VideoCfg {
   // timeout stretches toward the window's time-span, clamped here. 0
   // disables the stretch (fixed floor). Must stay below FrameStream's
   // 500 ms stall-reset backstop; the config range enforces that.
-  int frame_gap_timeout_max_ms = 150;
+  int frame_gap_timeout_max_ms = 100;
   int frame_lookahead = 8;
 };
 
@@ -266,7 +264,7 @@ struct StatsOut {
 /// deliberately no separate debug_log.flight_period_ms.
 struct StatsCfg {
   bool enable = false;
-  int interval_ms = 500;  // clamped to [100, 10000] at load
+  int interval_ms = 200;  // clamped to [100, 10000] at load
   std::vector<StatsOut> out{StatsOut{}};
 };
 
@@ -286,7 +284,7 @@ struct AuRingOutCfg {
 struct DebugLogCfg {
   bool enable = false;
   std::string dir = "/media/dvr/log";
-  int ctl_period_ms = 1000;  // ctl.log S lines
+  int ctl_period_ms = 50;    // ctl.log S lines
   int rung_period_s = 10;    // ctl.log R lines (the per-rung store snapshot)
 };
 

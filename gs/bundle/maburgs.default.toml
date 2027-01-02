@@ -93,7 +93,7 @@ s3_down_util           = 0.15   # enhance-layer loss level that triggers a step 
 s3_settle_ms           = 300    # ignore this check just after a rung change
 
 static_overhead_base   = 0.5    # FEC overhead with static_mcs only
-static_overhead_enh    = 0.5    # ...and on the enhance layer
+static_overhead_enh    = 0.25   # ...and on the enhance layer
 
 # Ladder rungs, from most robust to fastest. Each rung is an MCS, a channel
 # width (20 or 40 MHz; any 40 here makes the GS's receiver width 40 --
